@@ -1,0 +1,233 @@
+/* Top-level layout */
+
+Screen {
+    layout: vertical;
+}
+
+#header-bar {
+    height: 1;
+    background: $boost;
+    color: $foreground;
+    padding: 0 1;
+}
+
+#error-banner {
+    height: 0;
+    width: 100%;
+    padding: 0 1;
+    background: $error 20%;
+    color: $error;
+    text-style: bold;
+}
+
+#error-banner.visible {
+    height: 1;
+}
+
+#header-row {
+    height: 1;
+    width: 100%;
+    align: left middle;
+}
+
+#header-left {
+    width: 1fr;
+    height: 1;
+    content-align: left middle;
+}
+
+#header-spacer {
+    width: 1fr;
+}
+
+#header-row Button {
+    min-width: 3;
+    width: auto;
+    height: 1;
+    margin: 0 1;
+    border: none;
+    background: $panel;
+    color: $primary;
+}
+
+#header-row Button:hover {
+    background: $primary 30%;
+}
+
+#rate-display {
+    width: 4;
+    height: 1;
+    content-align: center middle;
+    color: $accent;
+    text-style: bold;
+}
+
+/* Stat card row */
+
+#stat-row {
+    height: 7;
+    padding: 0 1;
+}
+
+.stat-card {
+    width: 1fr;
+    height: 7;
+    margin: 0 1;
+    border: round $primary;
+    padding: 0 1;
+}
+
+.stat-title {
+    color: $text-muted;
+    height: 1;
+}
+
+.stat-value {
+    color: $accent;
+    text-style: bold;
+    height: 1;
+    content-align: left middle;
+}
+
+Sparkline {
+    width: 100%;
+    height: 3;
+    margin-top: 0;
+}
+
+Sparkline > .sparkline--min-color {
+    color: $primary 60%;
+}
+
+Sparkline > .sparkline--max-color {
+    color: $accent;
+}
+
+/* Tabs */
+
+TabbedContent {
+    height: 1fr;
+}
+
+TabPane {
+    padding: 0;
+}
+
+/* Clusters / Jobs panes */
+
+.clusters-pane,
+.jobs-pane {
+    height: 1fr;
+}
+
+#clusters-table-wrap,
+#jobs-table-wrap {
+    width: 7fr;
+    height: 1fr;
+}
+
+#clusters-detail,
+#jobs-detail {
+    width: 3fr;
+    height: 1fr;
+    border: round $primary;
+    padding: 1 2;
+    margin: 0 0 0 1;
+}
+
+DataTable {
+    height: 1fr;
+}
+
+DataTable > .datatable--header {
+    text-style: bold;
+}
+
+/* Dashboard grid */
+
+.dashboard-pane {
+    grid-size: 2 2;
+    grid-columns: 1fr 1fr;
+    grid-rows: 2fr 3fr;
+    grid-gutter: 1;
+    padding: 0 1;
+    height: 1fr;
+}
+
+#dash-clusters,
+#dash-runs,
+#dash-activity {
+    border: round $primary;
+    padding: 0 1;
+}
+
+#dash-activity {
+    column-span: 2;
+}
+
+.panel-title {
+    color: $accent;
+    height: 1;
+    padding: 0;
+}
+
+#dash-clusters-table,
+#dash-runs-table {
+    height: 1fr;
+}
+
+/* Activity pane (standalone tab + dashboard sub) */
+
+.activity-pane {
+    height: 1fr;
+    padding: 0 1;
+}
+
+#activity-wrap {
+    height: 1fr;
+}
+
+#activity-log {
+    height: 1fr;
+    background: $surface;
+}
+
+/* Config modal */
+
+#config-card {
+    width: 70;
+    height: auto;
+    padding: 1 2;
+    border: round $primary;
+    background: $surface;
+}
+
+#config-title {
+    color: $accent;
+    height: 1;
+    margin-bottom: 1;
+}
+
+#config-card Input {
+    margin: 0 0 1 0;
+}
+
+#config-buttons {
+    height: auto;
+    margin-top: 1;
+    align: right middle;
+}
+
+#config-buttons Button {
+    margin-left: 1;
+}
+
+/* Help modal */
+
+#help-card {
+    width: 60;
+    height: auto;
+    padding: 1 2;
+    border: round $primary;
+    background: $surface;
+}
