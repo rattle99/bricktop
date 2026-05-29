@@ -36,6 +36,8 @@ THEMES = (
     "tokyo-night",
     "dracula",
     "monokai",
+    "ansi-dark",
+    "ansi-light",
 )
 
 FAILED_RESULT_STATES = frozenset({"FAILED", "TIMEDOUT", "INTERNAL_ERROR"})
