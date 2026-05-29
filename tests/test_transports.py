@@ -18,7 +18,8 @@ CLUSTER_JSON = {
             "cluster_id": "0512-abc",
             "cluster_name": "eng-shared",
             "state": "RUNNING",
-            "num_workers": 8,
+            # autoscale cluster: num_workers absent, real count comes from executors
+            "executors": [{"node_id": "e1"}, {"node_id": "e2"}, {"node_id": "e3"}],
             "autoscale": {"min_workers": 2, "max_workers": 16},
             "spark_version": "14.3.x-scala2.12",
             "node_type_id": "i3.xlarge",
@@ -81,10 +82,59 @@ def test_cli_clusters_filters_to_all_purpose():
     r = rows[0]
     assert r.cluster_id == "0512-abc"
     assert r.state == "RUNNING"
-    assert r.workers == 8
+    assert r.workers == 3  # derived from executors list, not num_workers
     assert r.min_workers == 2
     assert r.max_workers == 16
     assert r.source == "UI"
+
+
+def test_uptime_uses_last_restarted_for_long_lived_clusters():
+    """A cluster created a year ago but restarted today must report a small uptime."""
+    import time as _time
+
+    from bricktop.services.databricks import ClusterRow
+
+    now_ms = int(_time.time() * 1000)
+    year_ago_ms = now_ms - 365 * 86_400 * 1000
+    minutes_ago_ms = now_ms - 10 * 60 * 1000
+
+    row = ClusterRow(
+        cluster_id="x",
+        name="long-lived",
+        state="RUNNING",
+        workers=1,
+        min_workers=None,
+        max_workers=None,
+        dbr="",
+        node_type="",
+        creator="",
+        start_time_ms=year_ago_ms,
+        last_restarted_ms=minutes_ago_ms,
+        last_activity_ms=None,
+        source="UI",
+        raw=None,
+    )
+    # Uptime should be ~10 minutes (since the last restart), not ~365 days
+    assert 9 * 60 <= row.uptime_seconds <= 11 * 60
+
+    # And a freshly-created cluster (never restarted) still works
+    row_fresh = ClusterRow(
+        cluster_id="y",
+        name="fresh",
+        state="RUNNING",
+        workers=1,
+        min_workers=None,
+        max_workers=None,
+        dbr="",
+        node_type="",
+        creator="",
+        start_time_ms=minutes_ago_ms,
+        last_restarted_ms=None,
+        last_activity_ms=None,
+        source="UI",
+        raw=None,
+    )
+    assert 9 * 60 <= row_fresh.uptime_seconds <= 11 * 60
 
 
 def test_cli_runs_filters_by_creator():

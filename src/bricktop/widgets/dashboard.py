@@ -52,14 +52,15 @@ class DashboardPane(Grid):
             yield ActivityPane(id="dash-activity-pane")
 
     def update_clusters(self, rows: list[ClusterRow]) -> None:
-        running = [r for r in rows if r.state == "RUNNING"]
-        running.sort(key=lambda r: r.uptime_seconds or 0, reverse=True)
+        alive = [r for r in rows if r.is_alive]
+        alive.sort(key=lambda r: r.uptime_seconds or 0, reverse=True)
         table = self.query_one("#dash-clusters-table", DataTable)
         table.clear()
-        for r in running[: self.TOP_CLUSTER_LIMIT]:
+        for r in alive[: self.TOP_CLUSTER_LIMIT]:
+            style = "bold green" if r.state == "RUNNING" else "yellow"
             table.add_row(
                 r.name,
-                Text(r.state, style="bold green"),
+                Text(r.state, style=style),
                 _fmt_duration(r.uptime_seconds),
                 str(r.workers),
             )

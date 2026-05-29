@@ -57,8 +57,8 @@ class BricktopApp(App):
         ("question_mark", "help", "Help"),
         ("f", "freeze", "Freeze"),
         ("r", "refresh_now", "Refresh"),
-        ("plus,equals_sign", "bump_rate(1)", "Faster"),
-        ("minus", "bump_rate(-1)", "Slower"),
+        ("plus,equals_sign", "bump_rate(1)", "Slower"),
+        ("minus", "bump_rate(-1)", "Faster"),
         ("t", "cycle_theme", "Theme"),
         ("1", "show_tab('tab-dashboard')", "Dashboard"),
         ("2", "show_tab('tab-clusters')", "Clusters"),
@@ -283,11 +283,11 @@ class BricktopApp(App):
                 self.last_error = ""
 
     def _apply_clusters(self, rows: list[ClusterRow]) -> None:
-        # Stat cards
-        running = [r for r in rows if r.state == "RUNNING"]
-        total_workers = sum(r.workers for r in running)
+        # Stat cards: count any cluster that is alive (RUNNING, RESIZING, RESTARTING)
+        alive = [r for r in rows if r.is_alive]
+        total_workers = sum(r.workers for r in alive)
         cards = self.query_one(StatCardRow)
-        cards.push_clusters(len(running))
+        cards.push_clusters(len(alive))
         cards.push_workers(total_workers)
 
         # Tab updates

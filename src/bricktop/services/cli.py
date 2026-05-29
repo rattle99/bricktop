@@ -137,23 +137,23 @@ class CliDatabricksClient:
 
 def _dict_to_cluster_row(c: dict[str, Any]) -> ClusterRow:
     autoscale = c.get("autoscale") or {}
-    last_activity = (
-        c.get("last_restarted_time")
-        or c.get("last_state_loss_time")
-        or c.get("start_time")
+    executors = c.get("executors") if not c.get("is_single_node") else None
+    current_workers = (
+        len(executors) if executors else int(c.get("num_workers") or 0)
     )
     return ClusterRow(
         cluster_id=str(c.get("cluster_id") or ""),
         name=str(c.get("cluster_name") or "(unnamed)"),
         state=str(c.get("state") or "UNKNOWN"),
-        workers=int(c.get("num_workers") or 0),
+        workers=current_workers,
         min_workers=autoscale.get("min_workers"),
         max_workers=autoscale.get("max_workers"),
         dbr=str(c.get("spark_version") or ""),
         node_type=str(c.get("node_type_id") or ""),
         creator=str(c.get("creator_user_name") or ""),
         start_time_ms=c.get("start_time"),
-        last_activity_ms=last_activity,
+        last_restarted_ms=c.get("last_restarted_time"),
+        last_activity_ms=c.get("last_activity_time"),
         source=str(c.get("cluster_source") or "UNKNOWN"),
         raw=c,
     )

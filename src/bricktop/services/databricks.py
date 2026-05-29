@@ -23,6 +23,11 @@ from databricks.sdk.service.jobs import BaseRun, RunLifeCycleState, RunResultSta
 log = logging.getLogger(__name__)
 
 ALL_PURPOSE_SOURCES = {ClusterSource.UI, ClusterSource.API}
+
+# States where the cluster is alive and running compute (or briefly cycling).
+# Used by the dashboard, stat cards, and uptime calculation.
+ALIVE_CLUSTER_STATES = frozenset({"RUNNING", "RESIZING", "RESTARTING"})
+
 ACTIVE_LIFECYCLE_STATES = {
     RunLifeCycleState.PENDING,
     RunLifeCycleState.RUNNING,
@@ -45,15 +50,26 @@ class ClusterRow:
     node_type: str
     creator: str
     start_time_ms: int | None
+    last_restarted_ms: int | None
     last_activity_ms: int | None
     source: str
     raw: Any  # original ClusterDetails for drill-down
 
     @property
     def uptime_seconds(self) -> int | None:
-        if self.start_time_ms is None or self.state != "RUNNING":
+        if self.state not in ALIVE_CLUSTER_STATES:
             return None
-        return max(0, int(time.time()) - self.start_time_ms // 1000)
+        # start_time is the cluster's *creation* time, not its last-start time.
+        # A long-lived cluster that was restarted recently must use
+        # last_restarted_time as the uptime anchor.
+        anchor = max(self.start_time_ms or 0, self.last_restarted_ms or 0)
+        if anchor <= 0:
+            return None
+        return max(0, int(time.time()) - anchor // 1000)
+
+    @property
+    def is_alive(self) -> bool:
+        return self.state in ALIVE_CLUSTER_STATES
 
     @property
     def idle_seconds(self) -> int | None:
@@ -153,7 +169,9 @@ class DatabricksClient:
         # Iterate but bail once we have `limit` matches to avoid blasting through
         # the entire workspace's run history for a single user.
         for r in self._w.jobs.list_runs(expand_tasks=False, limit=25):
-            if (r.run_as_user_name or "") != me and (r.creator_user_name or "") != me:
+            run_as = getattr(r, "run_as_user_name", "") or ""
+            creator = r.creator_user_name or ""
+            if run_as != me and creator != me:
                 continue
             out.append(_to_run_row(r))
             if len(out) >= limit:
@@ -208,17 +226,23 @@ def _to_cluster_row(c: ClusterDetails) -> ClusterRow:
     autoscale = c.autoscale
     min_w = autoscale.min_workers if autoscale else None
     max_w = autoscale.max_workers if autoscale else None
+    # For autoscale clusters num_workers is unset; the real current worker
+    # count is the length of the executors list. Single-node clusters have
+    # no executors by design.
+    executors = c.executors if not getattr(c, "is_single_node", False) else None
+    current_workers = len(executors) if executors else int(c.num_workers or 0)
     return ClusterRow(
         cluster_id=c.cluster_id or "",
         name=c.cluster_name or "(unnamed)",
         state=_state_str(c.state),
-        workers=int(c.num_workers or 0),
+        workers=current_workers,
         min_workers=min_w,
         max_workers=max_w,
         dbr=c.spark_version or "",
         node_type=c.node_type_id or "",
         creator=c.creator_user_name or "",
         start_time_ms=c.start_time,
+        last_restarted_ms=getattr(c, "last_restarted_time", None),
         last_activity_ms=getattr(c, "last_activity_time", None),
         source=_source_str(c.cluster_source),
         raw=c,
@@ -245,14 +269,11 @@ def _to_run_row(r: BaseRun) -> RunRow:
     trigger = ""
     if r.trigger is not None:
         trigger = r.trigger.value if hasattr(r.trigger, "value") else str(r.trigger)
-    job_name = ""
-    # `BaseRun.run_name` is the run's display name; the parent job's display name
-    # comes from `r.job_id` lookups, which we skip to avoid an N+1 fetch.
     return RunRow(
         run_id=int(r.run_id or 0),
         job_id=r.job_id,
         run_name=r.run_name or "",
-        job_name=job_name or (r.run_name or ""),
+        job_name=r.run_name or "",
         lifecycle_state=_lifecycle_str(state.life_cycle_state) if state else "",
         result_state=_result_str(state.result_state) if state else "",
         start_time_ms=r.start_time,
@@ -263,6 +284,6 @@ def _to_run_row(r: BaseRun) -> RunRow:
         cluster_id=cluster_id,
         trigger=trigger,
         run_page_url=r.run_page_url or "",
-        creator=r.creator_user_name or r.run_as_user_name or "",
+        creator=r.creator_user_name or getattr(r, "run_as_user_name", "") or "",
         raw=r,
     )
