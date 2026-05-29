@@ -73,7 +73,8 @@ class ClustersPane(Horizontal):
             table = DataTable(
                 id="clusters-table", zebra_stripes=True, cursor_type="row"
             )
-            table.add_columns(*self.COLUMNS)
+            for label in self.COLUMNS:
+                table.add_column(label, key=label)
             yield table
         with VerticalScroll(id="clusters-detail"):
             yield Static("Select a cluster", id="cluster-detail-content", markup=True)

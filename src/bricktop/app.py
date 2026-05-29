@@ -133,14 +133,32 @@ class BricktopApp(App):
         )
         header.refresh_seconds = self.refresh_seconds
 
+        factory_kwargs = {**self._client_kwargs}
+        if "on_transport_change" in self._client_factory.__init__.__code__.co_varnames:
+            factory_kwargs["on_transport_change"] = self._on_transport_change
         self._client = self._client_factory(
             host=self._config.workspace.host or None,
             token=self._config.workspace.token or None,
-            **self._client_kwargs,
+            **factory_kwargs,
         )
         self._reset_timer()
         # Kick an immediate fetch so the UI doesn't sit empty for `refresh_seconds`
         self.refresh_now()
+
+    def _on_transport_change(self, name: str) -> None:
+        self.call_from_thread(self._apply_transport_change, name)
+
+    def _apply_transport_change(self, name: str) -> None:
+        try:
+            self.notify(
+                f"Active transport: {name}",
+                title="bricktop",
+                severity="information",
+                timeout=6,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        self.sub_title = f"{self._config.workspace.host} · {name}"
 
     # --- timer / tick ---
 

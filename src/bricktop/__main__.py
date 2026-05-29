@@ -9,6 +9,9 @@ from pathlib import Path
 from bricktop import config as cfg
 from bricktop import logging_setup, paths
 from bricktop.app import prompt_for_config, run
+from bricktop.services.auto import AutoFallbackClient
+from bricktop.services.cli import CliDatabricksClient
+from bricktop.services.databricks import DatabricksClient
 
 
 def _cfg_path(arg: str | None) -> Path | None:
@@ -38,6 +41,14 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="NAME",
         default="DEFAULT",
         help="Profile inside the databricks cfg (default: DEFAULT)",
+    )
+    parser.add_argument(
+        "--transport",
+        choices=["auto", "sdk", "cli"],
+        default="auto",
+        help="Where bricktop sends API calls. auto (default) tries the Python "
+        "SDK and falls back to the databricks CLI on failure. sdk forces the "
+        "SDK only. cli forces the CLI only.",
     )
 
     sub = parser.add_subparsers(dest="cmd")
@@ -81,22 +92,29 @@ def _run_doctor(args: argparse.Namespace) -> int:
         return 1
     print(f"  host       : {resolved.workspace.host}")
 
+    transport = getattr(args, "transport", "auto")
+    factories = {
+        "sdk": DatabricksClient,
+        "cli": CliDatabricksClient,
+        "auto": AutoFallbackClient,
+    }
+    factory = factories.get(transport, AutoFallbackClient)
+    print(f"  transport  : {transport}")
     try:
-        from bricktop.services.databricks import DatabricksClient
-
-        client_kwargs = {}
+        client_kwargs: dict = {}
         if args.databricks_cfg:
             client_kwargs["config_file"] = _cfg_path(args.databricks_cfg)
         if args.profile and args.profile != "DEFAULT":
             client_kwargs["profile"] = args.profile
-        client = DatabricksClient(
+        client = factory(
             host=resolved.workspace.host or None,
             token=resolved.workspace.token or None,
             **client_kwargs,
         )
         me = client.me()
+        active = getattr(client, "active_transport", transport)
         print(f"  user       : {me}")
-        print("  status     : ok")
+        print(f"  status     : ok (active transport: {active})")
         return 0
     except Exception as exc:  # noqa: BLE001
         print(f"  status     : connectivity failed — {exc}")
@@ -142,10 +160,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.profile and args.profile != "DEFAULT":
         client_kwargs["profile"] = args.profile
 
+    if args.transport == "sdk":
+        factory = DatabricksClient
+    elif args.transport == "cli":
+        factory = CliDatabricksClient
+    else:
+        factory = AutoFallbackClient
+
     import logging
 
-    logging.getLogger(__name__).info("credentials source: %s", source)
-    run(resolved, client_kwargs=client_kwargs)
+    logging.getLogger(__name__).info(
+        "credentials source: %s · transport: %s", source, args.transport
+    )
+    run(resolved, client_factory=factory, client_kwargs=client_kwargs)
     return 0
 
 

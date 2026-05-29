@@ -75,7 +75,8 @@ class JobsPane(Horizontal):
     def compose(self) -> ComposeResult:
         with Vertical(id="jobs-table-wrap"):
             table = DataTable(id="jobs-table", zebra_stripes=True, cursor_type="row")
-            table.add_columns(*self.COLUMNS)
+            for label in self.COLUMNS:
+                table.add_column(label, key=label)
             yield table
         with VerticalScroll(id="jobs-detail"):
             yield Static("Select a run", id="run-detail-content", markup=True)
