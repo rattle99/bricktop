@@ -1,14 +1,15 @@
-"""Custom header — workspace identity + interactive refresh control.
+"""Top header bar: workspace identity plus an interactive refresh-rate control.
 
-The refresh control is btop-inspired: a `[-]` button, a static showing the
-current interval, and a `[+]` button. Bounded 2s..60s. Posts a
-``RefreshIntervalChanged`` message on every change; the App resets its
-``set_interval`` timer in response.
+The refresh control mirrors the btop convention: a minus button, a static
+display of the current interval, and a plus button. Bounded 2s..60s. Posts a
+RefreshIntervalChanged message on every change; the app resets its
+set_interval timer in response.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from textual.app import ComposeResult
 from textual.containers import Horizontal
@@ -19,14 +20,13 @@ from textual.widgets import Button, Static
 PROD_COLOR = "bold red"
 NONPROD_COLOR = "yellow"
 
+PAUSE_LABEL = "||"
+PLAY_LABEL = "|>"
+
 
 class HeaderBar(Static):
-    """Single-row header showing identity and refresh controls."""
-
-    DEFAULT_CSS = ""
-
-    workspace_host: reactive[str] = reactive("…")
-    user_name: reactive[str] = reactive("…")
+    workspace_host: reactive[str] = reactive("...")
+    user_name: reactive[str] = reactive("...")
     is_prod: reactive[bool] = reactive(False)
     refresh_seconds: reactive[int] = reactive(10)
     paused: reactive[bool] = reactive(False)
@@ -41,24 +41,27 @@ class HeaderBar(Static):
     class PauseToggled(Message):
         paused: bool
 
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+
     def compose(self) -> ComposeResult:
         with Horizontal(id="header-row"):
             yield Static(self._left_text(), id="header-left", markup=True)
             yield Static("", id="header-spacer")
-            yield Button("⏸", id="pause-btn", variant="default")
+            yield Button(PAUSE_LABEL, id="pause-btn", variant="default")
             yield Button("-", id="rate-minus", variant="default")
             yield Static("10s", id="rate-display")
             yield Button("+", id="rate-plus", variant="default")
 
     def _left_text(self) -> str:
-        env_label = (
+        env = (
             f"[{PROD_COLOR}]PROD[/]"
             if self.is_prod
             else f"[{NONPROD_COLOR}]non-prod[/]"
         )
         return (
-            f"[b]bricktop[/b] · ws: [b]{self.workspace_host}[/b]"
-            f" · {self.user_name} · {env_label}"
+            f"[b]bricktop[/b]  ws: [b]{self.workspace_host}[/b]"
+            f"  {self.user_name}  {env}"
         )
 
     def on_mount(self) -> None:
@@ -92,9 +95,7 @@ class HeaderBar(Static):
     def _refresh_pause(self) -> None:
         if self.is_mounted:
             btn = self.query_one("#pause-btn", Button)
-            btn.label = "▶" if self.paused else "⏸"
-
-    # --- mutators ---
+            btn.label = PLAY_LABEL if self.paused else PAUSE_LABEL
 
     def bump(self, delta: int) -> None:
         new = max(self.min_seconds, min(self.max_seconds, self.refresh_seconds + delta))

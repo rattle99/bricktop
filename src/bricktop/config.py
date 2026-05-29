@@ -1,11 +1,11 @@
-"""Config persistence — TOML file with chmod 600, plus credential resolution.
+"""Config persistence (TOML, chmod 600) and credential resolution.
 
 Resolution order on read:
     1. DATABRICKS_HOST / DATABRICKS_TOKEN env vars
     2. bricktop's own config.toml (path from --config or default)
     3. ~/.databrickscfg (path from --databricks-cfg or default), DEFAULT profile
        unless overridden by --profile (delegated to the Databricks SDK)
-    4. None — caller should open the first-run modal
+    4. None: caller should open the first-run modal
 """
 
 from __future__ import annotations
@@ -150,7 +150,7 @@ def resolve(
     cli_databricks_cfg: Path | None = None,
     profile: str = "DEFAULT",
 ) -> tuple[Config | None, str]:
-    """Resolve credentials from env → bricktop TOML → ~/.databrickscfg.
+    """Resolve credentials from env, then bricktop's TOML, then ~/.databrickscfg.
 
     Returns (config_or_none, source_label). The source label is suitable for
     showing in the doctor command and in startup logs.
@@ -180,4 +180,4 @@ def resolve(
             label,
         )
 
-    return None, "none — first-run setup required"
+    return None, "none, first-run setup required"

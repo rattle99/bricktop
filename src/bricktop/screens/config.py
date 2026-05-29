@@ -1,4 +1,4 @@
-"""First-run config modal — captures workspace URL + Personal Access Token."""
+"""First-run config modal that captures the workspace URL and a Personal Access Token."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ class ConfigScreen(ModalScreen[dict | None]):
         with Vertical(id="config-card"):
             yield Static(f"[b]{self._title}[/b]", id="config-title", markup=True)
             yield Static(
-                "[dim]Workspace URL — e.g. https://dbc-xxxxxxxx.cloud.databricks.com[/dim]",
+                "[dim]Workspace URL, e.g. https://dbc-xxxxxxxx.cloud.databricks.com[/dim]",
                 markup=True,
             )
             yield Label("Workspace URL")
@@ -41,7 +41,7 @@ class ConfigScreen(ModalScreen[dict | None]):
             yield Label("Personal Access Token")
             yield Input(
                 value=self._initial_token,
-                placeholder="dapi…",
+                placeholder="dapi...",
                 password=True,
                 id="token-input",
             )

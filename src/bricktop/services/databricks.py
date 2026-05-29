@@ -1,14 +1,12 @@
-"""Databricks SDK wrapper.
+"""Databricks SDK transport.
 
-Wraps `WorkspaceClient` with short timeouts suited to a TUI (the SDK's
-default retry_timeout_seconds=300 is way too long for an interactive app).
-Exposes async methods that materialize iterators inside a worker thread
-before crossing the asyncio boundary.
+Wraps WorkspaceClient with TUI-friendly timeouts (the SDK's default
+retry_timeout_seconds of 300s is far too long for an interactive app) and
+flattens API responses into ClusterRow / RunRow dataclasses for the UI.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 from dataclasses import dataclass
@@ -24,8 +22,8 @@ log = logging.getLogger(__name__)
 
 ALL_PURPOSE_SOURCES = {ClusterSource.UI, ClusterSource.API}
 
-# States where the cluster is alive and running compute (or briefly cycling).
-# Used by the dashboard, stat cards, and uptime calculation.
+# Cluster states where the cluster is alive and running compute (or briefly
+# cycling). Used by the dashboard, stat cards, and uptime calculation.
 ALIVE_CLUSTER_STATES = frozenset({"RUNNING", "RESIZING", "RESTARTING"})
 
 ACTIVE_LIFECYCLE_STATES = {
@@ -36,9 +34,10 @@ ACTIVE_LIFECYCLE_STATES = {
     RunLifeCycleState.BLOCKED,
     RunLifeCycleState.WAITING_FOR_RETRY,
 }
+_ACTIVE_LIFECYCLE_VALUES = frozenset(s.value for s in ACTIVE_LIFECYCLE_STATES)
 
 
-@dataclass
+@dataclass(frozen=True)
 class ClusterRow:
     cluster_id: str
     name: str
@@ -53,23 +52,23 @@ class ClusterRow:
     last_restarted_ms: int | None
     last_activity_ms: int | None
     source: str
-    raw: Any  # original ClusterDetails for drill-down
-
-    @property
-    def uptime_seconds(self) -> int | None:
-        if self.state not in ALIVE_CLUSTER_STATES:
-            return None
-        # start_time is the cluster's *creation* time, not its last-start time.
-        # A long-lived cluster that was restarted recently must use
-        # last_restarted_time as the uptime anchor.
-        anchor = max(self.start_time_ms or 0, self.last_restarted_ms or 0)
-        if anchor <= 0:
-            return None
-        return max(0, int(time.time()) - anchor // 1000)
+    raw: Any
 
     @property
     def is_alive(self) -> bool:
         return self.state in ALIVE_CLUSTER_STATES
+
+    @property
+    def uptime_seconds(self) -> int | None:
+        if not self.is_alive:
+            return None
+        # start_time is the cluster's creation timestamp, not its current-run
+        # start. For long-lived clusters that were restarted recently, the
+        # restart time is the right anchor.
+        anchor = max(self.start_time_ms or 0, self.last_restarted_ms or 0)
+        if anchor <= 0:
+            return None
+        return max(0, int(time.time()) - anchor // 1000)
 
     @property
     def idle_seconds(self) -> int | None:
@@ -78,7 +77,7 @@ class ClusterRow:
         return max(0, int(time.time()) - self.last_activity_ms // 1000)
 
 
-@dataclass
+@dataclass(frozen=True)
 class RunRow:
     run_id: int
     job_id: int | None
@@ -106,11 +105,11 @@ class RunRow:
 
     @property
     def is_active(self) -> bool:
-        return self.lifecycle_state in {s.value for s in ACTIVE_LIFECYCLE_STATES}
+        return self.lifecycle_state in _ACTIVE_LIFECYCLE_VALUES
 
 
 class DatabricksClient:
-    """Wraps WorkspaceClient with TUI-friendly defaults and small helpers."""
+    """WorkspaceClient wrapper with TUI-friendly defaults."""
 
     def __init__(
         self,
@@ -118,6 +117,7 @@ class DatabricksClient:
         token: str | None = None,
         config_file: Path | None = None,
         profile: str | None = None,
+        **_: Any,
     ) -> None:
         cfg_kwargs: dict[str, Any] = {
             "http_timeout_seconds": 15,
@@ -132,8 +132,7 @@ class DatabricksClient:
             cfg_kwargs["config_file"] = str(config_file)
         if profile:
             cfg_kwargs["profile"] = profile
-        sdk_config = Config(**cfg_kwargs)
-        self._w = WorkspaceClient(config=sdk_config)
+        self._w = WorkspaceClient(config=Config(**cfg_kwargs))
         self._me_cache: str | None = None
         self._host_cache: str | None = host
 
@@ -153,21 +152,18 @@ class DatabricksClient:
             self._me_cache = user.user_name or ""
         return self._me_cache
 
-    # --- sync fetchers (call inside a thread) ---
-
     def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
-        out: list[ClusterRow] = []
-        for c in self._w.clusters.list():
-            if c.cluster_source not in ALL_PURPOSE_SOURCES:
-                continue
-            out.append(_to_cluster_row(c))
-        return out
+        return [
+            _to_cluster_row(c)
+            for c in self._w.clusters.list()
+            if c.cluster_source in ALL_PURPOSE_SOURCES
+        ]
 
     def fetch_my_runs(self, limit: int = 50) -> list[RunRow]:
+        # Bail once we have enough matches; the workspace's full run history
+        # is much larger than any single user's slice.
         me = self.me()
         out: list[RunRow] = []
-        # Iterate but bail once we have `limit` matches to avoid blasting through
-        # the entire workspace's run history for a single user.
         for r in self._w.jobs.list_runs(expand_tasks=False, limit=25):
             run_as = getattr(r, "run_as_user_name", "") or ""
             creator = r.creator_user_name or ""
@@ -195,20 +191,6 @@ class DatabricksClient:
                 break
         return events
 
-    # --- async wrappers (use from Textual) ---
-
-    async def aclusters(self) -> list[ClusterRow]:
-        return await asyncio.to_thread(self.fetch_all_purpose_clusters)
-
-    async def aruns(self, limit: int = 50) -> list[RunRow]:
-        return await asyncio.to_thread(self.fetch_my_runs, limit)
-
-    async def aevents(self, cluster_id: str, limit: int = 20) -> list[dict[str, Any]]:
-        return await asyncio.to_thread(self.fetch_cluster_events, cluster_id, limit)
-
-    async def ame(self) -> str:
-        return await asyncio.to_thread(self.me)
-
 
 def _state_str(state: State | None) -> str:
     if state is None:
@@ -226,9 +208,8 @@ def _to_cluster_row(c: ClusterDetails) -> ClusterRow:
     autoscale = c.autoscale
     min_w = autoscale.min_workers if autoscale else None
     max_w = autoscale.max_workers if autoscale else None
-    # For autoscale clusters num_workers is unset; the real current worker
-    # count is the length of the executors list. Single-node clusters have
-    # no executors by design.
+    # Autoscale clusters report worker count via the executors list; fixed-size
+    # clusters carry it in num_workers. Single-node clusters have no executors.
     executors = c.executors if not getattr(c, "is_single_node", False) else None
     current_workers = len(executors) if executors else int(c.num_workers or 0)
     return ClusterRow(
@@ -263,9 +244,7 @@ def _result_str(s: RunResultState | None) -> str:
 
 def _to_run_row(r: BaseRun) -> RunRow:
     state = r.state
-    cluster_id = None
-    if r.cluster_instance is not None:
-        cluster_id = r.cluster_instance.cluster_id
+    cluster_id = r.cluster_instance.cluster_id if r.cluster_instance else None
     trigger = ""
     if r.trigger is not None:
         trigger = r.trigger.value if hasattr(r.trigger, "value") else str(r.trigger)

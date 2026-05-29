@@ -44,11 +44,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--transport",
-        choices=["auto", "sdk", "cli"],
-        default="auto",
-        help="Where bricktop sends API calls. auto (default) tries the Python "
-        "SDK and falls back to the databricks CLI on failure. sdk forces the "
-        "SDK only. cli forces the CLI only.",
+        choices=["sdk", "cli"],
+        default=None,
+        help="Force a specific transport. Omit to use the default behaviour: "
+        "try the Python SDK and fall back to the databricks CLI on failure.",
     )
 
     sub = parser.add_subparsers(dest="cmd")
@@ -74,7 +73,7 @@ def _run_configure(cli_config: Path | None) -> int:
 
 
 def _run_doctor(args: argparse.Namespace) -> int:
-    print("bricktop · doctor")
+    print("bricktop doctor")
     print(f"  CONFIG_DIR : {paths.CONFIG_DIR}")
     print(f"  CACHE_DIR  : {paths.CACHE_DIR}")
     print(f"  STATE_DIR  : {paths.STATE_DIR}")
@@ -88,18 +87,17 @@ def _run_doctor(args: argparse.Namespace) -> int:
     )
     print(f"  credentials: {source}")
     if not resolved:
-        print("  status     : no usable credentials — run `bricktop configure`")
+        print("  status     : no usable credentials, run `bricktop configure`")
         return 1
     print(f"  host       : {resolved.workspace.host}")
 
-    transport = getattr(args, "transport", "auto")
+    transport = getattr(args, "transport", None)
     factories = {
         "sdk": DatabricksClient,
         "cli": CliDatabricksClient,
-        "auto": AutoFallbackClient,
     }
-    factory = factories.get(transport, AutoFallbackClient)
-    print(f"  transport  : {transport}")
+    factory = factories.get(transport or "", AutoFallbackClient)
+    print(f"  transport  : {transport or 'auto (default)'}")
     try:
         client_kwargs: dict = {}
         if args.databricks_cfg:
@@ -117,7 +115,7 @@ def _run_doctor(args: argparse.Namespace) -> int:
         print(f"  status     : ok (active transport: {active})")
         return 0
     except Exception as exc:  # noqa: BLE001
-        print(f"  status     : connectivity failed — {exc}")
+        print(f"  status     : connectivity failed: {exc}")
         return 2
 
 
@@ -170,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     import logging
 
     logging.getLogger(__name__).info(
-        "credentials source: %s · transport: %s", source, args.transport
+        "credentials source: %s, transport: %s", source, args.transport or "auto"
     )
     run(resolved, client_factory=factory, client_kwargs=client_kwargs)
     return 0

@@ -1,4 +1,4 @@
-"""Help overlay — keybindings cheat sheet."""
+"""Help overlay: keybindings cheat sheet."""
 
 from __future__ import annotations
 
@@ -7,22 +7,14 @@ from textual.containers import Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Static
 
-HELP_BODY = """[b]bricktop[/b]  ·  keyboard
+HELP_BODY = """[b]bricktop[/b]  keyboard
 
   [b]?[/b]           Toggle this help
-  [b]/[/b]           Filter current view
-  [b]:[/b]           Command palette
-  [b]Enter[/b]       Drill into selected row
-  [b]Esc[/b]         Back / close modal
-  [b][[/b] [b]][/b]         Cycle drill-down tabs
-  [b]Tab[/b]         Next tab
-  [b]1..4[/b]        Jump to Dashboard / Clusters / Jobs / Activity
-  [b]s[/b]           Cycle sort
-  [b]a[/b]           Toggle terminated/succeeded
-  [b]f[/b]           Freeze refresh
-  [b]+ / -[/b]       Adjust refresh interval (2–60s)
+  [b]f[/b]           Freeze / unfreeze polling
+  [b]+ / -[/b]       Adjust refresh interval (2 to 60s)
   [b]r[/b]           Force refresh now
   [b]t[/b]           Cycle theme
+  [b]1..4[/b]        Jump to Dashboard / Clusters / Jobs / Activity
   [b]q[/b]           Quit
 
 [dim]Press Esc to close.[/dim]

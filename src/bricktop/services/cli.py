@@ -138,9 +138,7 @@ class CliDatabricksClient:
 def _dict_to_cluster_row(c: dict[str, Any]) -> ClusterRow:
     autoscale = c.get("autoscale") or {}
     executors = c.get("executors") if not c.get("is_single_node") else None
-    current_workers = (
-        len(executors) if executors else int(c.get("num_workers") or 0)
-    )
+    current_workers = len(executors) if executors else int(c.get("num_workers") or 0)
     return ClusterRow(
         cluster_id=str(c.get("cluster_id") or ""),
         name=str(c.get("cluster_name") or "(unnamed)"),

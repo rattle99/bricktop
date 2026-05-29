@@ -87,7 +87,7 @@ class AutoFallbackClient:
         except Exception as exc:  # noqa: BLE001
             # If we hit a failure on the SDK, switch (atomically) and retry once
             # with the CLI. If multiple workers race and one already switched, we
-            # still retry — we don't re-raise the SDK error just because someone
+            # still retry; we don't re-raise the SDK error just because someone
             # else flipped the active client.
             if attempted != "sdk":
                 raise

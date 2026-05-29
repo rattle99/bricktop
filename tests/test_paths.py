@@ -1,4 +1,4 @@
-"""Tests for the XDG path resolver — must give identical behaviour on macOS and Linux."""
+"""Tests for the XDG path resolver: identical behaviour on macOS and Linux."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def test_xdg_env_overrides_take_precedence(monkeypatch, tmp_path):
 def test_defaults_when_xdg_unset(monkeypatch):
     paths = _reload(monkeypatch)
     home = Path.home()
-    # Same defaults on macOS and Linux — that's the whole point of hand-rolling this.
+    # Same defaults on macOS and Linux. That's the whole point of hand-rolling this.
     assert paths.CONFIG_DIR == home / ".config" / "bricktop"
     assert paths.CACHE_DIR == home / ".cache" / "bricktop"
     assert paths.STATE_DIR == home / ".local" / "state" / "bricktop"
