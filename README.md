@@ -1,5 +1,9 @@
 # bricktop
 
+[![PyPI](https://img.shields.io/pypi/v/bricktop?style=for-the-badge&logo=pypi&logoColor=white&color=FF3621)](https://pypi.org/project/bricktop/)
+[![Python](https://img.shields.io/pypi/pyversions/bricktop?style=for-the-badge&logo=python&logoColor=white&color=FF3621)](https://pypi.org/project/bricktop/)
+[![License](https://img.shields.io/badge/license-GPL--3.0-FF3621?style=for-the-badge)](LICENSE)
+
 A Textual TUI system monitor for Databricks. Think `btop` or `k9s`, but for your Databricks workspace.
 
 ## Features
@@ -11,32 +15,36 @@ A Textual TUI system monitor for Databricks. Think `btop` or `k9s`, but for your
 - Interactive refresh control. Press `+` and `-` to tune the polling interval.
 - Reads `~/.databrickscfg` transparently if you already use the Databricks CLI.
 
-## Requirements
+## Install
 
-- Python 3.11 or newer
-- [uv](https://docs.astral.sh/uv/) for dependency management
-- A Databricks workspace and a Personal Access Token
+```sh
+pipx install bricktop          # recommended
+uv tool install bricktop       # alternative
+```
 
-To generate a Personal Access Token, open the Databricks UI and go to
-**User Settings > Developer > Access tokens > Generate new token**.
-Copy the token immediately; the UI will not show it again.
+Or run without installing:
+
+```sh
+uvx bricktop
+```
+
+Requires Python 3.11 or newer, a Databricks workspace, and a Personal Access Token. Linux and macOS only.
 
 ## Quick start
 
 ```sh
-git clone https://github.com/rattle99/bricktop.git
-cd bricktop
-uv sync
-uv run bricktop
+bricktop
 ```
 
 On first launch a modal asks for your workspace URL (e.g.
-`https://dbc-xxxxxxxx.cloud.databricks.com`) and your PAT. Both are saved
-to `~/.config/bricktop/config.toml` with permission `600`. If you already
-have `~/.databrickscfg` from the Databricks CLI, the modal is skipped and
-the existing credentials are used.
+`https://dbc-xxxxxxxx.cloud.databricks.com`) and a Personal Access Token.
+Both are saved to `~/.config/bricktop/config.toml` with permission `600`.
+If you already have `~/.databrickscfg` from the Databricks CLI, the modal
+is skipped and the existing credentials are used.
 
-Subsequent launches go straight to the dashboard.
+To generate a Personal Access Token, open the Databricks UI and go to
+**User Settings > Developer > Access tokens > Generate new token**.
+Copy the token immediately; the UI will not show it again.
 
 ## Keys
 
@@ -65,7 +73,7 @@ All three paths honour their `XDG_*_HOME` env vars if set.
 When something looks wrong, run:
 
 ```sh
-uv run bricktop doctor
+bricktop doctor
 ```
 
 It prints the resolved paths, the credential source, and runs a
@@ -77,6 +85,16 @@ policy routes by binary identity), bricktop falls back to the
 `databricks` CLI automatically. A one-time toast notifies you and the
 active transport appears in the header subtitle. To force a specific
 transport, pass `--transport sdk` or `--transport cli`.
+
+The fallback requires the official Databricks CLI on `PATH`:
+
+```sh
+brew tap databricks/tap && brew install databricks            # macOS
+curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh   # Linux
+```
+
+See the [Databricks CLI install guide](https://docs.databricks.com/aws/en/dev-tools/cli/install)
+for other methods.
 
 ## CLI reference
 
@@ -91,6 +109,16 @@ bricktop --databricks-cfg /path/to/cfg  # alternate ~/.databrickscfg path
 bricktop --profile staging              # pick a non-DEFAULT profile
 bricktop --transport sdk                # force the Python SDK transport
 bricktop --transport cli                # force the databricks CLI transport
+```
+
+## Development
+
+```sh
+git clone https://github.com/rattle99/bricktop.git
+cd bricktop
+uv sync --dev
+uv run pytest
+uv run bricktop
 ```
 
 ## License
