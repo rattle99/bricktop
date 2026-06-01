@@ -6,6 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from bricktop import __version__
 from bricktop import config as cfg
 from bricktop import logging_setup, paths
 from bricktop.app import prompt_for_config, run
@@ -20,6 +21,9 @@ def _cfg_path(arg: str | None) -> Path | None:
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="bricktop", description=__doc__)
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
+    )
     parser.add_argument("--debug", action="store_true", help="Enable debug logging")
     parser.add_argument(
         "--reset-config",
