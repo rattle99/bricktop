@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -85,16 +86,15 @@ class BricktopApp(App):
     def __init__(
         self,
         config: cfg.Config,
-        client_factory=DatabricksClient,
-        client_kwargs: dict[str, Any] | None = None,
+        client_factory: Callable[..., Any],
         config_path: Path | None = None,
     ) -> None:
         super().__init__()
         self._config = config
         self._config_path = config_path
         self._client_factory = client_factory
-        self._client_kwargs = client_kwargs or {}
         self._client: DatabricksClient | None = None
+        self._host = config.workspace.host
         self._timer = None
         self._prev_cluster_states: dict[str, str] = {}
         self._prev_run_states: dict[int, str] = {}
@@ -138,26 +138,30 @@ class BricktopApp(App):
 
     def on_mount(self) -> None:
         self.title = "bricktop"
-        self.sub_title = self._config.workspace.host
         header = self.query_one(HeaderBar)
-        header.workspace_host = self._config.workspace.host or "(no host)"
         header.user_name = "..."
-        header.is_prod = _is_prod_host(
-            self._config.workspace.host, self._config.ui.prod_host_patterns
-        )
         header.refresh_seconds = self.refresh_seconds
+        self._show_host(self._config.workspace.host)
+        self._connect()
 
-        kwargs = {
-            **self._client_kwargs,
-            "host": self._config.workspace.host or None,
-            "token": self._config.workspace.token or None,
-            "on_transport_change": self._on_transport_change,
-        }
+    def _show_host(self, host: str) -> None:
+        self._host = host
+        self.sub_title = host
+        header = self.query_one(HeaderBar)
+        header.workspace_host = host or "(no host)"
+        header.is_prod = _is_prod_host(host, self._config.ui.prod_host_patterns)
+
+    def _connect(self) -> None:
+        """Build the client and start polling; a failure only shows the banner."""
         try:
-            self._client = self._client_factory(**kwargs)
-        except TypeError:
-            kwargs.pop("on_transport_change", None)
-            self._client = self._client_factory(**kwargs)
+            client = self._client_factory(on_transport_change=self._on_transport_change)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("client setup failed")
+            self.last_error = f"setup: {_short_error(exc)}"
+            return
+        self._client = client
+        self.last_error = ""
+        self._show_host(client.host or self._config.workspace.host)
         self._reset_timer()
         self.refresh_now()
 
@@ -175,7 +179,7 @@ class BricktopApp(App):
             )
         except Exception:  # noqa: BLE001
             pass
-        self.sub_title = f"{self._config.workspace.host} ({name})"
+        self.sub_title = f"{self._host} ({name})"
 
     # timer and tick
 
@@ -406,7 +410,11 @@ class BricktopApp(App):
         self.query_one(HeaderBar).paused = self.paused
 
     def action_refresh_now(self) -> None:
-        self.refresh_now()
+        if self._client is None:
+            # _connect starts the first refresh itself.
+            self._connect()
+        else:
+            self.refresh_now()
 
     def action_bump_rate(self, delta: int) -> None:
         self.query_one(HeaderBar).bump(delta)
@@ -444,14 +452,12 @@ class BricktopApp(App):
 
 def run(
     config: cfg.Config,
-    client_factory=DatabricksClient,
-    client_kwargs: dict[str, Any] | None = None,
+    client_factory: Callable[..., Any],
     config_path: Path | None = None,
 ) -> None:
     BricktopApp(
         config=config,
         client_factory=client_factory,
-        client_kwargs=client_kwargs,
         config_path=config_path,
     ).run()
 

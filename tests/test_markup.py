@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import time
 from pathlib import Path
 
@@ -106,12 +107,12 @@ def _runs() -> list[RunRow]:
 
 
 class StubClient:
-    def __init__(self, **kwargs) -> None:  # noqa: ARG002
-        pass
+    def __init__(self, host: str, **kwargs) -> None:  # noqa: ARG002
+        self._host = host
 
     @property
     def host(self) -> str:
-        return "https://dbc.example"
+        return self._host
 
     def me(self) -> str:
         return USER_NAME
@@ -133,7 +134,9 @@ def _app(host: str = "https://dbc.example") -> BricktopApp:
         workspace=cfg.WorkspaceCfg(host=host, token="t"),
         ui=cfg.UiCfg(refresh_seconds=60),
     )
-    return BricktopApp(config=config, client_factory=StubClient)
+    return BricktopApp(
+        config=config, client_factory=functools.partial(StubClient, host)
+    )
 
 
 async def _settle(pilot, app: BricktopApp) -> None:  # noqa: ANN001

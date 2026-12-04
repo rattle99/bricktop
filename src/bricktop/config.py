@@ -4,8 +4,10 @@ Resolution order on read:
     1. DATABRICKS_HOST / DATABRICKS_TOKEN env vars
     2. bricktop's own config.toml (path from --config or default)
     3. ~/.databrickscfg (path from --databricks-cfg or default), DEFAULT profile
-       unless overridden by --profile (delegated to the Databricks SDK)
     4. None: caller should open the first-run modal
+
+An explicit --profile replaces that order: credentials come from that profile
+of the databricks cfg file and from nowhere else.
 
 UI preferences always come from bricktop's own config.toml, whichever source
 supplies the credentials.
@@ -211,6 +213,33 @@ def env_credentials() -> WorkspaceCfg | None:
     return None
 
 
+# A section name no cfg file uses. The SDK reads a profile without the keys of
+# [DEFAULT]; configparser would merge them into every profile.
+_NO_DEFAULT_SECTION = "bricktop:no-default-section"
+
+
+def _read_profile(path: Path | None, profile: str) -> tuple[WorkspaceCfg | None, str]:
+    """Read host and token of one profile. Returns (None, reason) if unusable."""
+    p = path or Path.home() / ".databrickscfg"
+    if not p.exists():
+        return None, "file not found"
+    parser = configparser.ConfigParser(default_section=_NO_DEFAULT_SECTION)
+    try:
+        parser.read(p)
+    # A file in another encoding fails to decode before configparser parses it.
+    except (configparser.Error, UnicodeDecodeError):
+        return None, "file could not be parsed"
+    if not parser.has_section(profile):
+        return None, "no such profile"
+    section = parser[profile]
+    host = section.get("host", "").strip()
+    token = section.get("token", "").strip()
+    if host and token:
+        return WorkspaceCfg(host=host, token=token), ""
+    missing = " or ".join(k for k, v in (("host", host), ("token", token)) if not v)
+    return None, f"profile has no {missing}"
+
+
 def databrickscfg_credentials(
     path: Path | None = None, profile: str = "DEFAULT"
 ) -> WorkspaceCfg | None:
@@ -221,30 +250,18 @@ def databrickscfg_credentials(
     actually fires a request. If the file exists but lacks host/token for the
     requested profile, returns None.
     """
-    p = path or Path.home() / ".databrickscfg"
-    if not p.exists():
-        return None
-    parser = configparser.ConfigParser()
-    try:
-        parser.read(p)
-    except configparser.Error:
-        return None
-    if profile not in parser:
-        return None
-    section = parser[profile]
-    host = section.get("host", "").strip()
-    token = section.get("token", "").strip()
-    if host and token:
-        return WorkspaceCfg(host=host, token=token)
-    return None
+    return _read_profile(path, profile)[0]
 
 
 def resolve(
     cli_config: Path | None = None,
     cli_databricks_cfg: Path | None = None,
-    profile: str = "DEFAULT",
+    profile: str | None = None,
 ) -> tuple[Config | None, str]:
     """Resolve credentials from env, then bricktop's TOML, then ~/.databrickscfg.
+
+    With a profile, only that profile of the databricks cfg file is consulted;
+    if it cannot be used the label says which profile, which file and why.
 
     Returns (config_or_none, source_label). The source label is suitable for
     showing in the doctor command and in startup logs. The ui settings come
@@ -252,6 +269,15 @@ def resolve(
     """
     cfg = load(cli_config)
     ui = cfg.ui if cfg else UiCfg()
+    dbx_file = (
+        "~/.databrickscfg" if cli_databricks_cfg is None else str(cli_databricks_cfg)
+    )
+
+    if profile is not None:
+        dbx, reason = _read_profile(cli_databricks_cfg, profile)
+        if dbx is None:
+            return None, f"cannot use profile {profile!r} from {dbx_file}: {reason}"
+        return Config(workspace=dbx, ui=ui), f"{dbx_file} [{profile}]"
 
     env = env_credentials()
     if env:
@@ -264,14 +290,8 @@ def resolve(
         label = "config.toml" if cli_config is None else f"config.toml ({cli_config})"
         return cfg, label
 
-    dbx = databrickscfg_credentials(cli_databricks_cfg, profile=profile)
+    dbx = databrickscfg_credentials(cli_databricks_cfg)
     if dbx:
-        label = f"~/.databrickscfg [{profile}]"
-        if cli_databricks_cfg is not None:
-            label = f"{cli_databricks_cfg} [{profile}]"
-        return (
-            Config(workspace=dbx, ui=ui),
-            label,
-        )
+        return Config(workspace=dbx, ui=ui), f"{dbx_file} [DEFAULT]"
 
     return None, "none, first-run setup required"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -167,6 +168,101 @@ def test_cli_propagates_nonzero_exit_as_runtime_error():
     with patch.object(subprocess, "run", fake), pytest.raises(RuntimeError) as excinfo:
         CliDatabricksClient().me()
     assert "boom" in str(excinfo.value)
+
+
+def _recording_run(calls: list[tuple[list[str], dict[str, str]]]):
+    def _run(cmd, **kwargs):
+        calls.append((cmd, kwargs["env"]))
+        return SimpleNamespace(
+            stdout=json.dumps({"userName": "me@example.com"}), stderr="", returncode=0
+        )
+
+    return _run
+
+
+def _databricks_vars(env: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in env.items() if k.startswith("DATABRICKS_")}
+
+
+def _set_databricks_env(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("DATABRICKS_HOST", "https://dbc-env.example")
+    monkeypatch.setenv("DATABRICKS_TOKEN", "token-env")
+    monkeypatch.setenv("DATABRICKS_CONFIG_PROFILE", "other")
+    monkeypatch.setenv("DATABRICKS_CONFIG_FILE", str(tmp_path / "env.cfg"))
+
+
+@pytest.mark.parametrize("profile", ["staging", "DEFAULT"])
+def test_cli_profile_hides_databricks_env_from_the_subprocess(
+    monkeypatch, tmp_path, profile
+):
+    _set_databricks_env(monkeypatch, tmp_path)
+    cfg_file = tmp_path / "databrickscfg"
+    calls: list = []
+    with patch.object(subprocess, "run", _recording_run(calls)):
+        c = CliDatabricksClient(
+            host="https://dbc.example",
+            token="token-profile",
+            config_file=cfg_file,
+            profile=profile,
+            cli_path="databricks",
+        )
+        assert c.me() == "me@example.com"
+
+    cmd, env = calls[0]
+    assert cmd == [
+        "databricks",
+        "current-user",
+        "me",
+        "--output",
+        "json",
+        "--profile",
+        profile,
+    ]
+    assert _databricks_vars(env) == {"DATABRICKS_CONFIG_FILE": str(cfg_file)}
+    assert "token-profile" not in env.values()
+    assert env["PATH"] == os.environ["PATH"]
+    assert c.host == "https://dbc.example"
+
+
+def test_cli_profile_without_cfg_file_passes_no_databricks_variable(
+    monkeypatch, tmp_path
+):
+    _set_databricks_env(monkeypatch, tmp_path)
+    calls: list = []
+    with patch.object(subprocess, "run", _recording_run(calls)):
+        CliDatabricksClient(profile="staging", cli_path="databricks").me()
+
+    cmd, env = calls[0]
+    assert cmd[-2:] == ["--profile", "staging"]
+    assert _databricks_vars(env) == {}
+
+
+def test_cli_without_profile_keeps_env_and_injects_credentials(monkeypatch, tmp_path):
+    _set_databricks_env(monkeypatch, tmp_path)
+    cfg_file = tmp_path / "databrickscfg"
+    calls: list = []
+    with patch.object(subprocess, "run", _recording_run(calls)):
+        c = CliDatabricksClient(
+            host="https://dbc.example",
+            token="token-given",
+            config_file=cfg_file,
+            cli_path="databricks",
+        )
+        c.me()
+        CliDatabricksClient(cli_path="databricks").me()
+
+    cmd, env = calls[0]
+    assert cmd == ["databricks", "current-user", "me", "--output", "json"]
+    assert _databricks_vars(env) == {
+        "DATABRICKS_HOST": "https://dbc.example",
+        "DATABRICKS_TOKEN": "token-given",
+        "DATABRICKS_CONFIG_PROFILE": "other",
+        "DATABRICKS_CONFIG_FILE": str(cfg_file),
+    }
+    assert c.host == "https://dbc.example"
+
+    _, untouched = calls[1]
+    assert _databricks_vars(untouched) == _databricks_vars(dict(os.environ))
 
 
 class _BoomSdk:

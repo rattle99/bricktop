@@ -52,15 +52,23 @@ class CliDatabricksClient:
         self._cli = cli_path or shutil.which("databricks") or "databricks"
         self._timeout = timeout_seconds
         self._env = {**os.environ}
-        if host:
-            self._env["DATABRICKS_HOST"] = host
-        if token:
-            self._env["DATABRICKS_TOKEN"] = token
+        self._extra_args: list[str] = []
+        if profile:
+            # The CLI lets DATABRICKS_* variables override the profile file, so
+            # an explicit profile only wins when the child sees none of them.
+            self._env = {
+                name: value
+                for name, value in self._env.items()
+                if not name.startswith("DATABRICKS_")
+            }
+            self._extra_args.extend(["--profile", profile])
+        else:
+            if host:
+                self._env["DATABRICKS_HOST"] = host
+            if token:
+                self._env["DATABRICKS_TOKEN"] = token
         if config_file is not None:
             self._env["DATABRICKS_CONFIG_FILE"] = str(config_file)
-        self._extra_args: list[str] = []
-        if profile and profile != "DEFAULT":
-            self._extra_args.extend(["--profile", profile])
         self._me_cache: str | None = None
         self._host_cache: str | None = host
 

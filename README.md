@@ -106,10 +106,13 @@ bricktop --debug                        # enables debug logging
 bricktop --reset-config                 # deletes config.toml and relaunches
 bricktop --config /path/to/cfg.toml     # alternate bricktop config file
 bricktop --databricks-cfg /path/to/cfg  # alternate ~/.databrickscfg path
-bricktop --profile staging              # pick a non-DEFAULT profile
+bricktop --profile staging              # use this profile of the databricks cfg
 bricktop --transport sdk                # force the Python SDK transport
 bricktop --transport cli                # force the databricks CLI transport
 ```
+
+An explicit `--profile` wins over `DATABRICKS_HOST` and `DATABRICKS_TOKEN`, and
+over credentials saved in `config.toml`.
 
 ## Development
 

@@ -6,11 +6,13 @@ import time
 import tomllib
 
 import pytest
+from textual.widgets import DataTable, Static
 
 from bricktop import config as cfg
 from bricktop import paths
 from bricktop.app import BricktopApp
 from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.widgets.header_bar import HeaderBar
 
 
 def _sample_clusters() -> list[ClusterRow]:
@@ -255,3 +257,108 @@ async def test_quit_does_not_overwrite_invalid_toml(tmp_path, caplog):
 
     assert path.read_text(encoding="utf-8") == original
     assert "not valid TOML" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_setup_failure_shows_banner_and_r_retries(caplog):
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    attempts: list[object] = []
+
+    def factory(on_transport_change=None):
+        attempts.append(on_transport_change)
+        if len(attempts) == 1:
+            raise ValueError("default auth: cannot configure default credentials")
+        return StubClient()
+
+    app = BricktopApp(config=config, client_factory=factory)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await pilot.pause(0.3)
+        banner = app.query_one("#error-banner", Static)
+        table = app.query_one("#clusters-table", DataTable)
+        assert app.is_running and app.return_code is None
+        assert app.last_error == (
+            "setup: default auth: cannot configure default credentials"
+        )
+        assert banner.has_class("visible")
+        assert str(banner.visual).startswith("! setup: default auth: cannot")
+        assert app.query_one(HeaderBar).workspace_host == "https://dbc.example"
+        assert table.row_count == 0
+        assert len(attempts) == 1
+        failures = [
+            r for r in caplog.records if r.getMessage() == "client setup failed"
+        ]
+        assert len(failures) == 1 and failures[0].exc_info is not None
+
+        await pilot.press("r")
+        for _ in range(50):
+            await pilot.pause(0.1)
+            if table.row_count:
+                break
+        assert len(attempts) == 2
+        assert all(callable(cb) for cb in attempts)
+        assert table.row_count == 2
+        assert app.last_error == ""
+        assert not banner.has_class("visible")
+
+
+@pytest.mark.asyncio
+async def test_setup_failure_again_on_retry_keeps_the_app_up():
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    attempts: list[int] = []
+
+    def factory(on_transport_change=None):  # noqa: ARG001
+        attempts.append(len(attempts) + 1)
+        raise RuntimeError(f"attempt {attempts[-1]} failed")
+
+    app = BricktopApp(config=config, client_factory=factory)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await pilot.pause(0.3)
+        assert app.last_error == "setup: attempt 1 failed"
+        await pilot.press("r")
+        await pilot.pause(0.3)
+        assert attempts == [1, 2]
+        assert app.is_running and app.return_code is None
+        assert app.last_error == "setup: attempt 2 failed"
+
+
+class HostStubClient(StubClient):
+    def __init__(self, host: str) -> None:
+        super().__init__()
+        self._host = host
+
+    @property
+    def host(self) -> str:
+        return self._host
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("client_host", "shown", "is_prod"),
+    [
+        ("https://dbc-b.example", "https://dbc-b.example", True),
+        # A client that reports no host leaves the configured one in place.
+        ("", "https://dbc-a.example", False),
+    ],
+)
+async def test_header_host_comes_from_the_client(client_host, shown, is_prod):
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc-a.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60, prod_host_patterns=["dbc-b"]),
+    )
+    app = BricktopApp(
+        config=config, client_factory=lambda **_: HostStubClient(client_host)
+    )
+    async with app.run_test(size=(140, 40)) as pilot:
+        await pilot.pause(0.3)
+        header = app.query_one(HeaderBar)
+        assert header.workspace_host == shown
+        assert header.is_prod is is_prod
+        assert app.sub_title == shown
+        app._apply_transport_change("cli")
+        assert app.sub_title == f"{shown} (cli)"
