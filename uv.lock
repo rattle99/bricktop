@@ -166,8 +166,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "databricks-sdk", specifier = ">=0.30" },
-    { name = "textual", specifier = ">=0.80" },
+    { name = "databricks-sdk", specifier = ">=0.112" },
+    { name = "textual", specifier = ">=8.2" },
 ]
 
 [package.metadata.requires-dev]

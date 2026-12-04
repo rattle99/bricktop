@@ -29,8 +29,8 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "textual>=0.80",
-    "databricks-sdk>=0.30",
+    "textual>=8.2",
+    "databricks-sdk>=0.112",
 ]
 
 [project.urls]
