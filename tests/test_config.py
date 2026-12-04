@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import datetime
 import os
 import stat
+import tomllib
 
 from bricktop import config as cfg
 
@@ -139,3 +141,90 @@ def test_umask_restored(tmp_path):
     finally:
         restored = os.umask(prev)
     assert restored == 0o022
+
+
+def test_toml_writer_round_trips_through_tomllib():
+    data = {
+        "ratio": 0.25,
+        "strings": {
+            "quote": 'a "quoted" word',
+            "backslash": "back\\slash \\n stays literal",
+            "newline": "line one\nline two",
+            "tab": "left\tright",
+        },
+        "outer": {
+            "count": 3,
+            "inner": {"enabled": True, "names": ["a", "b c", 'd"e']},
+        },
+    }
+    assert tomllib.loads(cfg._toml_dumps(data)) == data
+
+
+def test_toml_writer_keys_dates_and_control_characters():
+    data = {
+        "bare-key_1": 1,
+        "needs quoting": 2,
+        "control": "bell\x07 return\r delete\x7f",
+        "when": datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc),
+        "local": datetime.datetime(2026, 1, 2, 3, 4, 5, 250000),
+        "day": datetime.date(2026, 1, 2),
+        "clock": datetime.time(3, 4, 5),
+        "mixed": [1, 2.5, False, "x"],
+        "rows": [{"name": "a"}, {"name": "b", "tags": ["x"]}],
+        "table": {"dotted.name": {"x": 1}, "after": "scalar", "empty": {}},
+    }
+    text = cfg._toml_dumps(data)
+    assert tomllib.loads(text) == data
+    assert "bare-key_1 = 1" in text
+    assert '"needs quoting" = 2' in text
+    assert "\\u0007" in text and "\\r" in text and "\\u007F" in text
+    # TOML reads a key after a sub-table header as part of that sub-table.
+    assert text.index('after = "scalar"') < text.index('[table."dotted.name"]')
+
+
+def test_save_keeps_unknown_sections(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text(
+        '[workspace]\nhost = "https://dbc-a.example"\ntoken = "token-a"\n\n'
+        '[plugins]\nenabled = true\n\n[plugins.colors]\naccent = "red"\n',
+        encoding="utf-8",
+    )
+    cfg.save(
+        cfg.Config(
+            workspace=cfg.WorkspaceCfg(host="https://dbc-b.example", token="token-b"),
+            ui=cfg.UiCfg(refresh_seconds=7),
+        ),
+        p,
+    )
+    assert tomllib.loads(p.read_text(encoding="utf-8")) == {
+        "workspace": {"host": "https://dbc-b.example", "token": "token-b"},
+        "ui": {"refresh_seconds": 7, "prod_host_patterns": []},
+        "plugins": {"enabled": True, "colors": {"accent": "red"}},
+    }
+
+
+def test_save_ui_creates_ui_only_file_with_mode_0600(tmp_path):
+    p = tmp_path / "nested" / "config.toml"
+    cfg.save_ui(cfg.UiCfg(refresh_seconds=5), p)
+    assert tomllib.loads(p.read_text(encoding="utf-8")) == {
+        "ui": {"refresh_seconds": 5, "prod_host_patterns": []}
+    }
+    assert stat.S_IMODE(p.stat().st_mode) == 0o600
+
+
+def test_resolve_env_credentials_keep_ui_from_config(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABRICKS_HOST", "https://dbc.example")
+    monkeypatch.setenv("DATABRICKS_TOKEN", "token-from-env")
+    p = tmp_path / "config.toml"
+    p.write_text(
+        '[ui]\nrefresh_seconds = 7\nprod_host_patterns = ["prod"]\n', encoding="utf-8"
+    )
+    resolved, source = cfg.resolve(cli_config=p)
+    assert resolved is not None
+    assert "env" in source
+    assert resolved.workspace.host == "https://dbc.example"
+    assert resolved.ui == cfg.UiCfg(refresh_seconds=7, prod_host_patterns=["prod"])
+
+    without_file, _ = cfg.resolve(cli_config=tmp_path / "nope.toml")
+    assert without_file is not None
+    assert without_file.ui == cfg.UiCfg()

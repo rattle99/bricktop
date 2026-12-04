@@ -87,9 +87,11 @@ class BricktopApp(App):
         config: cfg.Config,
         client_factory=DatabricksClient,
         client_kwargs: dict[str, Any] | None = None,
+        config_path: Path | None = None,
     ) -> None:
         super().__init__()
         self._config = config
+        self._config_path = config_path
         self._client_factory = client_factory
         self._client_kwargs = client_kwargs or {}
         self._client: DatabricksClient | None = None
@@ -435,7 +437,7 @@ class BricktopApp(App):
     def _persist_ui_state(self) -> None:
         try:
             self._config.ui.refresh_seconds = int(self.refresh_seconds)
-            cfg.save(self._config)
+            cfg.save_ui(self._config.ui, self._config_path)
         except Exception:  # noqa: BLE001
             log.exception("persisting ui state failed")
 
@@ -444,9 +446,13 @@ def run(
     config: cfg.Config,
     client_factory=DatabricksClient,
     client_kwargs: dict[str, Any] | None = None,
+    config_path: Path | None = None,
 ) -> None:
     BricktopApp(
-        config=config, client_factory=client_factory, client_kwargs=client_kwargs
+        config=config,
+        client_factory=client_factory,
+        client_kwargs=client_kwargs,
+        config_path=config_path,
     ).run()
 
 

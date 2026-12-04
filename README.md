@@ -62,7 +62,7 @@ Copy the token immediately; the UI will not show it again.
 
 | Path | Purpose |
 |---|---|
-| `~/.config/bricktop/config.toml` | Workspace URL, PAT, and UI preferences. chmod 600. |
+| `~/.config/bricktop/config.toml` | UI preferences, plus the workspace URL and token only if they were entered in the setup dialog. chmod 600. |
 | `~/.local/state/bricktop/bricktop.log` | Rotating log file (2 MB, 3 backups). |
 | `~/.databrickscfg` | Read transparently if present; never written. |
 

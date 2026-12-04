@@ -174,7 +174,12 @@ def main(argv: list[str] | None = None) -> int:
     logging.getLogger(__name__).info(
         "credentials source: %s, transport: %s", source, args.transport or "auto"
     )
-    run(resolved, client_factory=factory, client_kwargs=client_kwargs)
+    run(
+        resolved,
+        client_factory=factory,
+        client_kwargs=client_kwargs,
+        config_path=cli_config,
+    )
     return 0
 
 
