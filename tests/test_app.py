@@ -362,3 +362,35 @@ async def test_header_host_comes_from_the_client(client_host, shown, is_prod):
         assert app.sub_title == shown
         app._apply_transport_change("cli")
         assert app.sub_title == f"{shown} (cli)"
+
+
+class TransportStubClient(StubClient):
+    def __init__(self, active_transport: str) -> None:
+        super().__init__()
+        self.active_transport = active_transport
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("transport", "sub_title", "toast_shown"),
+    [
+        ("cli", "https://dbc.example (cli)", True),
+        ("sdk", "https://dbc.example", False),
+    ],
+)
+async def test_client_that_starts_on_cli_shows_the_transport(
+    transport, sub_title, toast_shown
+):
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    app = BricktopApp(
+        config=config, client_factory=lambda **_: TransportStubClient(transport)
+    )
+    # run_test leaves the toast rack out unless notifications are requested.
+    async with app.run_test(size=(140, 40), notifications=True) as pilot:
+        await pilot.pause(0.3)
+        toasts = [str(toast.render()) for toast in app.query("Toast")]
+        assert app.sub_title == sub_title
+        assert any("Active transport: cli" in t for t in toasts) is toast_shown

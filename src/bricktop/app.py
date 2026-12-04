@@ -162,6 +162,9 @@ class BricktopApp(App):
         self._client = client
         self.last_error = ""
         self._show_host(client.host or self._config.workspace.host)
+        # The auto client starts on the CLI when the SDK client cannot be built.
+        if getattr(client, "active_transport", None) == "cli":
+            self._apply_transport_change("cli")
         self._reset_timer()
         self.refresh_now()
 

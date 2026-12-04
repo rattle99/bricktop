@@ -80,11 +80,14 @@ It prints the resolved paths, the credential source, and runs a
 `current-user me` call to verify connectivity. Detailed traces of every
 refresh tick land in `~/.local/state/bricktop/bricktop.log`.
 
-If the Python SDK cannot reach your workspace (e.g. corporate network
-policy routes by binary identity), bricktop falls back to the
-`databricks` CLI automatically. A one-time toast notifies you and the
-active transport appears in the header subtitle. To force a specific
-transport, pass `--transport sdk` or `--transport cli`.
+bricktop falls back to the `databricks` CLI automatically when the
+Python SDK gets no response from your workspace (connection, TLS or
+timeout errors), or when the workspace refuses even to identify you, for
+example because an IP access list rejects the SDK's requests. A
+permission error on a single resource does not switch transports. A
+one-time toast notifies you and the active transport appears in the
+header subtitle. To force a specific transport, pass `--transport sdk` or
+`--transport cli`.
 
 The fallback requires the official Databricks CLI on `PATH`:
 

@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
+import threading
+import time
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 import pytest
+from databricks.sdk.errors import PermissionDenied
 
 from bricktop.services.auto import AutoFallbackClient
-from bricktop.services.cli import CliDatabricksClient
+from bricktop.services.cli import CliDatabricksClient, CliNotFoundError
+from bricktop.services.databricks import ClusterRow, RunRow
 
 CLUSTER_JSON = {
     "clusters": [
@@ -274,16 +280,16 @@ class _BoomSdk:
         return ""
 
     def me(self) -> str:
-        raise RuntimeError("ip blocked")
+        raise PermissionDenied("ip blocked")
 
     def fetch_all_purpose_clusters(self):
-        raise RuntimeError("ip blocked")
+        raise PermissionDenied("ip blocked")
 
     def fetch_my_runs(self, limit=50):
-        raise RuntimeError("ip blocked")
+        raise PermissionDenied("ip blocked")
 
     def fetch_cluster_events(self, cluster_id, limit=20):
-        raise RuntimeError("ip blocked")
+        raise PermissionDenied("ip blocked")
 
 
 def test_auto_fallback_switches_to_cli_on_sdk_failure(monkeypatch):
@@ -311,7 +317,7 @@ def test_auto_fallback_errors_when_no_cli_available(monkeypatch):
     monkeypatch.setattr(auto_mod, "DatabricksClient", _BoomSdk)
     with (
         patch.object(auto_mod, "is_cli_available", lambda *_: False),
-        pytest.raises(Exception),
+        pytest.raises(CliNotFoundError, match="ip blocked"),
     ):
         AutoFallbackClient().me()
 
@@ -350,3 +356,295 @@ def test_auto_fallback_concurrent_workers_all_succeed(monkeypatch):
     assert errors == [], f"workers raised: {errors}"
     assert results == ["me@example.com"] * 3
     assert c.active_transport == "cli"
+
+
+AUTO = "bricktop.services.auto"
+
+SDK_METHODS = (
+    "me",
+    "fetch_all_purpose_clusters",
+    "fetch_my_runs",
+    "fetch_cluster_events",
+)
+
+CLI_ANSWERS = {
+    "current-user": {"userName": "me@example.com"},
+    "clusters": CLUSTER_JSON,
+    "jobs": RUNS_JSON,
+}
+
+
+class _FakeSdk:
+    """Stand-in for DatabricksClient: a method raises the error type set for it."""
+
+    def __init__(self, **errors: type[Exception]) -> None:
+        self.errors = errors
+        self.calls: list[str] = []
+
+    @property
+    def host(self) -> str:
+        return "https://dbc.example"
+
+    def _answer(self, name: str) -> None:
+        self.calls.append(name)
+        if name in self.errors:
+            raise self.errors[name](f"{name} failed")
+
+    def me(self) -> str:
+        self._answer("me")
+        return "me@example.com"
+
+    def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
+        self._answer("fetch_all_purpose_clusters")
+        return []
+
+    def fetch_my_runs(self, limit: int = 50) -> list[RunRow]:
+        self._answer("fetch_my_runs")
+        return []
+
+    def fetch_cluster_events(
+        self, cluster_id: str, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        self._answer("fetch_cluster_events")
+        return []
+
+
+def _no_sdk(**_kwargs: Any) -> _FakeSdk:
+    raise ValueError("default auth: cannot configure default credentials")
+
+
+@pytest.fixture
+def cli_commands(monkeypatch) -> list[list[str]]:
+    """Pretend the CLI is installed and record the commands it is asked to run."""
+    commands: list[list[str]] = []
+
+    def run(cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
+        commands.append(cmd[1:3])
+        return SimpleNamespace(
+            stdout=json.dumps(CLI_ANSWERS[cmd[1]]), stderr="", returncode=0
+        )
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(f"{AUTO}.is_cli_available", lambda *_: True)
+    return commands
+
+
+def _auto_over(monkeypatch, sdk: _FakeSdk, notified: list[str]) -> AutoFallbackClient:
+    monkeypatch.setattr(f"{AUTO}.DatabricksClient", lambda **_kwargs: sdk)
+    return AutoFallbackClient(on_transport_change=notified.append)
+
+
+def test_auto_permission_denied_on_one_resource_stays_on_sdk(monkeypatch, cli_commands):
+    sdk = _FakeSdk(fetch_all_purpose_clusters=PermissionDenied)
+    notified: list[str] = []
+    c = _auto_over(monkeypatch, sdk, notified)
+
+    with pytest.raises(PermissionDenied, match="fetch_all_purpose_clusters failed"):
+        c.fetch_all_purpose_clusters()
+
+    assert c.active_transport == "sdk"
+    assert sdk.calls == ["fetch_all_purpose_clusters", "me"]
+
+    assert c.fetch_my_runs() == []
+    with pytest.raises(PermissionDenied):
+        c.fetch_all_purpose_clusters()
+
+    # The probe ran once: the second failure met an SDK already known to work.
+    assert sdk.calls == [
+        "fetch_all_purpose_clusters",
+        "me",
+        "fetch_my_runs",
+        "fetch_all_purpose_clusters",
+    ]
+    assert c.active_transport == "sdk"
+    assert notified == []
+    assert cli_commands == []
+
+
+def test_auto_permission_denied_on_every_call_switches_to_cli(
+    monkeypatch, cli_commands
+):
+    sdk = _FakeSdk(**dict.fromkeys(SDK_METHODS, PermissionDenied))
+    notified: list[str] = []
+    c = _auto_over(monkeypatch, sdk, notified)
+
+    rows = c.fetch_all_purpose_clusters()
+
+    assert [r.cluster_id for r in rows] == ["0512-abc"]
+    assert c.active_transport == "cli"
+    assert sdk.calls == ["fetch_all_purpose_clusters", "me"]
+
+    assert c.me() == "me@example.com"
+    assert sdk.calls == ["fetch_all_purpose_clusters", "me"]
+    assert cli_commands == [["clusters", "list"], ["current-user", "me"]]
+    assert notified == ["cli"]
+
+
+def test_auto_timeout_on_first_call_switches_without_a_probe(monkeypatch, cli_commands):
+    sdk = _FakeSdk(fetch_all_purpose_clusters=TimeoutError)
+    notified: list[str] = []
+    c = _auto_over(monkeypatch, sdk, notified)
+
+    rows = c.fetch_all_purpose_clusters()
+
+    assert [r.cluster_id for r in rows] == ["0512-abc"]
+    assert c.active_transport == "cli"
+    assert sdk.calls == ["fetch_all_purpose_clusters"]
+    assert notified == ["cli"]
+
+
+def test_auto_timeout_after_an_sdk_success_raises_and_stays_on_sdk(
+    monkeypatch, cli_commands
+):
+    sdk = _FakeSdk(fetch_all_purpose_clusters=TimeoutError)
+    notified: list[str] = []
+    c = _auto_over(monkeypatch, sdk, notified)
+
+    assert c.me() == "me@example.com"
+    with pytest.raises(TimeoutError):
+        c.fetch_all_purpose_clusters()
+
+    assert c.active_transport == "sdk"
+    assert sdk.calls == ["me", "fetch_all_purpose_clusters"]
+    assert notified == []
+    assert cli_commands == []
+
+
+@pytest.mark.parametrize(
+    ("errors", "sdk_calls"),
+    [
+        (
+            {"fetch_all_purpose_clusters": TypeError},
+            ["fetch_all_purpose_clusters"],
+        ),
+        # A bug met while probing is no reason to switch either.
+        (
+            {"fetch_all_purpose_clusters": PermissionDenied, "me": TypeError},
+            ["fetch_all_purpose_clusters", "me"],
+        ),
+    ],
+)
+def test_auto_bug_in_the_sdk_path_raises_and_stays_on_sdk(
+    monkeypatch, cli_commands, errors, sdk_calls
+):
+    sdk = _FakeSdk(**errors)
+    notified: list[str] = []
+    c = _auto_over(monkeypatch, sdk, notified)
+
+    with pytest.raises(TypeError):
+        c.fetch_all_purpose_clusters()
+
+    assert c.active_transport == "sdk"
+    assert sdk.calls == sdk_calls
+    assert notified == []
+    assert cli_commands == []
+
+
+def test_auto_sdk_constructor_failure_starts_on_cli(monkeypatch, cli_commands, caplog):
+    monkeypatch.setattr(f"{AUTO}.DatabricksClient", _no_sdk)
+    notified: list[str] = []
+
+    with caplog.at_level(logging.WARNING, logger=AUTO):
+        c = AutoFallbackClient(
+            host="https://dbc.example", on_transport_change=notified.append
+        )
+
+    assert c.active_transport == "cli"
+    assert c.host == "https://dbc.example"
+    assert "cannot configure default credentials" in caplog.text
+    assert c.me() == "me@example.com"
+    assert cli_commands == [["current-user", "me"]]
+    # The caller learns of it from active_transport, never from the callback.
+    assert notified == []
+
+
+def test_auto_sdk_constructor_failure_without_cli_names_both_problems(
+    monkeypatch, cli_commands
+):
+    monkeypatch.setattr(f"{AUTO}.DatabricksClient", _no_sdk)
+    monkeypatch.setattr(f"{AUTO}.is_cli_available", lambda *_: False)
+
+    with pytest.raises(CliNotFoundError) as excinfo:
+        AutoFallbackClient()
+
+    message = str(excinfo.value)
+    assert "cannot configure default credentials" in message
+    assert "`databricks` CLI is not installed" in message
+    assert isinstance(excinfo.value.__cause__, ValueError)
+    assert cli_commands == []
+
+
+def test_auto_concurrent_failures_on_one_resource_probe_once(monkeypatch, cli_commands):
+    """Workers that fail together share one probe, and none of them switches."""
+    workers = 4
+    barrier = threading.Barrier(workers)
+
+    class _GatedSdk(_FakeSdk):
+        def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
+            # Every worker is inside the SDK call before any of them fails.
+            barrier.wait(timeout=5)
+            return super().fetch_all_purpose_clusters()
+
+        def me(self) -> str:
+            # Long enough for the other workers to reach the probe if they could.
+            time.sleep(0.05)
+            return super().me()
+
+    sdk = _GatedSdk(fetch_all_purpose_clusters=PermissionDenied)
+    notified: list[str] = []
+    c = _auto_over(monkeypatch, sdk, notified)
+    errors: list[Exception] = []
+
+    def worker() -> None:
+        try:
+            c.fetch_all_purpose_clusters()
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=worker) for _ in range(workers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert [type(e) for e in errors] == [PermissionDenied] * workers
+    assert sdk.calls.count("me") == 1
+    assert c.active_transport == "sdk"
+    assert notified == []
+    assert cli_commands == []
+
+
+def test_auto_sdk_success_during_a_failing_probe_prevents_the_switch(
+    monkeypatch, cli_commands
+):
+    probing = threading.Event()
+    release = threading.Event()
+
+    class _HeldProbeSdk(_FakeSdk):
+        def me(self) -> str:
+            probing.set()
+            release.wait(timeout=5)
+            return super().me()
+
+    sdk = _HeldProbeSdk(fetch_all_purpose_clusters=PermissionDenied, me=TimeoutError)
+    notified: list[str] = []
+    c = _auto_over(monkeypatch, sdk, notified)
+    errors: list[Exception] = []
+
+    def worker() -> None:
+        try:
+            c.fetch_all_purpose_clusters()
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    assert probing.wait(timeout=5)
+    assert c.fetch_my_runs() == []
+    release.set()
+    thread.join()
+
+    assert [type(e) for e in errors] == [PermissionDenied]
+    assert c.active_transport == "sdk"
+    assert notified == []
+    assert cli_commands == []
