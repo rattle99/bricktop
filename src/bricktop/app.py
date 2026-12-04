@@ -16,11 +16,12 @@ from textual.widgets import Footer, Static, TabbedContent, TabPane
 
 from bricktop import config as cfg
 from bricktop import paths
+from bricktop.activity import ActivityEvent, StateDiffer, cluster_activity, run_activity
 from bricktop.screens.config import ConfigScreen
 from bricktop.screens.help import HelpScreen
 from bricktop.services.databricks import ClusterRow, RunRow
 from bricktop.services.protocol import Client
-from bricktop.widgets.activity_pane import ActivityEvent, ActivityPane
+from bricktop.widgets.activity_pane import ActivityPane
 from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.dashboard import DashboardPane
 from bricktop.widgets.formatting import esc
@@ -97,8 +98,13 @@ class BricktopApp(App):
         self._client: Client | None = None
         self._host = config.workspace.host
         self._timer = None
-        self._prev_cluster_states: dict[str, str] = {}
-        self._prev_run_states: dict[int, str] = {}
+        self._cluster_rows: list[ClusterRow] = []
+        self._cluster_differ: StateDiffer[ClusterRow] = StateDiffer(
+            key=lambda r: r.cluster_id, state=lambda r: r.state
+        )
+        self._run_differ: StateDiffer[RunRow] = StateDiffer(
+            key=lambda r: str(r.run_id), state=lambda r: r.lifecycle_state
+        )
         self._error_toast_seen: set[str] = set()
         self.refresh_seconds = max(
             cfg.MIN_REFRESH_SECONDS,
@@ -206,7 +212,11 @@ class BricktopApp(App):
         self._fetch_clusters()
         self._fetch_runs()
         if self._active_tab() == "tab-activity":
-            self._fetch_events_for_running_clusters()
+            # Chosen here because a worker thread must not read app state.
+            running_ids = [
+                r.cluster_id for r in self._cluster_rows if r.state == "RUNNING"
+            ][:10]
+            self._fetch_events_for_running_clusters(running_ids)
 
     def _active_tab(self) -> str:
         try:
@@ -253,11 +263,8 @@ class BricktopApp(App):
         self.call_from_thread(self._apply_runs, rows)
 
     @work(exclusive=True, thread=True, group="events")
-    def _fetch_events_for_running_clusters(self) -> None:
+    def _fetch_events_for_running_clusters(self, running_ids: list[str]) -> None:
         assert self._client is not None
-        running_ids = [
-            cid for cid, st in self._prev_cluster_states.items() if st == "RUNNING"
-        ][:10]
         events: list[ActivityEvent] = []
         for cid in running_ids:
             try:
@@ -303,6 +310,7 @@ class BricktopApp(App):
             self.last_error = ""
 
     def _apply_clusters(self, rows: list[ClusterRow]) -> None:
+        self._cluster_rows = rows
         alive = [r for r in rows if r.is_alive]
         cards = self.query_one(StatCardRow)
         cards.push_clusters(len(alive))
@@ -311,7 +319,11 @@ class BricktopApp(App):
         self.query_one(ClustersPane).update_rows(rows)
         self.query_one(DashboardPane).update_clusters(rows)
 
-        events = self._diff_cluster_states(rows)
+        now_ms = int(time.time() * 1000)
+        transitions = self._cluster_differ.diff(rows)
+        events = [
+            e for t in transitions if (e := cluster_activity(t, now_ms)) is not None
+        ]
         if events:
             self._apply_events(events)
 
@@ -332,73 +344,14 @@ class BricktopApp(App):
         self.query_one(JobsPane).update_rows(rows)
         self.query_one(DashboardPane).update_runs(rows)
 
-        events = self._diff_run_states(rows)
+        transitions = self._run_differ.diff(rows)
+        events = [e for t in transitions if (e := run_activity(t, now_ms)) is not None]
         if events:
             self._apply_events(events)
 
     def _apply_events(self, events: list[ActivityEvent]) -> None:
         self.query_one("#activity", ActivityPane).merge(events)
         self.query_one(DashboardPane).merge_activity(events)
-
-    # diffing for the activity feed
-
-    def _diff_cluster_states(self, rows: list[ClusterRow]) -> list[ActivityEvent]:
-        out: list[ActivityEvent] = []
-        new_states = {r.cluster_id: r.state for r in rows}
-        now_ms = int(time.time() * 1000)
-        for cid, state in new_states.items():
-            prev = self._prev_cluster_states.get(cid)
-            if prev is None:
-                # First-seen events are only interesting for transient states.
-                if state in {"PENDING", "RUNNING", "RESTARTING"}:
-                    out.append(
-                        ActivityEvent(
-                            timestamp_ms=now_ms,
-                            entity=cid[-12:],
-                            kind="CLUSTER",
-                            summary=f"first seen as {state}",
-                        )
-                    )
-            elif prev != state:
-                out.append(
-                    ActivityEvent(
-                        timestamp_ms=now_ms,
-                        entity=cid[-12:],
-                        kind="CLUSTER",
-                        summary=f"{prev} -> {state}",
-                    )
-                )
-        self._prev_cluster_states = new_states
-        return out
-
-    def _diff_run_states(self, rows: list[RunRow]) -> list[ActivityEvent]:
-        out: list[ActivityEvent] = []
-        new_states = {r.run_id: r.lifecycle_state for r in rows}
-        now_ms = int(time.time() * 1000)
-        for rid, state in new_states.items():
-            prev = self._prev_run_states.get(rid)
-            label = f"run {rid}"
-            if prev is None:
-                if state in {"PENDING", "RUNNING", "QUEUED"}:
-                    out.append(
-                        ActivityEvent(
-                            timestamp_ms=now_ms,
-                            entity=label,
-                            kind="RUN",
-                            summary=f"first seen as {state}",
-                        )
-                    )
-            elif prev != state:
-                out.append(
-                    ActivityEvent(
-                        timestamp_ms=now_ms,
-                        entity=label,
-                        kind="RUN",
-                        summary=f"{prev} -> {state}",
-                    )
-                )
-        self._prev_run_states = new_states
-        return out
 
     # actions
 

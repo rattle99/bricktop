@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import time
 import tomllib
 
@@ -453,3 +454,110 @@ async def test_activity_line_for_a_cluster_event_is_type_then_details():
             "RESIZING AUTOSCALE, workers 2->4",
             "RUNNING",
         ]
+
+
+class StateChangeStubClient(StubClient):
+    """Reports the running sample cluster and the run in whatever state is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.cluster_state = "RUNNING"
+        self.run_state = "RUNNING"
+
+    def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
+        running, terminated = _sample_clusters()
+        return [dataclasses.replace(running, state=self.cluster_state), terminated]
+
+    def fetch_my_runs(self, limit: int = 50) -> list[RunRow]:  # noqa: ARG002
+        (run,) = _sample_runs()
+        return [dataclasses.replace(run, lifecycle_state=self.run_state)]
+
+
+@pytest.mark.asyncio
+async def test_activity_lines_for_state_changes_between_two_refreshes():
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    client = StateChangeStubClient()
+    app = BricktopApp(config=config, client_factory=lambda **_: client)
+    async with app.run_test(size=(140, 40)) as pilot:
+        clusters = app.query_one("#clusters-table", DataTable)
+        jobs = app.query_one("#jobs-table", DataTable)
+        # Both first fetches must land before the stub changes its states.
+        for _ in range(50):
+            await pilot.pause(0.1)
+            if clusters.row_count and jobs.row_count:
+                break
+        # The log on the Activity tab holds its lines back until it is shown.
+        await pilot.press("4")
+        client.cluster_state = "TERMINATING"
+        client.run_state = "TERMINATED"
+        await pilot.press("r")
+        log = app.query_one("#activity #activity-log", RichLog)
+        lines: list[str] = []
+        for _ in range(50):
+            await pilot.pause(0.1)
+            # Drop the leading "HH:MM:SS " stamp.
+            lines = [line.text[9:] for line in log.lines]
+            if len(lines) >= 4:
+                break
+        # The terminated cluster is new as well, but not worth a line.
+        assert len(lines) == 4
+        assert [line for line in lines if line.startswith("[CLUSTER]")] == [
+            "[CLUSTER] 0512-abc  first seen as RUNNING",
+            "[CLUSTER] 0512-abc  RUNNING -> TERMINATING",
+        ]
+        assert [line for line in lines if line.startswith("[RUN]")] == [
+            "[RUN] run 884213  first seen as RUNNING",
+            "[RUN] run 884213  RUNNING -> TERMINATED",
+        ]
+
+
+class ManyClustersStubClient(StubClient):
+    """A terminated cluster, then twelve running ones; records event requests."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.event_requests: list[str] = []
+
+    def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
+        running, terminated = _sample_clusters()
+        return [terminated] + [
+            dataclasses.replace(
+                running, cluster_id=f"0512-{n:02d}", name=f"eng-{n:02d}"
+            )
+            for n in range(12)
+        ]
+
+    def fetch_cluster_events(  # noqa: ARG002
+        self, cluster_id: str, limit: int = 20
+    ) -> list[ClusterEventRow]:
+        self.event_requests.append(cluster_id)
+        return []
+
+
+@pytest.mark.asyncio
+async def test_events_are_fetched_for_the_first_ten_running_clusters():
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    client = ManyClustersStubClient()
+    app = BricktopApp(config=config, client_factory=lambda **_: client)
+    async with app.run_test(size=(140, 40)) as pilot:
+        table = app.query_one("#clusters-table", DataTable)
+        for _ in range(50):
+            await pilot.pause(0.1)
+            if table.row_count:
+                break
+        assert client.event_requests == []
+        await pilot.press("4")
+        await pilot.press("r")
+        for _ in range(50):
+            await pilot.pause(0.1)
+            if len(client.event_requests) >= 10:
+                break
+        # One more pause, so a request past the cap would have landed too.
+        await pilot.pause(0.2)
+        assert client.event_requests == [f"0512-{n:02d}" for n in range(10)]

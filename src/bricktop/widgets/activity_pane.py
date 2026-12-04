@@ -7,13 +7,14 @@ lane in the scrollback.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
 from typing import Any
 
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import VerticalScroll
 from textual.widgets import RichLog, Static
+
+from bricktop.activity import ActivityEvent
 
 ENTITY_PALETTE = (
     "cyan",
@@ -27,14 +28,6 @@ ENTITY_PALETTE = (
     "bright_green",
     "bright_blue",
 )
-
-
-@dataclass(frozen=True)
-class ActivityEvent:
-    timestamp_ms: int
-    entity: str
-    kind: str
-    summary: str
 
 
 def _entity_color(entity: str) -> str:

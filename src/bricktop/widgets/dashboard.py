@@ -9,8 +9,9 @@ from textual.app import ComposeResult
 from textual.containers import Grid, Vertical
 from textual.widgets import DataTable, Static
 
+from bricktop.activity import ActivityEvent
 from bricktop.services.databricks import ClusterRow, RunRow
-from bricktop.widgets.activity_pane import ActivityEvent, ActivityPane
+from bricktop.widgets.activity_pane import ActivityPane
 from bricktop.widgets.formatting import fmt_duration
 
 
