@@ -21,6 +21,7 @@ from bricktop.services.databricks import ClusterRow, DatabricksClient, RunRow
 from bricktop.widgets.activity_pane import ActivityEvent, ActivityPane
 from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.dashboard import DashboardPane
+from bricktop.widgets.formatting import esc
 from bricktop.widgets.header_bar import HeaderBar
 from bricktop.widgets.jobs_pane import JobsPane
 from bricktop.widgets.stat_cards import StatCardRow
@@ -125,8 +126,8 @@ class BricktopApp(App):
             return
         if new:
             banner.update(
-                f"[b red]! {new}[/]  [dim]see `bricktop doctor` "
-                f"or {paths.LOG_FILE} for details[/]"
+                f"[b red]! {esc(new)}[/]  [dim]see `bricktop doctor` "
+                f"or {esc(paths.LOG_FILE)} for details[/]"
             )
             banner.add_class("visible")
         else:
@@ -168,6 +169,7 @@ class BricktopApp(App):
                 title="bricktop",
                 severity="information",
                 timeout=6,
+                markup=False,
             )
         except Exception:  # noqa: BLE001
             pass
@@ -274,7 +276,11 @@ class BricktopApp(App):
         self._error_toast_seen.add(key)
         try:
             self.notify(
-                message, title=f"{scope} fetch failed", severity="error", timeout=10
+                message,
+                title=f"{scope} fetch failed",
+                severity="error",
+                timeout=10,
+                markup=False,
             )
         except Exception:  # noqa: BLE001
             pass

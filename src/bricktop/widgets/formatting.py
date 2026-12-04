@@ -5,6 +5,22 @@ from __future__ import annotations
 from bricktop.services.databricks import ClusterRow
 
 
+def esc(value: object) -> str:
+    """Return value as text that is safe to interpolate into a markup string."""
+    if value is None:
+        return ""
+    # textual.markup.escape only guards closed lower-case tags: "[PROD] x"
+    # would still lose its prefix and "x [/" would still raise. The tokenizer
+    # takes any bracket as a tag unless a backslash precedes it.
+    text = str(value).replace("[", "\\[")
+    if text.endswith("\\"):
+        # A trailing backslash would escape the bracket of the tag that
+        # follows, and markup cannot escape a backslash; a zero-width space
+        # keeps the two apart.
+        text += "\u200b"
+    return text
+
+
 def fmt_duration(seconds: int | None) -> str:
     if seconds is None:
         return "-"

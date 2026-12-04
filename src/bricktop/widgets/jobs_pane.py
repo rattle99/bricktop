@@ -5,7 +5,7 @@ from __future__ import annotations
 from rich.text import Text
 
 from bricktop.services.databricks import RunRow
-from bricktop.widgets.formatting import fmt_duration
+from bricktop.widgets.formatting import esc, fmt_duration
 from bricktop.widgets.table_pane import TablePane
 
 LIFECYCLE_STYLE = {
@@ -62,35 +62,35 @@ class JobsPane(TablePane[RunRow]):
     def cells(self, row: RunRow) -> tuple:
         return (
             _state_text(row.lifecycle_state, row.result_state),
-            row.run_name or "(unnamed)",
+            Text(row.run_name or "(unnamed)"),
             str(row.run_id),
             fmt_duration(row.duration_seconds),
-            (row.cluster_id or "")[-12:],
-            row.trigger,
-            row.creator.split("@")[0] if row.creator else "",
+            Text((row.cluster_id or "")[-12:]),
+            Text(row.trigger),
+            Text(row.creator.split("@")[0] if row.creator else ""),
         )
 
     def render_detail(self, row: RunRow | None) -> str:
         if row is None:
             return f"[dim]{self.empty_label}[/dim]"
-        url_line = f"\n[dim]{row.run_page_url}[/dim]" if row.run_page_url else ""
+        url_line = f"\n[dim]{esc(row.run_page_url)}[/dim]" if row.run_page_url else ""
         return (
             "\n".join(
                 [
-                    f"[b]{row.run_name or '(unnamed)'}[/b]",
-                    f"run_id: [b]{row.run_id}[/b]",
-                    f"job_id: {row.job_id or '-'}",
-                    f"lifecycle: {row.lifecycle_state}",
-                    f"result: {row.result_state or '-'}",
+                    f"[b]{esc(row.run_name or '(unnamed)')}[/b]",
+                    f"run_id: [b]{esc(row.run_id)}[/b]",
+                    f"job_id: {esc(row.job_id or '-')}",
+                    f"lifecycle: {esc(row.lifecycle_state)}",
+                    f"result: {esc(row.result_state or '-')}",
                     f"duration: {fmt_duration(row.duration_seconds)}",
                     (
                         f"setup: {row.setup_ms // 1000}s, "
                         f"exec: {row.execution_ms // 1000}s, "
                         f"cleanup: {row.cleanup_ms // 1000}s"
                     ),
-                    f"cluster: {row.cluster_id or '-'}",
-                    f"trigger: {row.trigger or '-'}",
-                    f"creator: {row.creator or '-'}",
+                    f"cluster: {esc(row.cluster_id or '-')}",
+                    f"trigger: {esc(row.trigger or '-')}",
+                    f"creator: {esc(row.creator or '-')}",
                 ]
             )
             + url_line

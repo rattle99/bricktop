@@ -5,7 +5,7 @@ from __future__ import annotations
 from rich.text import Text
 
 from bricktop.services.databricks import ClusterRow
-from bricktop.widgets.formatting import fmt_duration, fmt_workers
+from bricktop.widgets.formatting import esc, fmt_duration, fmt_workers
 from bricktop.widgets.table_pane import TablePane
 
 STATE_STYLE = {
@@ -33,14 +33,14 @@ class ClustersPane(TablePane[ClusterRow]):
 
     def cells(self, row: ClusterRow) -> tuple:
         return (
-            row.name,
+            Text(row.name),
             Text(row.state, style=STATE_STYLE.get(row.state, "")),
             fmt_workers(row),
-            row.dbr,
-            row.node_type,
+            Text(row.dbr),
+            Text(row.node_type),
             fmt_duration(row.uptime_seconds),
             fmt_duration(row.idle_seconds),
-            row.creator,
+            Text(row.creator),
         )
 
     def render_detail(self, row: ClusterRow | None) -> str:
@@ -48,14 +48,14 @@ class ClustersPane(TablePane[ClusterRow]):
             return f"[dim]{self.empty_label}[/dim]"
         return "\n".join(
             [
-                f"[b]{row.name}[/b]",
-                f"id: [b]{row.cluster_id}[/b]",
-                f"state: {row.state}",
+                f"[b]{esc(row.name)}[/b]",
+                f"id: [b]{esc(row.cluster_id)}[/b]",
+                f"state: {esc(row.state)}",
                 f"workers: {fmt_workers(row)}",
-                f"DBR: {row.dbr}",
-                f"node: {row.node_type}",
-                f"creator: {row.creator}",
-                f"source: {row.source}",
+                f"DBR: {esc(row.dbr)}",
+                f"node: {esc(row.node_type)}",
+                f"creator: {esc(row.creator)}",
+                f"source: {esc(row.source)}",
                 f"uptime: {fmt_duration(row.uptime_seconds)}",
                 f"idle: {fmt_duration(row.idle_seconds)}",
             ]
