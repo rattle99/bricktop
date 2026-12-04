@@ -9,6 +9,7 @@ switch every call goes straight to the CLI.
 
 from __future__ import annotations
 
+import functools
 import logging
 import threading
 from collections.abc import Callable
@@ -22,7 +23,7 @@ from bricktop.services.cli import (
     CliNotFoundError,
     is_cli_available,
 )
-from bricktop.services.databricks import ClusterRow, DatabricksClient, RunRow
+from bricktop.services.databricks import DatabricksClient
 
 log = logging.getLogger(__name__)
 
@@ -142,18 +143,14 @@ class AutoFallbackClient:
         assert cli is not None
         return getattr(cli, method_name)(*args, **kwargs)
 
-    # --- public surface (mirror of DatabricksClient/CliDatabricksClient) ---
-
-    def me(self) -> str:
-        return self._call("me")
-
-    def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
-        return self._call("fetch_all_purpose_clusters")
-
-    def fetch_my_runs(self, limit: int = 50) -> list[RunRow]:
-        return self._call("fetch_my_runs", limit)
-
-    def fetch_cluster_events(
-        self, cluster_id: str, limit: int = 20
-    ) -> list[dict[str, Any]]:
-        return self._call("fetch_cluster_events", cluster_id, limit)
+    def __getattr__(self, name: str) -> Callable[..., Any]:
+        """Forward every other public name to the active transport through _call."""
+        # copy, pickle and hasattr probe for private hooks, some of them on an
+        # instance whose __init__ has not run, so those names must stay missing.
+        # Python also lands here when a property of this class raises
+        # AttributeError, and that error must not come back as a callable.
+        if name.startswith("_") or hasattr(type(self), name):
+            raise AttributeError(
+                f"{type(self).__name__!r} object has no attribute {name!r}"
+            )
+        return functools.partial(self._call, name)

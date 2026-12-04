@@ -18,7 +18,8 @@ from bricktop import config as cfg
 from bricktop import paths
 from bricktop.screens.config import ConfigScreen
 from bricktop.screens.help import HelpScreen
-from bricktop.services.databricks import ClusterRow, DatabricksClient, RunRow
+from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.services.protocol import Client
 from bricktop.widgets.activity_pane import ActivityEvent, ActivityPane
 from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.dashboard import DashboardPane
@@ -86,14 +87,14 @@ class BricktopApp(App):
     def __init__(
         self,
         config: cfg.Config,
-        client_factory: Callable[..., Any],
+        client_factory: Callable[..., Client],
         config_path: Path | None = None,
     ) -> None:
         super().__init__()
         self._config = config
         self._config_path = config_path
         self._client_factory = client_factory
-        self._client: DatabricksClient | None = None
+        self._client: Client | None = None
         self._host = config.workspace.host
         self._timer = None
         self._prev_cluster_states: dict[str, str] = {}
@@ -266,10 +267,10 @@ class BricktopApp(App):
             for r in raw:
                 events.append(
                     ActivityEvent(
-                        timestamp_ms=int(r.get("timestamp_ms") or 0),
+                        timestamp_ms=r.timestamp_ms,
                         entity=cid[-12:],
                         kind="CLUSTER",
-                        summary=f"{r.get('type', '')} {r.get('details', '')}".strip(),
+                        summary=f"{r.type} {r.details}".strip(),
                     )
                 )
         if events:
@@ -455,7 +456,7 @@ class BricktopApp(App):
 
 def run(
     config: cfg.Config,
-    client_factory: Callable[..., Any],
+    client_factory: Callable[..., Client],
     config_path: Path | None = None,
 ) -> None:
     BricktopApp(

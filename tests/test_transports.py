@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import copy
+import functools
+import inspect
 import json
 import logging
 import os
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -17,7 +21,8 @@ from databricks.sdk.errors import PermissionDenied
 
 from bricktop.services.auto import AutoFallbackClient
 from bricktop.services.cli import CliDatabricksClient, CliNotFoundError
-from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.services.databricks import ClusterRow, DatabricksClient
+from bricktop.services.protocol import Client
 
 CLUSTER_JSON = {
     "clusters": [
@@ -93,6 +98,16 @@ def test_cli_clusters_filters_to_all_purpose():
     assert r.min_workers == 2
     assert r.max_workers == 16
     assert r.source == "UI"
+
+
+def test_cli_clusters_keep_last_activity_time():
+    """The SDK model drops last_activity_time; the CLI path reads it from the JSON."""
+    cluster = {**CLUSTER_JSON["clusters"][0], "last_activity_time": 1_700_000_900_000}
+    fake = _fake_run(json.dumps({"clusters": [cluster]}))
+    with patch.object(subprocess, "run", fake):
+        rows = CliDatabricksClient().fetch_all_purpose_clusters()
+    assert rows[0].last_activity_ms == 1_700_000_900_000
+    assert rows[0].idle_seconds is not None
 
 
 def test_uptime_uses_last_restarted_for_long_lived_clusters():
@@ -271,32 +286,47 @@ def test_cli_without_profile_keeps_env_and_injects_credentials(monkeypatch, tmp_
     assert _databricks_vars(untouched) == _databricks_vars(dict(os.environ))
 
 
-class _BoomSdk:
-    def __init__(self, **_kw):
-        pass
+class _FakeSdk:
+    """Stand-in for DatabricksClient: any method raises the error type set for it.
+
+    An error type given without a name applies to every other method.
+    """
+
+    def __init__(
+        self, every: type[Exception] | None = None, /, **errors: type[Exception]
+    ) -> None:
+        self.every = every
+        self.errors = errors
+        self.calls: list[str] = []
+        self.passed: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
 
     @property
     def host(self) -> str:
-        return ""
+        return "https://dbc.example"
 
-    def me(self) -> str:
-        raise PermissionDenied("ip blocked")
+    def __getattr__(self, name: str) -> Callable[..., Any]:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return functools.partial(self._answer, name)
 
-    def fetch_all_purpose_clusters(self):
-        raise PermissionDenied("ip blocked")
+    def _answer(self, name: str, *args: Any, **kwargs: Any) -> Any:
+        self.calls.append(name)
+        self.passed.append((args, kwargs))
+        error = self.errors.get(name, self.every)
+        if error is not None:
+            raise error(f"{name} failed")
+        return "me@example.com" if name == "me" else []
 
-    def fetch_my_runs(self, limit=50):
-        raise PermissionDenied("ip blocked")
 
-    def fetch_cluster_events(self, cluster_id, limit=20):
-        raise PermissionDenied("ip blocked")
+def _blocked_sdk(**_kwargs: Any) -> _FakeSdk:
+    return _FakeSdk(PermissionDenied)
 
 
 def test_auto_fallback_switches_to_cli_on_sdk_failure(monkeypatch):
-    # Force the SDK transport in the wrapper to be the boom-stub
+    # Force the SDK transport in the wrapper to be the failing stub
     from bricktop.services import auto as auto_mod
 
-    monkeypatch.setattr(auto_mod, "DatabricksClient", _BoomSdk)
+    monkeypatch.setattr(auto_mod, "DatabricksClient", _blocked_sdk)
 
     fake = _fake_run(json.dumps({"userName": "me@example.com"}))
     notified: list[str] = []
@@ -314,10 +344,10 @@ def test_auto_fallback_switches_to_cli_on_sdk_failure(monkeypatch):
 def test_auto_fallback_errors_when_no_cli_available(monkeypatch):
     from bricktop.services import auto as auto_mod
 
-    monkeypatch.setattr(auto_mod, "DatabricksClient", _BoomSdk)
+    monkeypatch.setattr(auto_mod, "DatabricksClient", _blocked_sdk)
     with (
         patch.object(auto_mod, "is_cli_available", lambda *_: False),
-        pytest.raises(CliNotFoundError, match="ip blocked"),
+        pytest.raises(CliNotFoundError, match="me failed"),
     ):
         AutoFallbackClient().me()
 
@@ -328,7 +358,7 @@ def test_auto_fallback_concurrent_workers_all_succeed(monkeypatch):
 
     from bricktop.services import auto as auto_mod
 
-    monkeypatch.setattr(auto_mod, "DatabricksClient", _BoomSdk)
+    monkeypatch.setattr(auto_mod, "DatabricksClient", _blocked_sdk)
 
     fake = _fake_run(json.dumps({"userName": "me@example.com"}))
     with (
@@ -360,53 +390,11 @@ def test_auto_fallback_concurrent_workers_all_succeed(monkeypatch):
 
 AUTO = "bricktop.services.auto"
 
-SDK_METHODS = (
-    "me",
-    "fetch_all_purpose_clusters",
-    "fetch_my_runs",
-    "fetch_cluster_events",
-)
-
 CLI_ANSWERS = {
     "current-user": {"userName": "me@example.com"},
     "clusters": CLUSTER_JSON,
     "jobs": RUNS_JSON,
 }
-
-
-class _FakeSdk:
-    """Stand-in for DatabricksClient: a method raises the error type set for it."""
-
-    def __init__(self, **errors: type[Exception]) -> None:
-        self.errors = errors
-        self.calls: list[str] = []
-
-    @property
-    def host(self) -> str:
-        return "https://dbc.example"
-
-    def _answer(self, name: str) -> None:
-        self.calls.append(name)
-        if name in self.errors:
-            raise self.errors[name](f"{name} failed")
-
-    def me(self) -> str:
-        self._answer("me")
-        return "me@example.com"
-
-    def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
-        self._answer("fetch_all_purpose_clusters")
-        return []
-
-    def fetch_my_runs(self, limit: int = 50) -> list[RunRow]:
-        self._answer("fetch_my_runs")
-        return []
-
-    def fetch_cluster_events(
-        self, cluster_id: str, limit: int = 20
-    ) -> list[dict[str, Any]]:
-        self._answer("fetch_cluster_events")
-        return []
 
 
 def _no_sdk(**_kwargs: Any) -> _FakeSdk:
@@ -464,7 +452,7 @@ def test_auto_permission_denied_on_one_resource_stays_on_sdk(monkeypatch, cli_co
 def test_auto_permission_denied_on_every_call_switches_to_cli(
     monkeypatch, cli_commands
 ):
-    sdk = _FakeSdk(**dict.fromkeys(SDK_METHODS, PermissionDenied))
+    sdk = _FakeSdk(PermissionDenied)
     notified: list[str] = []
     c = _auto_over(monkeypatch, sdk, notified)
 
@@ -583,12 +571,12 @@ def test_auto_concurrent_failures_on_one_resource_probe_once(monkeypatch, cli_co
         def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
             # Every worker is inside the SDK call before any of them fails.
             barrier.wait(timeout=5)
-            return super().fetch_all_purpose_clusters()
+            return self._answer("fetch_all_purpose_clusters")
 
         def me(self) -> str:
             # Long enough for the other workers to reach the probe if they could.
             time.sleep(0.05)
-            return super().me()
+            return self._answer("me")
 
     sdk = _GatedSdk(fetch_all_purpose_clusters=PermissionDenied)
     notified: list[str] = []
@@ -624,7 +612,7 @@ def test_auto_sdk_success_during_a_failing_probe_prevents_the_switch(
         def me(self) -> str:
             probing.set()
             release.wait(timeout=5)
-            return super().me()
+            return self._answer("me")
 
     sdk = _HeldProbeSdk(fetch_all_purpose_clusters=PermissionDenied, me=TimeoutError)
     notified: list[str] = []
@@ -648,3 +636,101 @@ def test_auto_sdk_success_during_a_failing_probe_prevents_the_switch(
     assert c.active_transport == "sdk"
     assert notified == []
     assert cli_commands == []
+
+
+PROTOCOL_METHODS = sorted(
+    name
+    for name, member in vars(Client).items()
+    if inspect.isfunction(member) and not name.startswith("_")
+)
+
+
+def test_protocol_names_the_calls_the_app_makes():
+    assert {
+        "me",
+        "fetch_all_purpose_clusters",
+        "fetch_my_runs",
+        "fetch_cluster_events",
+    } <= set(PROTOCOL_METHODS)
+    assert isinstance(vars(Client)["host"], property)
+
+
+@pytest.mark.parametrize("cls", [DatabricksClient, CliDatabricksClient])
+@pytest.mark.parametrize("name", PROTOCOL_METHODS)
+def test_transport_classes_implement_the_protocol_methods(cls, name):
+    method = getattr(cls, name)
+    assert callable(method)
+    assert inspect.signature(method) == inspect.signature(getattr(Client, name))
+
+
+@pytest.mark.parametrize(
+    "cls", [DatabricksClient, CliDatabricksClient, AutoFallbackClient]
+)
+def test_host_is_a_property_on_every_client(cls):
+    assert isinstance(vars(cls)["host"], property)
+
+
+@pytest.mark.parametrize("name", PROTOCOL_METHODS)
+def test_auto_forwards_every_protocol_method_with_its_arguments(
+    monkeypatch, cli_commands, name
+):
+    sdk = _FakeSdk()
+    c = _auto_over(monkeypatch, sdk, [])
+
+    method = getattr(c, name)
+    assert callable(method)
+    # The double takes any arguments, so one call shape serves every method.
+    method("0512-abc", limit=5)
+
+    assert sdk.calls == [name]
+    assert sdk.passed == [(("0512-abc",), {"limit": 5})]
+    assert cli_commands == []
+
+
+def test_auto_call_the_transport_lacks_raises_and_stays_on_sdk(
+    monkeypatch, cli_commands
+):
+    sdk = SimpleNamespace(host="https://dbc.example")
+    notified: list[str] = []
+    c = _auto_over(monkeypatch, sdk, notified)
+
+    with pytest.raises(AttributeError, match="no_such_call"):
+        c.no_such_call()
+
+    assert c.active_transport == "sdk"
+    assert notified == []
+    assert cli_commands == []
+
+
+@pytest.mark.parametrize("name", ["_missing", "__setstate__"])
+def test_auto_private_attribute_is_not_forwarded(monkeypatch, cli_commands, name):
+    sdk = _FakeSdk()
+    c = _auto_over(monkeypatch, sdk, [])
+
+    with pytest.raises(AttributeError, match=name):
+        getattr(c, name)
+
+    assert not hasattr(c, name)
+    assert sdk.calls == []
+
+
+def test_auto_property_that_fails_is_not_forwarded_as_a_call():
+    # Without __init__ the host property has nothing to read.
+    blank = AutoFallbackClient.__new__(AutoFallbackClient)
+
+    with pytest.raises(AttributeError, match="host"):
+        getattr(blank, "host")
+
+    assert not hasattr(blank, "_active_name")
+
+
+def test_auto_client_can_be_copied(monkeypatch, cli_commands):
+    sdk = _FakeSdk()
+    c = _auto_over(monkeypatch, sdk, [])
+
+    # copy probes the new, still empty instance for __setstate__.
+    clone = copy.copy(c)
+
+    assert clone.active_transport == "sdk"
+    assert clone.me() == "me@example.com"
+    assert sdk.calls == ["me"]

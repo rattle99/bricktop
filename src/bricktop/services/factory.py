@@ -8,6 +8,7 @@ from pathlib import Path
 from bricktop.services.auto import AutoFallbackClient, TransportChangedCb
 from bricktop.services.cli import CliDatabricksClient
 from bricktop.services.databricks import DatabricksClient
+from bricktop.services.protocol import Client
 
 
 @dataclass(frozen=True)
@@ -23,7 +24,7 @@ class ClientSpec:
 
 def build_client(
     spec: ClientSpec, on_transport_change: TransportChangedCb | None = None
-) -> DatabricksClient | CliDatabricksClient | AutoFallbackClient:
+) -> Client:
     """Build the client for spec. Only the auto client can change transport."""
     kwargs = {
         "host": spec.host,

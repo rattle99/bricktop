@@ -13,7 +13,7 @@ from textual.widgets import DataTable, Static
 
 from bricktop import config as cfg
 from bricktop.app import BricktopApp
-from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
 from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.formatting import esc
 from bricktop.widgets.jobs_pane import JobsPane
@@ -123,7 +123,9 @@ class StubClient:
     def fetch_my_runs(self, limit: int = 50) -> list[RunRow]:  # noqa: ARG002
         return _runs()
 
-    def fetch_cluster_events(self, cluster_id, limit: int = 20):  # noqa: ANN001, ARG002
+    def fetch_cluster_events(  # noqa: ARG002
+        self, cluster_id: str, limit: int = 20
+    ) -> list[ClusterEventRow]:
         return []
 
 

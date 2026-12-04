@@ -6,12 +6,12 @@ import time
 import tomllib
 
 import pytest
-from textual.widgets import DataTable, Static
+from textual.widgets import DataTable, RichLog, Static
 
 from bricktop import config as cfg
 from bricktop import paths
 from bricktop.app import BricktopApp
-from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
 from bricktop.widgets.header_bar import HeaderBar
 
 
@@ -94,7 +94,9 @@ class StubClient:
     def fetch_my_runs(self, limit: int = 50) -> list[RunRow]:  # noqa: ARG002
         return _sample_runs()
 
-    def fetch_cluster_events(self, cluster_id, limit: int = 20):  # noqa: ANN001, ARG002
+    def fetch_cluster_events(  # noqa: ARG002
+        self, cluster_id: str, limit: int = 20
+    ) -> list[ClusterEventRow]:
         return []
 
 
@@ -394,3 +396,60 @@ async def test_client_that_starts_on_cli_shows_the_transport(
         toasts = [str(toast.render()) for toast in app.query("Toast")]
         assert app.sub_title == sub_title
         assert any("Active transport: cli" in t for t in toasts) is toast_shown
+
+
+class EventsStubClient(StubClient):
+    def fetch_cluster_events(  # noqa: ARG002
+        self, cluster_id: str, limit: int = 20
+    ) -> list[ClusterEventRow]:
+        return [
+            ClusterEventRow(
+                timestamp_ms=1_700_000_000_000,
+                type="RESIZING",
+                details="AUTOSCALE, workers 2->4",
+                cluster_id=cluster_id,
+            ),
+            ClusterEventRow(
+                timestamp_ms=1_700_000_100_000,
+                type="RUNNING",
+                details="",
+                cluster_id=cluster_id,
+            ),
+        ]
+
+
+@pytest.mark.asyncio
+async def test_activity_line_for_a_cluster_event_is_type_then_details():
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    app = BricktopApp(config=config, client_factory=EventsStubClient)
+    async with app.run_test(size=(140, 40)) as pilot:
+        table = app.query_one("#clusters-table", DataTable)
+        for _ in range(50):
+            await pilot.pause(0.1)
+            if table.row_count:
+                break
+        # Events are fetched only while the Activity tab is showing, and only
+        # for clusters already known to be running.
+        await pilot.press("4")
+        await pilot.press("r")
+        log = app.query_one("#activity-log", RichLog)
+        marker = "[CLUSTER] 0512-abc  "
+        summaries: list[str] = []
+        for _ in range(50):
+            await pilot.pause(0.1)
+            summaries = [
+                line.text.split(marker, 1)[1]
+                for line in log.lines
+                if marker in line.text
+            ]
+            if len(summaries) >= 3:
+                break
+        # The first line is the app's own note from the cluster fetch.
+        assert summaries == [
+            "first seen as RUNNING",
+            "RESIZING AUTOSCALE, workers 2->4",
+            "RUNNING",
+        ]

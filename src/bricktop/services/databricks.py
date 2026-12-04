@@ -2,7 +2,9 @@
 
 Wraps WorkspaceClient with TUI-friendly timeouts (the SDK's default
 retry_timeout_seconds of 300s is far too long for an interactive app) and
-flattens API responses into ClusterRow / RunRow dataclasses for the UI.
+flattens API responses into ClusterRow / RunRow / ClusterEventRow dataclasses
+for the UI. The to_*_row mappers are shared with the CLI transport, which
+feeds them the same SDK objects parsed from the CLI's JSON.
 """
 
 from __future__ import annotations
@@ -15,7 +17,13 @@ from typing import Any
 
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.core import Config
-from databricks.sdk.service.compute import ClusterDetails, ClusterSource, State
+from databricks.sdk.service.compute import (
+    ClusterDetails,
+    ClusterEvent,
+    ClusterSource,
+    EventDetails,
+    State,
+)
 from databricks.sdk.service.jobs import BaseRun, RunLifeCycleState, RunResultState
 
 log = logging.getLogger(__name__)
@@ -108,6 +116,14 @@ class RunRow:
         return self.lifecycle_state in _ACTIVE_LIFECYCLE_VALUES
 
 
+@dataclass(frozen=True)
+class ClusterEventRow:
+    timestamp_ms: int
+    type: str
+    details: str
+    cluster_id: str
+
+
 class DatabricksClient:
     """WorkspaceClient wrapper with TUI-friendly defaults."""
 
@@ -154,7 +170,7 @@ class DatabricksClient:
 
     def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
         return [
-            _to_cluster_row(c)
+            to_cluster_row(c)
             for c in self._w.clusters.list()
             if c.cluster_source in ALL_PURPOSE_SOURCES
         ]
@@ -169,24 +185,17 @@ class DatabricksClient:
             creator = r.creator_user_name or ""
             if run_as != me and creator != me:
                 continue
-            out.append(_to_run_row(r))
+            out.append(to_run_row(r))
             if len(out) >= limit:
                 break
         return out
 
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20
-    ) -> list[dict[str, Any]]:
-        events: list[dict[str, Any]] = []
+    ) -> list[ClusterEventRow]:
+        events: list[ClusterEventRow] = []
         for ev in self._w.clusters.events(cluster_id=cluster_id, limit=limit):
-            events.append(
-                {
-                    "timestamp_ms": getattr(ev, "timestamp", 0) or 0,
-                    "type": str(getattr(ev, "type", "")),
-                    "details": str(getattr(ev, "details", "")),
-                    "cluster_id": cluster_id,
-                }
-            )
+            events.append(to_event_row(ev, cluster_id))
             if len(events) >= limit:
                 break
         return events
@@ -204,7 +213,11 @@ def _source_str(source: ClusterSource | None) -> str:
     return source.value if isinstance(source, ClusterSource) else str(source)
 
 
-def _to_cluster_row(c: ClusterDetails) -> ClusterRow:
+def to_cluster_row(
+    c: ClusterDetails, last_activity_ms: int | None = None
+) -> ClusterRow:
+    # The SDK model has no last_activity_time, although the API returns it.
+    # A caller that holds the raw JSON passes the value in.
     autoscale = c.autoscale
     min_w = autoscale.min_workers if autoscale else None
     max_w = autoscale.max_workers if autoscale else None
@@ -224,7 +237,7 @@ def _to_cluster_row(c: ClusterDetails) -> ClusterRow:
         creator=c.creator_user_name or "",
         start_time_ms=c.start_time,
         last_restarted_ms=getattr(c, "last_restarted_time", None),
-        last_activity_ms=getattr(c, "last_activity_time", None),
+        last_activity_ms=last_activity_ms,
         source=_source_str(c.cluster_source),
         raw=c,
     )
@@ -242,7 +255,7 @@ def _result_str(s: RunResultState | None) -> str:
     return s.value if isinstance(s, RunResultState) else str(s)
 
 
-def _to_run_row(r: BaseRun) -> RunRow:
+def to_run_row(r: BaseRun) -> RunRow:
     state = r.state
     cluster_id = r.cluster_instance.cluster_id if r.cluster_instance else None
     trigger = ""
@@ -265,4 +278,32 @@ def _to_run_row(r: BaseRun) -> RunRow:
         run_page_url=r.run_page_url or "",
         creator=r.creator_user_name or getattr(r, "run_as_user_name", "") or "",
         raw=r,
+    )
+
+
+def format_event_details(details: EventDetails | None) -> str:
+    """The few fields of an event that are worth a line in the activity feed."""
+    if details is None:
+        return ""
+    parts: list[str] = []
+    if details.reason is not None and details.reason.code is not None:
+        parts.append(details.reason.code.value)
+    if details.cause is not None:
+        parts.append(details.cause.value)
+    counts = (details.current_num_workers, details.target_num_workers)
+    if any(n is not None for n in counts):
+        # Zero is a real count, so only a missing side shows as "?".
+        current, target = ("?" if n is None else n for n in counts)
+        parts.append(f"workers {current}->{target}")
+    if details.user:
+        parts.append(f"by {details.user}")
+    return ", ".join(parts)
+
+
+def to_event_row(e: ClusterEvent, cluster_id: str) -> ClusterEventRow:
+    return ClusterEventRow(
+        timestamp_ms=int(e.timestamp or 0),
+        type=e.type.value if e.type is not None else "",
+        details=format_event_details(e.details),
+        cluster_id=cluster_id,
     )

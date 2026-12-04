@@ -1,9 +1,9 @@
 """Databricks CLI shell-out client.
 
-Spawns the `databricks` binary per call, parses its JSON output, and yields the
-same `ClusterRow` / `RunRow` dataclasses as the SDK client. Useful when the
-Python SDK cannot reach the workspace but the CLI can (e.g., when network
-policy routes traffic by binary identity).
+Spawns the `databricks` binary per call and parses its JSON output into the
+SDK's own dataclasses, so the rows come from the same mappers as on the SDK
+transport. Useful when the Python SDK cannot reach the workspace but the CLI
+can (e.g., when network policy routes traffic by binary identity).
 """
 
 from __future__ import annotations
@@ -16,11 +16,20 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from bricktop.services.databricks import ClusterRow, RunRow
+from databricks.sdk.service.compute import ClusterDetails, ClusterEvent
+from databricks.sdk.service.jobs import BaseRun
+
+from bricktop.services.databricks import (
+    ALL_PURPOSE_SOURCES,
+    ClusterEventRow,
+    ClusterRow,
+    RunRow,
+    to_cluster_row,
+    to_event_row,
+    to_run_row,
+)
 
 log = logging.getLogger(__name__)
-
-ALL_PURPOSE_SOURCES = {"UI", "API"}
 
 
 class CliNotFoundError(RuntimeError):
@@ -106,10 +115,13 @@ class CliDatabricksClient:
         data = self._run("clusters", "list")
         rows = data if isinstance(data, list) else (data or {}).get("clusters", [])
         out: list[ClusterRow] = []
-        for c in rows:
-            if c.get("cluster_source") not in ALL_PURPOSE_SOURCES:
+        for item in rows:
+            c = ClusterDetails.from_dict(item)
+            if c.cluster_source not in ALL_PURPOSE_SOURCES:
                 continue
-            out.append(_dict_to_cluster_row(c))
+            out.append(
+                to_cluster_row(c, last_activity_ms=item.get("last_activity_time"))
+            )
         return out
 
     def fetch_my_runs(self, limit: int = 50) -> list[RunRow]:
@@ -118,74 +130,24 @@ class CliDatabricksClient:
         data = self._run("jobs", "list-runs", "--limit", str(page_size))
         runs = data if isinstance(data, list) else (data or {}).get("runs", [])
         out: list[RunRow] = []
-        for r in runs:
+        for item in runs:
+            r = BaseRun.from_dict(item)
             # CLI doesn't expose run_as_user_name in list-runs; filter by creator
-            if (r.get("creator_user_name") or "") != me:
+            if (r.creator_user_name or "") != me:
                 continue
-            out.append(_dict_to_run_row(r))
+            out.append(to_run_row(r))
             if len(out) >= limit:
                 break
         return out
 
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20
-    ) -> list[dict[str, Any]]:
+    ) -> list[ClusterEventRow]:
         data = self._run("clusters", "events", cluster_id, "--limit", str(limit))
         rows = data if isinstance(data, list) else (data or {}).get("events", [])
         return [
-            {
-                "timestamp_ms": int(e.get("timestamp") or 0),
-                "type": str(e.get("type") or ""),
-                "details": str(e.get("details") or ""),
-                "cluster_id": cluster_id,
-            }
-            for e in rows[:limit]
+            to_event_row(ClusterEvent.from_dict(e), cluster_id) for e in rows[:limit]
         ]
-
-
-def _dict_to_cluster_row(c: dict[str, Any]) -> ClusterRow:
-    autoscale = c.get("autoscale") or {}
-    executors = c.get("executors") if not c.get("is_single_node") else None
-    current_workers = len(executors) if executors else int(c.get("num_workers") or 0)
-    return ClusterRow(
-        cluster_id=str(c.get("cluster_id") or ""),
-        name=str(c.get("cluster_name") or "(unnamed)"),
-        state=str(c.get("state") or "UNKNOWN"),
-        workers=current_workers,
-        min_workers=autoscale.get("min_workers"),
-        max_workers=autoscale.get("max_workers"),
-        dbr=str(c.get("spark_version") or ""),
-        node_type=str(c.get("node_type_id") or ""),
-        creator=str(c.get("creator_user_name") or ""),
-        start_time_ms=c.get("start_time"),
-        last_restarted_ms=c.get("last_restarted_time"),
-        last_activity_ms=c.get("last_activity_time"),
-        source=str(c.get("cluster_source") or "UNKNOWN"),
-        raw=c,
-    )
-
-
-def _dict_to_run_row(r: dict[str, Any]) -> RunRow:
-    state = r.get("state") or {}
-    cluster_instance = r.get("cluster_instance") or {}
-    return RunRow(
-        run_id=int(r.get("run_id") or 0),
-        job_id=r.get("job_id"),
-        run_name=str(r.get("run_name") or ""),
-        job_name=str(r.get("run_name") or ""),
-        lifecycle_state=str(state.get("life_cycle_state") or ""),
-        result_state=str(state.get("result_state") or ""),
-        start_time_ms=r.get("start_time"),
-        end_time_ms=r.get("end_time"),
-        setup_ms=int(r.get("setup_duration") or 0),
-        execution_ms=int(r.get("execution_duration") or 0),
-        cleanup_ms=int(r.get("cleanup_duration") or 0),
-        cluster_id=cluster_instance.get("cluster_id"),
-        trigger=str(r.get("trigger") or ""),
-        run_page_url=str(r.get("run_page_url") or ""),
-        creator=str(r.get("creator_user_name") or ""),
-        raw=r,
-    )
 
 
 def is_cli_available(cli_path: str = "databricks") -> bool:
