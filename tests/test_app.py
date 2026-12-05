@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import subprocess
+import sys
 import threading
 import time
 import tomllib
@@ -705,6 +707,56 @@ async def test_connection_attempt_that_outlives_the_app_is_dropped(
     assert app._client is None
     assert app.sub_title == "https://dbc.example"
     assert not [r for r in caplog.records if r.name.startswith("bricktop")]
+
+
+QUIT_DURING_A_FETCH = """
+import sys
+import threading
+import time
+from pathlib import Path
+
+from bricktop import config as cfg
+from bricktop.app import run
+
+blocked = threading.Event()
+
+
+class BlockedClient:
+    host = "https://dbc.example"
+
+    def me(self):
+        blocked.set()
+        time.sleep(30)
+
+
+async def quit_once_blocked(pilot):
+    while not blocked.is_set():
+        await pilot.pause(0.01)
+    await pilot.press("q")
+
+
+run(
+    cfg.Config(workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t")),
+    client_factory=lambda on_transport_change: BlockedClient(),
+    config_path=Path(sys.argv[1]),
+    headless=True,
+    auto_pilot=quit_once_blocked,
+)
+"""
+
+
+def test_process_ends_while_a_fetch_is_still_blocked(monkeypatch, tmp_path):
+    # The child works out bricktop's paths anew, so those go under tmp_path too.
+    for name in ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+        monkeypatch.setenv(name, str(tmp_path))
+    # Every fetch of the child stays in its first request for 30 seconds.
+    done = subprocess.run(
+        [sys.executable, "-c", QUIT_DURING_A_FETCH, str(tmp_path / "config.toml")],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert done.returncode == 0, done.stderr
 
 
 class UnknownUserStubClient(StubClient):

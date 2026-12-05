@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
+import os
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -673,12 +676,31 @@ def run(
     config: cfg.Config,
     client_factory: Callable[..., Client],
     config_path: Path | None = None,
+    **run_options: Any,
 ) -> None:
-    BricktopApp(
+    """Run the app, then end the process; run_options go to App.run_async."""
+    app = BricktopApp(
         config=config,
         client_factory=client_factory,
         config_path=config_path,
-    ).run()
+    )
+
+    async def run_then_exit() -> None:
+        await app.run_async(**run_options)
+        # Textual runs thread workers on the default executor of the event
+        # loop. asyncio.run() joins those threads when it closes the loop and
+        # concurrent.futures joins them again at interpreter exit, so a request
+        # still in flight would hold the shell until it timed out. Textual has
+        # restored the terminal by now and the requests only read, so the
+        # process ends here, before both joins. That skips the exit handlers
+        # too, hence the log and the streams are flushed by hand.
+        logging.shutdown()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
+
+    # App.run() is this same asyncio.run() on every Python bricktop supports.
+    asyncio.run(run_then_exit())
 
 
 def prompt_for_config(initial_host: str = "", initial_token: str = "") -> dict | None:
