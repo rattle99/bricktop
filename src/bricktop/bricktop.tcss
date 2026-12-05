@@ -34,12 +34,14 @@ Screen {
     width: 1fr;
     height: 1;
     content-align: left middle;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
 }
 
 #header-scope {
-    width: 1fr;
+    width: auto;
     height: 1;
-    content-align: right middle;
+    padding-left: 2;
 }
 
 #header-row Button {
@@ -197,6 +199,46 @@ DataTable > .datatable--header {
 #activity-log {
     height: 1fr;
     background: $surface;
+}
+
+/* Narrow and short screens (the breakpoints in app.py) */
+
+Screen.narrow #stat-row,
+Screen.narrow .stat-card {
+    height: 4;
+}
+
+Screen.narrow .stat-card Sparkline {
+    display: none;
+}
+
+Screen.narrow .clusters-pane,
+Screen.narrow .runs-pane {
+    layout: vertical;
+}
+
+Screen.narrow #clusters-detail,
+Screen.narrow #runs-detail {
+    width: 1fr;
+    height: 40%;
+    padding: 0 1;
+    margin: 0;
+}
+
+Screen.narrow .dashboard-pane {
+    grid-size: 1;
+    grid-columns: 1fr;
+    grid-rows: 1fr;
+}
+
+Screen.narrow #dash-activity {
+    column-span: 1;
+}
+
+Screen.short #stat-row,
+Screen.short #clusters-detail,
+Screen.short #runs-detail {
+    display: none;
 }
 
 /* Config modal */

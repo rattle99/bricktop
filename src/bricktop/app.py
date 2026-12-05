@@ -76,6 +76,12 @@ def _short_error(exc: BaseException) -> str:
 class BricktopApp(App):
     CSS_PATH = "bricktop.tcss"
 
+    # The screen gets a class from each list by its size, and bricktop.tcss
+    # fits the layout to split panes with them. No rule uses wide or tall:
+    # they are there to end narrow and short.
+    HORIZONTAL_BREAKPOINTS = [(0, "narrow"), (100, "wide")]
+    VERTICAL_BREAKPOINTS = [(0, "short"), (24, "tall")]
+
     BINDINGS = [
         ("q", "quit", "Quit"),
         ("question_mark", "help", "Help"),

@@ -22,7 +22,7 @@ from bricktop.screens.help import HelpScreen
 from bricktop.widgets.activity_pane import ActivityPane
 from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.dashboard import DashboardPane
-from bricktop.widgets.header_bar import HeaderBar
+from bricktop.widgets.header_bar import FitStatic, HeaderBar
 from bricktop.widgets.runs_pane import RunsPane
 from bricktop.widgets.stat_cards import StatCard, StatCardRow
 from bricktop.widgets.table_pane import TablePane
@@ -95,6 +95,7 @@ def test_stat_cards_do_not_shadow_textual_widget_methods():
 def test_header_bar_does_not_shadow_textual_widget_methods():
     extras = {"bump", "toggle_pause"}
     assert _check(HeaderBar, extras) == []
+    assert _check(FitStatic) == []
 
 
 def test_config_and_help_screens_do_not_shadow_textual_methods():

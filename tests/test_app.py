@@ -20,7 +20,7 @@ from bricktop.screens.help import HELP_BODY
 from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
 from bricktop.services.runs import RunsResult
 from bricktop.widgets.clusters_pane import ClustersPane
-from bricktop.widgets.header_bar import HeaderBar
+from bricktop.widgets.header_bar import HeaderBar, host_forms
 from bricktop.widgets.runs_pane import RunsPane
 from bricktop.widgets.stat_cards import StatCard
 
@@ -1150,3 +1150,58 @@ async def test_m_cycles_the_scope_and_every_view_follows_it():
         await pilot.press("m")
         assert str(header.visual) == "scope: mine"
         assert counts() == (1, 1, 1, 1, 8)
+
+
+@pytest.mark.parametrize(
+    ("host", "forms"),
+    [
+        ("https://dbc.example", ("https://dbc.example", "dbc.example", "dbc")),
+        # The placeholder shown before the host is known stays whole.
+        ("...", ("...", "...", "...")),
+    ],
+)
+def test_host_forms_drop_the_scheme_then_the_domain(host, forms):
+    assert host_forms(host) == forms
+
+
+def _detail_placement(app: BricktopApp, name: str) -> str:
+    """Where the detail panel of a pane is: below or beside its table, or hidden."""
+    table = app.query_one(f"#{name}-table-wrap").region
+    panel = app.query_one(f"#{name}-detail")
+    if not panel.display:
+        return "hidden"
+    if panel.region.y >= table.bottom:
+        return "below"
+    return "beside" if panel.region.x >= table.right else "overlapping"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("size", "classes", "detail", "stats"),
+    [
+        ((80, 30), {"narrow", "tall"}, "below", True),
+        ((140, 40), {"wide", "tall"}, "beside", True),
+        ((120, 18), {"wide", "short"}, "hidden", False),
+    ],
+)
+async def test_layout_fits_the_size_of_the_terminal(size, classes, detail, stats):
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    app = BricktopApp(config=config, client_factory=StubClient)
+    async with app.run_test(size=size) as pilot:
+        header = app.query_one(HeaderBar)
+        await _eventually(lambda: header.user_name == "me@example.com")
+        await pilot.pause()
+        assert app.screen.classes == classes
+        assert app.query_one("#stat-row").display is stats
+        # The header line as the screen shows it, after any cut.
+        line = app.screen._compositor.render_strips()[0].text
+        assert header.user_name in line
+        assert str(app.query_one("#header-scope", Static).visual) in line
+
+        for key, name in [("2", "clusters"), ("3", "runs")]:
+            await pilot.press(key)
+            await pilot.pause()
+            assert _detail_placement(app, name) == detail, name
