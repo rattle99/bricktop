@@ -13,6 +13,7 @@ import logging
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ from bricktop.services.databricks import (
     to_event_row,
     to_run_row,
 )
+from bricktop.services.runs import MAX_RUNS_SCANNED, RUN_WINDOW_MS, merge_runs
 
 log = logging.getLogger(__name__)
 
@@ -124,21 +126,27 @@ class CliDatabricksClient:
             )
         return out
 
-    def fetch_my_runs(self, limit: int = 50) -> list[RunRow]:
+    def fetch_my_runs(self) -> list[RunRow]:
+        since = int(time.time() * 1000) - RUN_WINDOW_MS
+        active = self._scan_my_runs("--active-only")
+        window = self._scan_my_runs("--start-time-from", str(since))
+        return merge_runs(window, active)
+
+    def _scan_my_runs(self, *query: str) -> list[RunRow]:
+        """The current user's runs among the first MAX_RUNS_SCANNED of one query."""
         me = self.me()
-        page_size = min(25, max(1, limit))
-        data = self._run("jobs", "list-runs", "--limit", str(page_size))
+        # The CLI's --limit caps the whole result; it is not the page size.
+        cap = str(MAX_RUNS_SCANNED)
+        data = self._run("jobs", "list-runs", *query, "--limit", cap)
         runs = data if isinstance(data, list) else (data or {}).get("runs", [])
-        out: list[RunRow] = []
-        for item in runs:
-            r = BaseRun.from_dict(item)
-            # CLI doesn't expose run_as_user_name in list-runs; filter by creator
-            if (r.creator_user_name or "") != me:
-                continue
-            out.append(to_run_row(r))
-            if len(out) >= limit:
-                break
-        return out
+        scanned = [BaseRun.from_dict(item) for item in runs[:MAX_RUNS_SCANNED]]
+        if len(scanned) == MAX_RUNS_SCANNED:
+            log.debug(
+                "runs scan cut off after %d runs (%s)",
+                MAX_RUNS_SCANNED,
+                " ".join(query),
+            )
+        return [to_run_row(r) for r in scanned if (r.creator_user_name or "") == me]
 
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20

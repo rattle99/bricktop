@@ -92,7 +92,7 @@ class StubClient:
     def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
         return _sample_clusters()
 
-    def fetch_my_runs(self, limit: int = 50) -> list[RunRow]:  # noqa: ARG002
+    def fetch_my_runs(self) -> list[RunRow]:
         return _sample_runs()
 
     def fetch_cluster_events(  # noqa: ARG002
@@ -468,7 +468,7 @@ class StateChangeStubClient(StubClient):
         running, terminated = _sample_clusters()
         return [dataclasses.replace(running, state=self.cluster_state), terminated]
 
-    def fetch_my_runs(self, limit: int = 50) -> list[RunRow]:  # noqa: ARG002
+    def fetch_my_runs(self) -> list[RunRow]:
         (run,) = _sample_runs()
         return [dataclasses.replace(run, lifecycle_state=self.run_state)]
 

@@ -171,7 +171,7 @@ def test_cli_runs_filters_by_creator():
                 stderr="",
                 returncode=0,
             )
-        # Second call: jobs list-runs
+        # Every later call: jobs list-runs
         return SimpleNamespace(stdout=json.dumps(RUNS_JSON), stderr="", returncode=0)
 
     with patch.object(subprocess, "run", fake):
@@ -685,6 +685,23 @@ def test_auto_forwards_every_protocol_method_with_its_arguments(
     assert sdk.calls == [name]
     assert sdk.passed == [(("0512-abc",), {"limit": 5})]
     assert cli_commands == []
+
+
+def test_auto_fetch_my_runs_takes_no_arguments_on_either_transport(
+    monkeypatch, cli_commands
+):
+    sdk = _FakeSdk(fetch_my_runs=TimeoutError)
+    c = _auto_over(monkeypatch, sdk, [])
+
+    rows = c.fetch_my_runs()
+
+    assert [r.run_id for r in rows] == [884213]
+    assert sdk.passed == [((), {})]
+    assert cli_commands == [
+        ["current-user", "me"],
+        ["jobs", "list-runs"],
+        ["jobs", "list-runs"],
+    ]
 
 
 def test_auto_call_the_transport_lacks_raises_and_stays_on_sdk(

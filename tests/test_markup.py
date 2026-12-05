@@ -120,7 +120,7 @@ class StubClient:
     def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
         return _clusters()
 
-    def fetch_my_runs(self, limit: int = 50) -> list[RunRow]:  # noqa: ARG002
+    def fetch_my_runs(self) -> list[RunRow]:
         return _runs()
 
     def fetch_cluster_events(  # noqa: ARG002

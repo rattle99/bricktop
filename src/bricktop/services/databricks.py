@@ -9,6 +9,7 @@ feeds them the same SDK objects parsed from the CLI's JSON.
 
 from __future__ import annotations
 
+import itertools
 import logging
 import time
 from dataclasses import dataclass
@@ -25,6 +26,8 @@ from databricks.sdk.service.compute import (
     State,
 )
 from databricks.sdk.service.jobs import BaseRun, RunLifeCycleState, RunResultState
+
+from bricktop.services.runs import MAX_RUNS_SCANNED, RUN_WINDOW_MS, merge_runs
 
 log = logging.getLogger(__name__)
 
@@ -175,20 +178,21 @@ class DatabricksClient:
             if c.cluster_source in ALL_PURPOSE_SOURCES
         ]
 
-    def fetch_my_runs(self, limit: int = 50) -> list[RunRow]:
-        # Bail once we have enough matches; the workspace's full run history
-        # is much larger than any single user's slice.
+    def fetch_my_runs(self) -> list[RunRow]:
+        since = int(time.time() * 1000) - RUN_WINDOW_MS
+        active = self._scan_my_runs(active_only=True)
+        window = self._scan_my_runs(start_time_from=since)
+        return merge_runs(window, active)
+
+    def _scan_my_runs(self, **query: Any) -> list[RunRow]:
+        """The current user's runs among the first MAX_RUNS_SCANNED of one query."""
         me = self.me()
-        out: list[RunRow] = []
-        for r in self._w.jobs.list_runs(expand_tasks=False, limit=25):
-            run_as = getattr(r, "run_as_user_name", "") or ""
-            creator = r.creator_user_name or ""
-            if run_as != me and creator != me:
-                continue
-            out.append(to_run_row(r))
-            if len(out) >= limit:
-                break
-        return out
+        # limit is the page size here; islice is what bounds the scan.
+        runs = self._w.jobs.list_runs(**query, limit=25, expand_tasks=False)
+        scanned = list(itertools.islice(runs, MAX_RUNS_SCANNED))
+        if len(scanned) == MAX_RUNS_SCANNED:
+            log.debug("runs scan cut off after %d runs (%s)", MAX_RUNS_SCANNED, query)
+        return [to_run_row(r) for r in scanned if (r.creator_user_name or "") == me]
 
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20
