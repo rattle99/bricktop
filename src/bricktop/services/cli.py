@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from databricks.sdk.service.compute import ClusterDetails, ClusterEvent
+from databricks.sdk.service.compute import ClusterEvent
 from databricks.sdk.service.jobs import BaseRun
 
 from bricktop.services.databricks import (
@@ -25,7 +25,7 @@ from bricktop.services.databricks import (
     ClusterEventRow,
     ClusterRow,
     RunRow,
-    to_cluster_row,
+    cluster_row_from_json,
     to_event_row,
     to_run_row,
 )
@@ -114,17 +114,14 @@ class CliDatabricksClient:
         return self._me_cache or ""
 
     def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
-        data = self._run("clusters", "list")
-        rows = data if isinstance(data, list) else (data or {}).get("clusters", [])
-        out: list[ClusterRow] = []
-        for item in rows:
-            c = ClusterDetails.from_dict(item)
-            if c.cluster_source not in ALL_PURPOSE_SOURCES:
-                continue
-            out.append(
-                to_cluster_row(c, last_activity_ms=item.get("last_activity_time"))
-            )
-        return out
+        # Sorted, because a set of enums iterates in a different order per run.
+        sources = ",".join(sorted(s.value for s in ALL_PURPOSE_SOURCES))
+        data = self._run("clusters", "list", "--cluster-sources", sources)
+        items = data if isinstance(data, list) else (data or {}).get("clusters", [])
+        rows = [cluster_row_from_json(item) for item in items]
+        # The CLI is asked to filter by source already; this only guards
+        # against an answer that was not filtered.
+        return [r for r in rows if r.raw.cluster_source in ALL_PURPOSE_SOURCES]
 
     def fetch_my_runs(self) -> list[RunRow]:
         since = int(time.time() * 1000) - RUN_WINDOW_MS

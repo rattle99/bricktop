@@ -87,7 +87,8 @@ example because an IP access list rejects the SDK's requests. A
 permission error on a single resource does not switch transports. A
 one-time toast notifies you and the active transport appears in the
 header subtitle. To force a specific transport, pass `--transport sdk` or
-`--transport cli`.
+`--transport cli`. The fallback is developed against Databricks CLI 1.28;
+older versions may lack flags it uses.
 
 The fallback requires the official Databricks CLI on `PATH`:
 

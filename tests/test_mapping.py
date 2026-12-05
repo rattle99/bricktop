@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from databricks.sdk.service.compute import ClusterDetails, ClusterEvent, EventDetails
+from databricks.sdk.service.compute import ClusterEvent, EventDetails
 from databricks.sdk.service.jobs import BaseRun
 
 from bricktop.services import databricks as databricks_mod
@@ -17,8 +17,8 @@ from bricktop.services.cli import CliDatabricksClient
 from bricktop.services.databricks import (
     ClusterEventRow,
     DatabricksClient,
+    cluster_row_from_json,
     format_event_details,
-    to_cluster_row,
     to_event_row,
     to_run_row,
 )
@@ -37,6 +37,8 @@ CLUSTER = {
     "creator_user_name": ME,
     "start_time": 1_700_000_000_000,
     "last_restarted_time": 1_700_000_500_000,
+    # The SDK's ClusterDetails has no such field, so only the JSON carries it.
+    "last_activity_time": 1_700_000_900_000,
     "cluster_source": "UI",
 }
 
@@ -100,10 +102,10 @@ def _cli_client(
 def _sdk_client(monkeypatch) -> DatabricksClient:
     """A DatabricksClient over a fake workspace that serves the fixtures."""
     workspace = SimpleNamespace(
-        config=SimpleNamespace(host="https://dbc.example"),
+        config=SimpleNamespace(host="https://dbc.example", workspace_id=None),
         current_user=SimpleNamespace(me=lambda: SimpleNamespace(user_name=ME)),
+        api_client=SimpleNamespace(do=lambda *_a, **_kw: {"clusters": [CLUSTER]}),
         clusters=SimpleNamespace(
-            list=lambda: iter([ClusterDetails.from_dict(CLUSTER)]),
             events=lambda cluster_id, limit: iter([ClusterEvent.from_dict(EVENT)]),
         ),
         jobs=SimpleNamespace(
@@ -125,7 +127,7 @@ def _fields(row: Any) -> dict[str, Any]:
 def test_cluster_row_is_the_same_on_both_transports(monkeypatch, wrapped):
     cli_rows = _cli_client(monkeypatch, wrapped).fetch_all_purpose_clusters()
     sdk_rows = _sdk_client(monkeypatch).fetch_all_purpose_clusters()
-    mapped = to_cluster_row(ClusterDetails.from_dict(CLUSTER))
+    mapped = cluster_row_from_json(CLUSTER)
 
     assert [_fields(r) for r in cli_rows] == [_fields(mapped)]
     assert [_fields(r) for r in sdk_rows] == [_fields(mapped)]
@@ -141,7 +143,7 @@ def test_cluster_row_is_the_same_on_both_transports(monkeypatch, wrapped):
         "creator": ME,
         "start_time_ms": 1_700_000_000_000,
         "last_restarted_ms": 1_700_000_500_000,
-        "last_activity_ms": None,
+        "last_activity_ms": 1_700_000_900_000,
         "source": "UI",
     }
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import itertools
 import logging
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ from databricks.sdk.service.compute import (
     ClusterEvent,
     ClusterSource,
     EventDetails,
+    ListClustersFilterBy,
     State,
 )
 from databricks.sdk.service.jobs import BaseRun, RunLifeCycleState, RunResultState
@@ -172,11 +174,34 @@ class DatabricksClient:
         return self._me_cache
 
     def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
-        return [
-            to_cluster_row(c)
-            for c in self._w.clusters.list()
-            if c.cluster_source in ALL_PURPOSE_SOURCES
-        ]
+        rows = [cluster_row_from_json(item) for item in self._list_cluster_json()]
+        # The request filters by source already; this only guards against a
+        # server that does not apply the filter.
+        return [r for r in rows if r.raw.cluster_source in ALL_PURPOSE_SOURCES]
+
+    def _list_cluster_json(self) -> Iterator[dict[str, Any]]:
+        """Each all-purpose cluster as the JSON dict the clusters API returns.
+
+        Sends what ClustersAPI.list sends, but keeps the JSON: the model that
+        method parses each cluster into has no last_activity_time.
+        """
+        # Sorted, because a set of enums iterates in a different order per run.
+        sources = sorted(ALL_PURPOSE_SOURCES, key=lambda s: s.value)
+        filter_by = ListClustersFilterBy(cluster_sources=sources)
+        query: dict[str, Any] = {"filter_by": filter_by.as_dict()}
+        headers = {"Accept": "application/json"}
+        workspace_id = self._w.config.workspace_id
+        if workspace_id:
+            headers["X-Databricks-Org-Id"] = workspace_id
+        while True:
+            page = self._w.api_client.do(
+                "GET", "/api/2.1/clusters/list", query=query, headers=headers
+            )
+            yield from page.get("clusters", [])
+            token = page.get("next_page_token")
+            if not token:
+                return
+            query = {**query, "page_token": token}
 
     def fetch_my_runs(self) -> list[RunRow]:
         since = int(time.time() * 1000) - RUN_WINDOW_MS
@@ -245,6 +270,12 @@ def to_cluster_row(
         source=_source_str(c.cluster_source),
         raw=c,
     )
+
+
+def cluster_row_from_json(item: dict[str, Any]) -> ClusterRow:
+    """The row for one cluster of the clusters API's JSON, on either transport."""
+    details = ClusterDetails.from_dict(item)
+    return to_cluster_row(details, last_activity_ms=item.get("last_activity_time"))
 
 
 def _lifecycle_str(s: RunLifeCycleState | None) -> str:
