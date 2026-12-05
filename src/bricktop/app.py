@@ -16,7 +16,14 @@ from textual.widgets import Footer, Static, TabbedContent, TabPane
 
 from bricktop import config as cfg
 from bricktop import paths
-from bricktop.activity import ActivityEvent, StateDiffer, cluster_activity, run_activity
+from bricktop.activity import (
+    ActivityEvent,
+    StateDiffer,
+    cluster_activity,
+    cluster_labels,
+    run_activity,
+    run_labels,
+)
 from bricktop.screens.config import ConfigScreen
 from bricktop.screens.help import HelpScreen
 from bricktop.services.databricks import ClusterRow, RunRow
@@ -210,11 +217,15 @@ class BricktopApp(App):
         self._fetch_clusters()
         self._fetch_runs()
         if self._active_tab() == "tab-activity":
-            # Chosen here because a worker thread must not read app state.
-            running_ids = [
-                r.cluster_id for r in self._cluster_rows if r.state == "RUNNING"
+            # Chosen and labelled here because a worker thread must not read
+            # app state.
+            labels = cluster_labels(self._cluster_rows)
+            running = [
+                (r.cluster_id, labels[r.cluster_id])
+                for r in self._cluster_rows
+                if r.state == "RUNNING"
             ][:10]
-            self._fetch_events_for_running_clusters(running_ids)
+            self._fetch_events_for_running_clusters(running)
 
     def _active_tab(self) -> str:
         try:
@@ -293,10 +304,13 @@ class BricktopApp(App):
         self.call_from_thread(self._apply_runs, rows)
 
     @work(exclusive=True, thread=True, group="events")
-    def _fetch_events_for_running_clusters(self, running_ids: list[str]) -> None:
+    def _fetch_events_for_running_clusters(
+        self, running: list[tuple[str, str]]
+    ) -> None:
+        """Fetch the events of each (cluster id, feed label) pair in running."""
         assert self._client is not None
         events: list[ActivityEvent] = []
-        for cid in running_ids:
+        for cid, label in running:
             try:
                 raw = self._client.fetch_cluster_events(cid, limit=10)
             except Exception:  # noqa: BLE001
@@ -305,7 +319,8 @@ class BricktopApp(App):
                 events.append(
                     ActivityEvent(
                         timestamp_ms=r.timestamp_ms,
-                        entity=cid[-12:],
+                        key=cid,
+                        entity=label,
                         kind="CLUSTER",
                         summary=f"{r.type} {r.details}".strip(),
                     )
@@ -369,9 +384,12 @@ class BricktopApp(App):
         self.query_one(DashboardPane).update_clusters(rows)
 
         now_ms = int(time.time() * 1000)
+        labels = cluster_labels(rows)
         transitions = self._cluster_differ.diff(rows)
         events = [
-            e for t in transitions if (e := cluster_activity(t, now_ms)) is not None
+            e
+            for t in transitions
+            if (e := cluster_activity(t, labels[t.key], now_ms)) is not None
         ]
         if events:
             self._apply_events(events)
@@ -391,8 +409,13 @@ class BricktopApp(App):
         self.query_one(RunsPane).update_rows(rows)
         self.query_one(DashboardPane).update_runs(rows)
 
+        labels = run_labels(rows)
         transitions = self._run_differ.diff(rows)
-        events = [e for t in transitions if (e := run_activity(t, now_ms)) is not None]
+        events = [
+            e
+            for t in transitions
+            if (e := run_activity(t, labels[t.key], now_ms)) is not None
+        ]
         if events:
             self._apply_events(events)
 

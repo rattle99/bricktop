@@ -1,4 +1,4 @@
-"""Unit tests for the activity model: the state differ and the feed lines."""
+"""Unit tests for the activity model: the differ, the labels, the feed lines."""
 
 from __future__ import annotations
 
@@ -13,7 +13,10 @@ from bricktop.activity import (
     StateDiffer,
     Transition,
     cluster_activity,
+    cluster_labels,
+    entity_labels,
     run_activity,
+    run_labels,
 )
 from bricktop.services.databricks import ClusterRow, RunRow
 
@@ -92,10 +95,10 @@ def test_transition_is_frozen():
         transition.new = "TERMINATED"  # type: ignore[misc]
 
 
-def _cluster(cluster_id: str, state: str) -> ClusterRow:
+def _cluster(cluster_id: str, state: str, name: str = "eng-shared") -> ClusterRow:
     return ClusterRow(
         cluster_id=cluster_id,
-        name="eng-shared",
+        name=name,
         state=state,
         workers=2,
         min_workers=None,
@@ -111,12 +114,12 @@ def _cluster(cluster_id: str, state: str) -> ClusterRow:
     )
 
 
-def _run(run_id: int, state: str) -> RunRow:
+def _run(run_id: int, state: str, name: str = "nightly-etl") -> RunRow:
     return RunRow(
         run_id=run_id,
         job_id=42,
-        run_name="nightly-etl",
-        job_name="nightly-etl",
+        run_name=name,
+        job_name=name,
         lifecycle_state=state,
         result_state="",
         start_time_ms=None,
@@ -142,12 +145,122 @@ def _run_transition(prev: str | None, new: str) -> Transition[RunRow]:
     return Transition(key="884213", prev=prev, new=new, row=_run(884213, new))
 
 
+def _labels(rows: list[Row]) -> dict[str, str]:
+    """Labels over plain (key, name) pairs, with a fallback that stands out."""
+    return entity_labels(
+        rows,
+        key=lambda row: row[0],
+        name=lambda row: row[1],
+        fallback=lambda key: f"<{key}>",
+    )
+
+
+def test_label_is_the_name_while_no_other_row_has_it():
+    rows = [("0512-aaaa1111", "eng-shared"), ("0512-bbbb2222", "ml-train")]
+    assert _labels(rows) == {
+        "0512-aaaa1111": "eng-shared",
+        "0512-bbbb2222": "ml-train",
+    }
+
+
+def test_shared_name_gets_the_last_4_characters_of_each_key():
+    rows = [
+        ("0512-aaaa1111", "eng-shared"),
+        ("0512-bbbb2222", "ml-train"),
+        ("0512-cccc3333", "eng-shared"),
+        ("0512-dddd4444", "eng-shared"),
+    ]
+    assert _labels(rows) == {
+        "0512-aaaa1111": "eng-shared #1111",
+        "0512-bbbb2222": "ml-train",
+        "0512-cccc3333": "eng-shared #3333",
+        "0512-dddd4444": "eng-shared #4444",
+    }
+
+
+@pytest.mark.parametrize("name", ["", "   ", "(unnamed)", " (unnamed)\n"])
+def test_row_without_a_usable_name_gets_the_fallback(name):
+    rows = [("0512-aaaa1111", name), ("0512-bbbb2222", "ml-train")]
+    assert _labels(rows) == {
+        "0512-aaaa1111": "<0512-aaaa1111>",
+        "0512-bbbb2222": "ml-train",
+    }
+
+
+def test_rows_without_a_name_do_not_share_one():
+    rows = [
+        ("0512-aaaa1111", "(unnamed)"),
+        ("0512-bbbb2222", "(unnamed)"),
+        ("0512-cccc3333", ""),
+        ("0512-dddd4444", ""),
+    ]
+    assert _labels(rows) == {key: f"<{key}>" for key, _ in rows}
+
+
+def test_repeated_key_is_one_row_with_its_last_name():
+    rows = [
+        ("0512-aaaa1111", "eng-old"),
+        ("0512-bbbb2222", "ml-train"),
+        ("0512-aaaa1111", "eng-shared"),
+        ("0512-aaaa1111", "eng-shared"),
+    ]
+    # Listed twice under one name, yet still the only row that has it.
+    assert _labels(rows) == {
+        "0512-aaaa1111": "eng-shared",
+        "0512-bbbb2222": "ml-train",
+    }
+
+
+def test_label_is_one_line_and_names_are_compared_as_shown():
+    rows = [("0512-aaaa1111", " nightly\n etl\t"), ("0512-bbbb2222", "nightly etl")]
+    assert _labels(rows) == {
+        "0512-aaaa1111": "nightly etl #1111",
+        "0512-bbbb2222": "nightly etl #2222",
+    }
+
+
+def test_labels_of_no_rows():
+    assert _labels([]) == {}
+
+
+def test_cluster_labels_go_by_cluster_id_and_name():
+    rows = [
+        _cluster("0512-123456-abcdefgh", "RUNNING"),
+        _cluster("0513-123456-ijklmnop", "TERMINATED"),
+        _cluster("0514-123456-qrstuvwx", "RUNNING", name="ml-train"),
+        _cluster("0515-123456-yzabcdef", "PENDING", name="(unnamed)"),
+    ]
+    assert cluster_labels(rows) == {
+        "0512-123456-abcdefgh": "eng-shared #efgh",
+        "0513-123456-ijklmnop": "eng-shared #mnop",
+        "0514-123456-qrstuvwx": "ml-train",
+        # Without a name: the last 12 characters of the id.
+        "0515-123456-yzabcdef": "456-yzabcdef",
+    }
+
+
+def test_run_labels_go_by_run_id_and_run_name():
+    rows = [
+        _run(884213, "RUNNING"),
+        _run(884214, "TERMINATED"),
+        _run(884300, "QUEUED", name="adhoc-export"),
+        _run(884301, "RUNNING", name=""),
+    ]
+    assert run_labels(rows) == {
+        "884213": "nightly-etl #4213",
+        "884214": "nightly-etl #4214",
+        "884300": "adhoc-export",
+        "884301": "run 884301",
+    }
+
+
 @pytest.mark.parametrize("state", ["PENDING", "RUNNING", "RESTARTING"])
 def test_cluster_first_seen_in_a_transient_state(state):
-    event = cluster_activity(_cluster_transition(None, state), NOW_MS)
+    event = cluster_activity(_cluster_transition(None, state), "eng-shared", NOW_MS)
     assert event == ActivityEvent(
         timestamp_ms=NOW_MS,
-        entity="0512-abc",
+        key="0512-abc",
+        entity="eng-shared",
         kind="CLUSTER",
         summary=f"first seen as {state}",
     )
@@ -158,7 +271,8 @@ def test_cluster_first_seen_in_a_transient_state(state):
     ["TERMINATED", "TERMINATING", "RESIZING", "ERROR", "UNKNOWN", "QUEUED", ""],
 )
 def test_cluster_first_seen_in_any_other_state_is_no_event(state):
-    assert cluster_activity(_cluster_transition(None, state), NOW_MS) is None
+    transition = _cluster_transition(None, state)
+    assert cluster_activity(transition, "eng-shared", NOW_MS) is None
 
 
 @pytest.mark.parametrize(
@@ -166,28 +280,32 @@ def test_cluster_first_seen_in_any_other_state_is_no_event(state):
     [("PENDING", "RUNNING"), ("RUNNING", "TERMINATING"), ("TERMINATING", "TERMINATED")],
 )
 def test_cluster_change_reads_prev_then_new(prev, new):
-    event = cluster_activity(_cluster_transition(prev, new), NOW_MS)
+    event = cluster_activity(_cluster_transition(prev, new), "eng-shared", NOW_MS)
     assert event == ActivityEvent(
         timestamp_ms=NOW_MS,
-        entity="0512-abc",
+        key="0512-abc",
+        entity="eng-shared",
         kind="CLUSTER",
         summary=f"{prev} -> {new}",
     )
 
 
-def test_cluster_entity_is_the_last_12_characters_of_the_id():
+def test_cluster_line_carries_the_label_it_is_given():
     transition = _cluster_transition(None, "RUNNING", "0512-123456-abcdefgh")
-    event = cluster_activity(transition, NOW_MS)
+    event = cluster_activity(transition, "eng-shared #efgh", NOW_MS)
     assert event is not None
-    assert event.entity == "456-abcdefgh"
+    assert event.entity == "eng-shared #efgh"
+    # The key stays the id, whatever the cluster is called at the time.
+    assert event.key == "0512-123456-abcdefgh"
 
 
 @pytest.mark.parametrize("state", ["PENDING", "RUNNING", "QUEUED"])
 def test_run_first_seen_in_a_transient_state(state):
-    event = run_activity(_run_transition(None, state), NOW_MS)
+    event = run_activity(_run_transition(None, state), "nightly-etl", NOW_MS)
     assert event == ActivityEvent(
         timestamp_ms=NOW_MS,
-        entity="run 884213",
+        key="884213",
+        entity="nightly-etl",
         kind="RUN",
         summary=f"first seen as {state}",
     )
@@ -207,7 +325,7 @@ def test_run_first_seen_in_a_transient_state(state):
     ],
 )
 def test_run_first_seen_in_any_other_state_is_no_event(state):
-    assert run_activity(_run_transition(None, state), NOW_MS) is None
+    assert run_activity(_run_transition(None, state), "nightly-etl", NOW_MS) is None
 
 
 @pytest.mark.parametrize(
@@ -215,13 +333,21 @@ def test_run_first_seen_in_any_other_state_is_no_event(state):
     [("QUEUED", "RUNNING"), ("RUNNING", "TERMINATING"), ("TERMINATING", "TERMINATED")],
 )
 def test_run_change_reads_prev_then_new(prev, new):
-    event = run_activity(_run_transition(prev, new), NOW_MS)
+    event = run_activity(_run_transition(prev, new), "nightly-etl", NOW_MS)
     assert event == ActivityEvent(
         timestamp_ms=NOW_MS,
-        entity="run 884213",
+        key="884213",
+        entity="nightly-etl",
         kind="RUN",
         summary=f"{prev} -> {new}",
     )
+
+
+def test_run_line_carries_the_label_it_is_given():
+    event = run_activity(_run_transition("QUEUED", "RUNNING"), "run 884213", NOW_MS)
+    assert event is not None
+    assert event.entity == "run 884213"
+    assert event.key == "884213"
 
 
 def test_module_imports_neither_the_widgets_nor_textual():

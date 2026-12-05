@@ -80,4 +80,6 @@ class ActivityPane(VerticalScroll):
 
     @staticmethod
     def _tuple(e: ActivityEvent) -> tuple[int, str, str, str]:
-        return (e.timestamp_ms, e.entity, e.kind, e.summary)
+        # By key: the events of a cluster are fetched again on every refresh,
+        # and its label may have changed in between.
+        return (e.timestamp_ms, e.key, e.kind, e.summary)

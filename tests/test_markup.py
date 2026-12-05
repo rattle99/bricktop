@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from rich.text import Text
 from textual.content import Content
-from textual.widgets import DataTable, Static
+from textual.widgets import DataTable, RichLog, Static
 
 from bricktop import config as cfg
 from bricktop.app import BricktopApp
@@ -129,16 +129,30 @@ class StubClient:
         return []
 
 
-def _app(host: str = "https://dbc.example") -> BricktopApp:
+class EventsStubClient(StubClient):
+    def fetch_cluster_events(  # noqa: ARG002
+        self, cluster_id: str, limit: int = 20
+    ) -> list[ClusterEventRow]:
+        return [
+            ClusterEventRow(
+                timestamp_ms=1_700_000_000_000,
+                type="EDITED",
+                details=f"by {USER_NAME}",
+                cluster_id=cluster_id,
+            )
+        ]
+
+
+def _app(
+    host: str = "https://dbc.example", client: type[StubClient] = StubClient
+) -> BricktopApp:
     # A long interval keeps refresh ticks out of the test: a successful tick
     # clears last_error.
     config = cfg.Config(
         workspace=cfg.WorkspaceCfg(host=host, token="t"),
         ui=cfg.UiCfg(refresh_seconds=60),
     )
-    return BricktopApp(
-        config=config, client_factory=functools.partial(StubClient, host)
-    )
+    return BricktopApp(config=config, client_factory=functools.partial(client, host))
 
 
 async def _settle(pilot, app: BricktopApp) -> None:  # noqa: ANN001
@@ -293,3 +307,29 @@ async def test_toasts_show_bracketed_text_literally():
         toasts = [str(toast.render()) for toast in app.query("Toast")]
         assert any("bad [/] thing" in toast for toast in toasts)
         assert any("Active transport: c[b]li" in toast for toast in toasts)
+
+
+@pytest.mark.asyncio
+async def test_activity_feed_shows_bracketed_names_literally():
+    app = _app(client=EventsStubClient)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await _settle(pilot, app)
+        # Cluster events are fetched only while the Activity tab is showing.
+        await pilot.press("4")
+        await pilot.press("r")
+        expected = {
+            f"[CLUSTER] {CLUSTER_NAME}  first seen as RUNNING",
+            f"[CLUSTER] {CLUSTER_NAME}  EDITED by {USER_NAME}",
+            f"[RUN] {RUN_NAME}  first seen as RUNNING",
+        }
+        # The feed on the Activity tab and the one on the dashboard.
+        for pane in ("#activity", "#dash-activity-pane"):
+            log = app.query_one(f"{pane} #activity-log", RichLog)
+            lines: set[str] = set()
+            for _ in range(50):
+                # Drop the leading "HH:MM:SS " stamp.
+                lines = {line.text[9:] for line in log.lines}
+                if expected <= lines:
+                    break
+                await pilot.pause(0.1)
+            assert expected <= lines

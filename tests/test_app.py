@@ -706,7 +706,8 @@ async def test_activity_line_for_a_cluster_event_is_type_then_details():
         await pilot.press("4")
         await pilot.press("r")
         log = app.query_one("#activity-log", RichLog)
-        marker = "[CLUSTER] 0512-abc  "
+        # The events of a cluster go under its name, like the app's own notes.
+        marker = "[CLUSTER] eng-shared  "
         summaries: list[str] = []
         for _ in range(50):
             await pilot.pause(0.1)
@@ -774,12 +775,107 @@ async def test_activity_lines_for_state_changes_between_two_refreshes():
         # The terminated cluster is new as well, but not worth a line.
         assert len(lines) == 4
         assert [line for line in lines if line.startswith("[CLUSTER]")] == [
-            "[CLUSTER] 0512-abc  first seen as RUNNING",
-            "[CLUSTER] 0512-abc  RUNNING -> TERMINATING",
+            "[CLUSTER] eng-shared  first seen as RUNNING",
+            "[CLUSTER] eng-shared  RUNNING -> TERMINATING",
         ]
         assert [line for line in lines if line.startswith("[RUN]")] == [
-            "[RUN] run 884213  first seen as RUNNING",
-            "[RUN] run 884213  RUNNING -> TERMINATED",
+            "[RUN] nightly-etl  first seen as RUNNING",
+            "[RUN] nightly-etl  RUNNING -> TERMINATED",
+        ]
+
+
+class SameNameStubClient(StubClient):
+    """Running clusters that are all called etl, each with one event to report."""
+
+    def __init__(self, *cluster_ids: str) -> None:
+        super().__init__()
+        self.cluster_ids = list(cluster_ids)
+
+    def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
+        running, _ = _sample_clusters()
+        return [
+            dataclasses.replace(running, cluster_id=cluster_id, name="etl")
+            for cluster_id in self.cluster_ids
+        ]
+
+    def fetch_cluster_events(  # noqa: ARG002
+        self, cluster_id: str, limit: int = 20
+    ) -> list[ClusterEventRow]:
+        return [
+            ClusterEventRow(
+                timestamp_ms=1_700_000_000_000,
+                type="RESIZING",
+                details="AUTOSCALE",
+                cluster_id=cluster_id,
+            )
+        ]
+
+
+def _cluster_lines(app: BricktopApp) -> list[str]:
+    """What the Activity tab says about clusters, without stamp and kind."""
+    log = app.query_one("#activity #activity-log", RichLog)
+    # Each line starts with an "HH:MM:SS " stamp.
+    lines = [line.text[9:] for line in log.lines]
+    return [
+        line.removeprefix("[CLUSTER] ")
+        for line in lines
+        if line.startswith("[CLUSTER] ")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_activity_tells_clusters_that_share_a_name_apart():
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    client = SameNameStubClient("0512-123456-aaaa1111", "0512-123456-bbbb2222")
+    app = BricktopApp(config=config, client_factory=lambda **_: client)
+    async with app.run_test(size=(140, 40)) as pilot:
+        table = app.query_one("#clusters-table", DataTable)
+        await _eventually(lambda: table.row_count)
+        await pilot.press("4")
+        await pilot.press("r")
+        await _eventually(lambda: len(_cluster_lines(app)) >= 4)
+        # The app's own notes and the fetched events use the same labels.
+        assert _cluster_lines(app) == [
+            "etl #1111  first seen as RUNNING",
+            "etl #2222  first seen as RUNNING",
+            "etl #1111  RESIZING AUTOSCALE",
+            "etl #2222  RESIZING AUTOSCALE",
+        ]
+
+
+@pytest.mark.asyncio
+async def test_cluster_events_are_not_repeated_when_the_label_changes():
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    client = SameNameStubClient("0512-123456-aaaa1111")
+    app = BricktopApp(config=config, client_factory=lambda **_: client)
+    async with app.run_test(size=(140, 40)) as pilot:
+        table = app.query_one("#clusters-table", DataTable)
+        await _eventually(lambda: table.row_count)
+        await pilot.press("4")
+        await pilot.press("r")
+        await _eventually(lambda: len(_cluster_lines(app)) >= 2)
+
+        # A second cluster takes the name, so the first is now "etl #1111".
+        client.cluster_ids.append("0512-123456-bbbb2222")
+        await pilot.press("r")
+        await _eventually(lambda: table.row_count == 2)
+        # Events are fetched for the clusters the refresh before has found.
+        await pilot.press("r")
+        second = "etl #2222  RESIZING AUTOSCALE"
+        await _eventually(lambda: second in _cluster_lines(app))
+        # The event of the first cluster came back under its new label, and
+        # is the same event still.
+        assert _cluster_lines(app) == [
+            "etl  first seen as RUNNING",
+            "etl  RESIZING AUTOSCALE",
+            "etl #2222  first seen as RUNNING",
+            "etl #2222  RESIZING AUTOSCALE",
         ]
 
 
