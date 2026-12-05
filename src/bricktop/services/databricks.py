@@ -27,9 +27,14 @@ from databricks.sdk.service.compute import (
     ListClustersFilterBy,
     State,
 )
-from databricks.sdk.service.jobs import BaseRun, RunLifeCycleState, RunResultState
+from databricks.sdk.service.jobs import BaseRun, Run, RunLifeCycleState, RunResultState
 
-from bricktop.services.runs import MAX_RUNS_SCANNED, RUN_WINDOW_MS, merge_runs
+from bricktop.services.runs import (
+    MAX_RUNS_SCANNED,
+    RUN_WINDOW_MS,
+    RunTracker,
+    merge_runs,
+)
 
 log = logging.getLogger(__name__)
 
@@ -156,6 +161,7 @@ class DatabricksClient:
         self._w = WorkspaceClient(config=Config(**cfg_kwargs))
         self._me_cache: str | None = None
         self._host_cache: str | None = host
+        self._run_tracker = RunTracker()
 
     @property
     def workspace(self) -> WorkspaceClient:
@@ -204,10 +210,11 @@ class DatabricksClient:
             query = {**query, "page_token": token}
 
     def fetch_my_runs(self) -> list[RunRow]:
-        since = int(time.time() * 1000) - RUN_WINDOW_MS
+        now_ms = int(time.time() * 1000)
         active = self._scan_my_runs(active_only=True)
-        window = self._scan_my_runs(start_time_from=since)
-        return merge_runs(window, active)
+        window = self._scan_my_runs(start_time_from=now_ms - RUN_WINDOW_MS)
+        rows = merge_runs(window, active)
+        return self._run_tracker.settle(rows, self._fetch_run, now_ms)
 
     def _scan_my_runs(self, **query: Any) -> list[RunRow]:
         """The current user's runs among the first MAX_RUNS_SCANNED of one query."""
@@ -218,6 +225,10 @@ class DatabricksClient:
         if len(scanned) == MAX_RUNS_SCANNED:
             log.debug("runs scan cut off after %d runs (%s)", MAX_RUNS_SCANNED, query)
         return [to_run_row(r) for r in scanned if (r.creator_user_name or "") == me]
+
+    def _fetch_run(self, run_id: int) -> RunRow:
+        """One run by id, for the tracker to follow a run that left both lists."""
+        return to_run_row(self._w.jobs.get_run(run_id))
 
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20
@@ -290,7 +301,7 @@ def _result_str(s: RunResultState | None) -> str:
     return s.value if isinstance(s, RunResultState) else str(s)
 
 
-def to_run_row(r: BaseRun) -> RunRow:
+def to_run_row(r: BaseRun | Run) -> RunRow:
     state = r.state
     cluster_id = r.cluster_instance.cluster_id if r.cluster_instance else None
     trigger = ""

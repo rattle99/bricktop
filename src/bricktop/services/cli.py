@@ -29,7 +29,12 @@ from bricktop.services.databricks import (
     to_event_row,
     to_run_row,
 )
-from bricktop.services.runs import MAX_RUNS_SCANNED, RUN_WINDOW_MS, merge_runs
+from bricktop.services.runs import (
+    MAX_RUNS_SCANNED,
+    RUN_WINDOW_MS,
+    RunTracker,
+    merge_runs,
+)
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +87,7 @@ class CliDatabricksClient:
             self._env["DATABRICKS_CONFIG_FILE"] = str(config_file)
         self._me_cache: str | None = None
         self._host_cache: str | None = host
+        self._run_tracker = RunTracker()
 
     @property
     def host(self) -> str:
@@ -124,10 +130,12 @@ class CliDatabricksClient:
         return [r for r in rows if r.raw.cluster_source in ALL_PURPOSE_SOURCES]
 
     def fetch_my_runs(self) -> list[RunRow]:
-        since = int(time.time() * 1000) - RUN_WINDOW_MS
+        now_ms = int(time.time() * 1000)
+        since = str(now_ms - RUN_WINDOW_MS)
         active = self._scan_my_runs("--active-only")
-        window = self._scan_my_runs("--start-time-from", str(since))
-        return merge_runs(window, active)
+        window = self._scan_my_runs("--start-time-from", since)
+        rows = merge_runs(window, active)
+        return self._run_tracker.settle(rows, self._fetch_run, now_ms)
 
     def _scan_my_runs(self, *query: str) -> list[RunRow]:
         """The current user's runs among the first MAX_RUNS_SCANNED of one query."""
@@ -144,6 +152,11 @@ class CliDatabricksClient:
                 " ".join(query),
             )
         return [to_run_row(r) for r in scanned if (r.creator_user_name or "") == me]
+
+    def _fetch_run(self, run_id: int) -> RunRow | None:
+        """One run by id, for the tracker to follow a run that left both lists."""
+        data = self._run("jobs", "get-run", str(run_id))
+        return to_run_row(BaseRun.from_dict(data)) if data else None
 
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20

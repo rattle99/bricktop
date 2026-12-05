@@ -1,11 +1,13 @@
-"""Tests for the runs fetch: the merge, and the two queries on each transport."""
+"""Tests for the runs fetch: the merge, the tracker and each transport's queries."""
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
 import json
 import logging
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from types import SimpleNamespace
@@ -13,12 +15,19 @@ from typing import Any
 
 import pytest
 from databricks.sdk.service.jobs import BaseRun
+from databricks.sdk.service.jobs import Run as SdkRun
 
 from bricktop.services import databricks as databricks_mod
 from bricktop.services.cli import CliDatabricksClient
 from bricktop.services.databricks import DatabricksClient, RunRow, to_run_row
 from bricktop.services.protocol import Client
-from bricktop.services.runs import MAX_RUNS_SCANNED, merge_runs
+from bricktop.services.runs import (
+    MAX_RUN_LOOKUPS,
+    MAX_RUNS_SCANNED,
+    RUN_WINDOW_MS,
+    RunTracker,
+    merge_runs,
+)
 from tests import test_app, test_markup
 
 ME = "me@example.com"
@@ -79,18 +88,277 @@ def test_merge_runs_puts_runs_without_a_start_time_last():
     assert [r.start_time_ms for r in merged] == [5_000, 1_000, None, None]
 
 
+# The tracker tests pass their own clock. LONG_AGO is before any window they use.
+NOW = 1_700_000_000_000
+LONG_AGO = NOW - 3 * DAY_MS
+
+
+def _ended(run_id: int, end_ms: int | None) -> RunRow:
+    """The row a lookup returns for a run from LONG_AGO that has failed."""
+    run = _run(run_id, LONG_AGO)
+    run["state"]["result_state"] = "FAILED"
+    if end_ms is not None:
+        run["end_time"] = end_ms
+    return to_run_row(BaseRun.from_dict(run))
+
+
+class _Lookup:
+    """Stand-in for fetch_one: one answer per run id, calls recorded.
+
+    An answer that is an exception is raised. settle swallows whatever a
+    lookup raises, so a test counts the calls instead of failing in here.
+    """
+
+    def __init__(
+        self, answers: dict[int, RunRow | Exception | None] | None = None
+    ) -> None:
+        self.answers = answers or {}
+        self.calls: list[int] = []
+
+    def __call__(self, run_id: int) -> RunRow | None:
+        self.calls.append(run_id)
+        answer = self.answers[run_id]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def test_tracker_looks_up_a_run_that_left_the_lists_once_and_keeps_its_row():
+    tracker = RunTracker()
+    recent = _row(1, NOW - HOUR_MS)
+    finished = _ended(7, NOW + 5_000)
+    lookup = _Lookup({7: finished})
+
+    first = tracker.settle([_row(7, LONG_AGO, "RUNNING"), recent], lookup, NOW)
+
+    assert _states(first) == [(1, "TERMINATED"), (7, "RUNNING")]
+    assert lookup.calls == []
+
+    second = tracker.settle([recent], lookup, NOW + 10_000)
+
+    assert lookup.calls == [7]
+    assert second == [recent, finished]
+    assert second[1].result_state == "FAILED"
+
+    for later in (20_000, HOUR_MS, DAY_MS):
+        assert tracker.settle([recent], lookup, NOW + later) == [recent, finished]
+    assert lookup.calls == [7]
+
+
+@pytest.mark.parametrize(
+    ("end_ms", "kept_from"),
+    [(NOW + 5_000, NOW + 5_000), (None, NOW + 10_000)],
+    ids=["end time", "no end time"],
+)
+def test_tracker_drops_a_kept_row_one_window_after_its_end(end_ms, kept_from):
+    tracker = RunTracker()
+    finished = _ended(7, end_ms)
+    lookup = _Lookup({7: finished})
+    tracker.settle([_row(7, LONG_AGO, "RUNNING")], lookup, NOW)
+    assert tracker.settle([], lookup, NOW + 10_000) == [finished]
+
+    last = kept_from + RUN_WINDOW_MS
+
+    assert tracker.settle([], lookup, last) == [finished]
+    assert tracker.settle([], lookup, last + 1) == []
+    assert lookup.calls == [7]
+
+
+def test_tracker_reports_a_run_that_ended_more_than_a_window_ago_once():
+    tracker = RunTracker()
+    finished = _ended(7, NOW + HOUR_MS)
+    lookup = _Lookup({7: finished})
+    tracker.settle([_row(7, LONG_AGO, "RUNNING")], lookup, NOW)
+
+    # The next refresh comes days later, as after a suspended machine wakes up.
+    later = NOW + 3 * DAY_MS
+
+    assert tracker.settle([], lookup, later) == [finished]
+    assert tracker.settle([], lookup, later + 10_000) == []
+    assert lookup.calls == [7]
+
+
+def test_tracker_returns_a_run_the_cap_cut_off_as_active_and_asks_again():
+    tracker = RunTracker()
+    listed = _row(7, LONG_AGO, "RUNNING")
+    lookup = _Lookup({7: _row(7, LONG_AGO, "TERMINATING")})
+    tracker.settle([listed], lookup, NOW)
+
+    for n in (1, 2):
+        rows = tracker.settle([], lookup, NOW + n * 10_000)
+
+        assert _states(rows) == [(7, "TERMINATING")]
+        assert rows[0].is_active
+        assert lookup.calls == [7] * n
+
+    assert _states(tracker.settle([listed], lookup, NOW + 30_000)) == [(7, "RUNNING")]
+    assert lookup.calls == [7, 7]
+
+
+def test_tracker_returns_the_other_rows_when_a_lookup_raises_and_retries_it(caplog):
+    tracker = RunTracker()
+    recent = _row(1, NOW - HOUR_MS)
+    lookup = _Lookup({7: TimeoutError("no answer"), 8: _ended(8, NOW + 5_000)})
+    active = [_row(7, LONG_AGO, "RUNNING"), _row(8, LONG_AGO, "RUNNING")]
+    tracker.settle([recent, *active], lookup, NOW)
+
+    with caplog.at_level(logging.DEBUG, logger="bricktop.services"):
+        rows = tracker.settle([recent], lookup, NOW + 10_000)
+
+    assert _states(rows) == [(1, "TERMINATED"), (8, "TERMINATED")]
+    assert sorted(lookup.calls) == [7, 8]
+    assert [r.levelno for r in caplog.records] == [logging.DEBUG]
+    assert "run 7" in caplog.text and "no answer" in caplog.text
+
+    lookup.answers[7] = _ended(7, NOW + 15_000)
+    rows = tracker.settle([recent], lookup, NOW + 20_000)
+
+    assert _states(rows) == [(1, "TERMINATED"), (8, "TERMINATED"), (7, "TERMINATED")]
+    assert sorted(lookup.calls) == [7, 7, 8]
+
+
+def test_tracker_forgets_a_run_whose_lookup_finds_nothing():
+    tracker = RunTracker()
+    lookup = _Lookup({7: None})
+    tracker.settle([_row(7, LONG_AGO, "RUNNING")], lookup, NOW)
+
+    assert tracker.settle([], lookup, NOW + 10_000) == []
+    assert tracker.settle([], lookup, NOW + 20_000) == []
+    assert lookup.calls == [7]
+
+
+@pytest.mark.parametrize(
+    ("state", "lookups"), [("TERMINATED", [7]), ("RUNNING", [7, 7])]
+)
+def test_tracker_takes_a_run_listed_again_from_rows_and_stops_keeping_it(
+    state, lookups
+):
+    tracker = RunTracker()
+    finished = _ended(7, NOW + 5_000)
+    lookup = _Lookup({7: finished})
+    tracker.settle([_row(7, LONG_AGO, "RUNNING")], lookup, NOW)
+    assert tracker.settle([], lookup, NOW + 10_000) == [finished]
+
+    listed = _row(7, LONG_AGO, state)
+    rows = tracker.settle([listed], lookup, NOW + 20_000)
+
+    assert [r is listed for r in rows] == [True]
+
+    # Were the old row still kept, it would be back now that the run is gone.
+    lookup.answers[7] = None
+    assert tracker.settle([], lookup, NOW + 30_000) == []
+    assert lookup.calls == lookups
+
+
+def test_tracker_does_not_look_up_a_run_that_is_listed_as_finished():
+    tracker = RunTracker()
+    lookup = _Lookup()
+    tracker.settle([_row(5, NOW - HOUR_MS, "RUNNING")], lookup, NOW)
+
+    rows = tracker.settle([_row(5, NOW - HOUR_MS)], lookup, NOW + 10_000)
+
+    assert _states(rows) == [(5, "TERMINATED")]
+    # Later it leaves the window, and nothing is left to ask about.
+    assert tracker.settle([], lookup, NOW + 2 * DAY_MS) == []
+    assert lookup.calls == []
+
+
+def test_tracker_makes_twenty_lookups_per_call_and_the_rest_on_the_next():
+    assert MAX_RUN_LOOKUPS == 20
+    tracker = RunTracker()
+    ids = list(range(100, 125))
+    lookup = _Lookup({n: _ended(n, NOW + 5_000) for n in ids})
+    tracker.settle([_row(n, LONG_AGO, "RUNNING") for n in ids], lookup, NOW)
+
+    first = tracker.settle([], lookup, NOW + 10_000)
+
+    assert len(lookup.calls) == 20
+    assert sorted(r.run_id for r in first) == sorted(lookup.calls)
+
+    second = tracker.settle([], lookup, NOW + 20_000)
+
+    assert sorted(lookup.calls) == ids
+    assert sorted(r.run_id for r in second) == ids
+    assert len(tracker.settle([], lookup, NOW + 30_000)) == 25
+    assert len(lookup.calls) == 25
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [lambda n: _row(n, LONG_AGO, "RUNNING"), lambda n: TimeoutError("no answer")],
+    ids=["still active", "lookup fails"],
+)
+def test_tracker_asks_first_for_the_runs_that_had_to_wait(answer):
+    tracker = RunTracker()
+    ids = set(range(100, 125))
+    lookup = _Lookup({n: answer(n) for n in ids})
+    tracker.settle([_row(n, LONG_AGO, "RUNNING") for n in ids], lookup, NOW)
+
+    tracker.settle([], lookup, NOW + 10_000)
+    waited = ids - set(lookup.calls)
+    tracker.settle([], lookup, NOW + 20_000)
+
+    assert len(waited) == 5
+    assert set(lookup.calls[20:25]) == waited
+    assert len(lookup.calls) == 40
+
+
+def test_tracker_slow_lookup_does_not_hold_up_an_overlapping_call():
+    tracker = RunTracker()
+    finished = _ended(7, NOW + 5_000)
+    tracker.settle([_row(7, LONG_AGO, "RUNNING")], _Lookup(), NOW)
+    started, release = threading.Event(), threading.Event()
+    results: dict[str, list[RunRow]] = {}
+
+    def slow(run_id: int) -> RunRow:
+        started.set()
+        release.wait(timeout=5)
+        return finished
+
+    def settle(name: str, lookup: Callable[[int], RunRow | None]) -> None:
+        results[name] = tracker.settle([], lookup, NOW + 10_000)
+
+    quick = _Lookup({7: finished})
+    old = threading.Thread(target=settle, args=("old", slow))
+    new = threading.Thread(target=settle, args=("new", quick))
+    old.start()
+    assert started.wait(timeout=5)
+    new.start()
+    new.join(timeout=5)
+    new_was_held_up = new.is_alive()
+    release.set()
+    old.join(timeout=5)
+    new.join(timeout=5)
+
+    assert not new_was_held_up
+    assert results == {"old": [finished], "new": [finished]}
+    assert tracker.settle([], quick, NOW + 20_000) == [finished]
+    assert quick.calls == [7]
+
+
 class _FakeJobs:
     """Stand-in for WorkspaceClient.jobs: one listing per query, calls recorded."""
 
-    def __init__(self, active: Iterable[Run], window: Iterable[Run]) -> None:
+    def __init__(
+        self,
+        active: Iterable[Run],
+        window: Iterable[Run],
+        single: dict[int, Run] | None = None,
+    ) -> None:
         self._active = active
         self._window = window
+        self._single = single or {}
         self.calls: list[dict[str, Any]] = []
+        self.lookups: list[int] = []
 
     def list_runs(self, **kwargs: Any) -> Iterator[BaseRun]:
         self.calls.append(kwargs)
         listing = self._active if kwargs.get("active_only") else self._window
         return (BaseRun.from_dict(run) for run in listing)
+
+    def get_run(self, run_id: int) -> SdkRun:
+        self.lookups.append(run_id)
+        return SdkRun.from_dict(self._single[run_id])
 
 
 def _sdk_client(monkeypatch, jobs: _FakeJobs) -> DatabricksClient:
@@ -106,15 +374,23 @@ def _sdk_client(monkeypatch, jobs: _FakeJobs) -> DatabricksClient:
 
 
 def _cli_client(
-    monkeypatch, active: list[Run], window: list[Run]
+    monkeypatch,
+    active: list[Run],
+    window: list[Run],
+    single: dict[int, Run | None] | None = None,
 ) -> tuple[CliDatabricksClient, list[list[str]]]:
-    """A CLI client whose subprocess prints one listing per query, and its argvs."""
+    """A CLI client whose subprocess prints one listing per query, and its argvs.
+
+    single is what get-run prints for each run id.
+    """
     commands: list[list[str]] = []
 
     def run(cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
         commands.append(cmd)
         if cmd[1:3] == ["current-user", "me"]:
             answer: Any = {"userName": ME}
+        elif cmd[1:3] == ["jobs", "get-run"]:
+            answer = (single or {})[int(cmd[3])]
         else:
             answer = {"runs": active if "--active-only" in cmd else window}
         return SimpleNamespace(stdout=json.dumps(answer), stderr="", returncode=0)
@@ -244,6 +520,84 @@ def test_cli_answer_longer_than_the_cap_is_cut_to_it(monkeypatch):
     client, _ = _cli_client(monkeypatch, active=listing(1000), window=listing(5000))
 
     assert sorted(r.run_id for r in client.fetch_my_runs()) == [1499, 5499]
+
+
+def _long_run(now: int) -> tuple[Run, Run]:
+    """A run started before the window: as listed while active, and as it ended."""
+    running = {
+        **_run(7, now - 3 * DAY_MS, "RUNNING"),
+        "job_id": 42,
+        "run_name": "backfill",
+        "cluster_instance": {"cluster_id": "0512-abc"},
+        "trigger": "ONE_TIME",
+        "run_page_url": "https://dbc.example/#job/42/run/7",
+    }
+    ended = {
+        **running,
+        "state": {"life_cycle_state": "TERMINATED", "result_state": "FAILED"},
+        "end_time": now,
+        "setup_duration": 12_000,
+        "execution_duration": 3 * DAY_MS - 12_500,
+        "cleanup_duration": 500,
+    }
+    return running, ended
+
+
+def _bare(row: RunRow) -> RunRow:
+    # raw is a Run after a lookup on the SDK and a BaseRun everywhere else.
+    return dataclasses.replace(row, raw=None)
+
+
+def test_sdk_looks_up_a_long_run_that_finished_with_get_run(monkeypatch):
+    running, ended = _long_run(int(time.time() * 1000))
+    active = [running]
+    jobs = _FakeJobs(active, window=[], single={7: ended})
+    client = _sdk_client(monkeypatch, jobs)
+
+    assert _states(client.fetch_my_runs()) == [(7, "RUNNING")]
+    assert jobs.lookups == []
+    active.clear()
+    rows = client.fetch_my_runs()
+
+    assert jobs.lookups == [7]
+    assert [_bare(r) for r in rows] == [_bare(to_run_row(BaseRun.from_dict(ended)))]
+    assert [(r.lifecycle_state, r.result_state) for r in rows] == [
+        ("TERMINATED", "FAILED")
+    ]
+    assert client.fetch_my_runs() == rows
+    assert jobs.lookups == [7]
+
+
+def test_cli_looks_up_a_long_run_that_finished_with_get_run(monkeypatch):
+    running, ended = _long_run(int(time.time() * 1000))
+    active = [running]
+    client, commands = _cli_client(monkeypatch, active, window=[], single={7: ended})
+
+    assert _states(client.fetch_my_runs()) == [(7, "RUNNING")]
+    assert len(commands) == 3
+    active.clear()
+    rows = client.fetch_my_runs()
+
+    assert commands[5:] == [["databricks", "jobs", "get-run", "7", "--output", "json"]]
+    assert [_bare(r) for r in rows] == [_bare(to_run_row(BaseRun.from_dict(ended)))]
+    assert [(r.lifecycle_state, r.result_state) for r in rows] == [
+        ("TERMINATED", "FAILED")
+    ]
+    assert client.fetch_my_runs() == rows
+    assert [cmd[1:3] for cmd in commands[6:]] == [["jobs", "list-runs"]] * 2
+
+
+def test_cli_forgets_a_run_that_get_run_prints_nothing_for(monkeypatch):
+    running, _ = _long_run(int(time.time() * 1000))
+    active = [running]
+    client, commands = _cli_client(monkeypatch, active, window=[], single={7: None})
+
+    assert _states(client.fetch_my_runs()) == [(7, "RUNNING")]
+    active.clear()
+
+    assert client.fetch_my_runs() == []
+    assert client.fetch_my_runs() == []
+    assert [cmd[1:3] for cmd in commands].count(["jobs", "get-run"]) == 1
 
 
 @pytest.mark.parametrize(
