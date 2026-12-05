@@ -11,11 +11,12 @@ from typing import Any
 from textual import work
 from textual.app import App, ComposeResult
 from textual.containers import Vertical
+from textual.notifications import SeverityLevel
 from textual.reactive import reactive
 from textual.widgets import Footer, Static, TabbedContent, TabPane
 
+from bricktop import clipboard, links, paths
 from bricktop import config as cfg
-from bricktop import paths
 from bricktop.activity import (
     ActivityEvent,
     StateDiffer,
@@ -77,6 +78,8 @@ class BricktopApp(App):
         ("question_mark", "help", "Help"),
         ("f", "freeze", "Freeze"),
         ("r", "refresh_now", "Refresh"),
+        ("o", "open_selected", "Open"),
+        ("y", "copy_id", "Copy id"),
         ("plus,equals_sign", "bump_rate(1)", "Slower"),
         ("minus", "bump_rate(-1)", "Faster"),
         ("t", "cycle_theme", "Theme"),
@@ -455,6 +458,61 @@ class BricktopApp(App):
 
     def action_show_tab(self, tab_id: str) -> None:
         self.query_one(TabbedContent).active = tab_id
+
+    def action_open_selected(self) -> None:
+        row = self._selected_row()
+        if row is None:
+            return
+        if isinstance(row, ClusterRow):
+            what, url = f"cluster {row.cluster_id}", links.cluster_url(row, self._host)
+        else:
+            what, url = f"run {row.run_id}", links.run_url(row)
+        if url is None:
+            self._toast(f"No page to open for {what}", "warning")
+            return
+        try:
+            self.open_url(url)
+        except Exception:  # noqa: BLE001
+            # Whatever the launcher of this platform raises must not end the app.
+            log.exception("opening the browser failed")
+            self._toast("Could not open the browser", "error")
+            return
+        # open_url does not say whether a browser came up, so neither does this.
+        self._toast(f"Opening {what} in the browser")
+
+    def action_copy_id(self) -> None:
+        row = self._selected_row()
+        if row is None:
+            return
+        row_id = row.cluster_id if isinstance(row, ClusterRow) else str(row.run_id)
+        # Some terminals ignore the escape sequence Textual copies with, so the
+        # native helper is given the text as well.
+        self.copy_to_clipboard(row_id)
+        clipboard.copy(row_id)
+        self._toast(f"Copied {row_id}")
+
+    def _selected_row(self) -> ClusterRow | RunRow | None:
+        """The row under the cursor of the Clusters or Runs tab, if it is showing.
+
+        Without such a row a toast says why, and None is returned.
+        """
+        tab = self._active_tab()
+        pane: ClustersPane | RunsPane
+        if tab == "tab-clusters":
+            pane = self.query_one(ClustersPane)
+        elif tab == "tab-runs":
+            pane = self.query_one(RunsPane)
+        else:
+            self._toast("Select a row on the Clusters or Runs tab first", "warning")
+            return None
+        row = pane.selected_row()
+        if row is None:
+            self._toast("No row is selected", "warning")
+        return row
+
+    def _toast(self, message: str, severity: SeverityLevel = "information") -> None:
+        # Never as markup: most of these messages carry workspace text.
+        self.notify(message, severity=severity, markup=False)
 
     # header messages
 

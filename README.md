@@ -54,6 +54,8 @@ Copy the token immediately; the UI will not show it again.
 | `f` | Freeze / unfreeze polling |
 | `+` / `-` | Adjust refresh interval (2 to 60s) |
 | `r` | Force refresh now / retry a failed setup |
+| `o` | Open the selected cluster or run in the browser |
+| `y` | Copy the id of the selected cluster or run |
 | `t` | Cycle theme |
 | `1` `2` `3` `4` | Jump to Dashboard, Clusters, Runs, Activity |
 | `q` | Quit |
