@@ -11,13 +11,15 @@ from collections.abc import Callable
 
 import pytest
 import pytest_asyncio
-from textual.widgets import DataTable, RichLog, Static
+from textual.widgets import DataTable, RichLog, Static, Tab, TabbedContent
 
 from bricktop import config as cfg
 from bricktop import paths
 from bricktop.app import BricktopApp
+from bricktop.screens.help import HELP_BODY
 from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
 from bricktop.widgets.header_bar import HeaderBar
+from bricktop.widgets.runs_pane import RunsPane
 
 
 def _sample_clusters() -> list[ClusterRow]:
@@ -134,6 +136,25 @@ async def test_app_populates_data_tables():
         clusters_pane = app.query_one(ClustersPane)
         cluster_table = clusters_pane.query_one("#clusters-table")
         assert cluster_table.row_count >= 2
+
+
+@pytest.mark.asyncio
+async def test_key_3_opens_the_tab_called_runs():
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    app = BricktopApp(config=config, client_factory=StubClient)
+    async with app.run_test(size=(140, 40)) as pilot:
+        tabs = app.query_one(TabbedContent)
+        labels = [tab.label_text for tab in tabs.query(Tab)]
+        assert labels == ["Dashboard", "Clusters", "Runs", "Activity"]
+        assert app.active_bindings["3"].binding.description == "Runs"
+
+        await pilot.press("3")
+        await _eventually(lambda: tabs.active == "tab-runs")
+        assert tabs.active_pane.query_one(RunsPane).id == "runs"
+    assert "Dashboard / Clusters / Runs / Activity" in HELP_BODY
 
 
 @pytest.mark.asyncio
@@ -456,7 +477,7 @@ async def test_transport_change_announced_from_a_worker_thread_is_shown_once(fac
     )
     app = BricktopApp(config=config, client_factory=factory)
     async with app.run_test(size=(140, 40), notifications=True) as pilot:
-        table = app.query_one("#jobs-table", DataTable)
+        table = app.query_one("#runs-table", DataTable)
         await _eventually(lambda: table.row_count)
         await pilot.pause()
         toasts = [str(toast.render()) for toast in app.query("Toast")]
@@ -505,20 +526,20 @@ async def test_interface_responds_while_the_client_is_being_built(blocked_factor
         await _eventually(blocked_factory.started.is_set)
         header = app.query_one(HeaderBar)
         clusters = app.query_one("#clusters-table", DataTable)
-        jobs = app.query_one("#jobs-table", DataTable)
+        runs = app.query_one("#runs-table", DataTable)
         await pilot.press("f")
         await _eventually(lambda: app.paused)
         await pilot.press("f")
         await _eventually(lambda: not app.paused)
         assert header.workspace_host == "https://dbc-a.example"
         assert app.sub_title == "https://dbc-a.example"
-        assert (clusters.row_count, jobs.row_count) == (0, 0)
+        assert (clusters.row_count, runs.row_count) == (0, 0)
 
         blocked_factory.release.set()
-        await _eventually(lambda: clusters.row_count and jobs.row_count)
+        await _eventually(lambda: clusters.row_count and runs.row_count)
         assert header.workspace_host == "https://dbc-b.example"
         assert app.sub_title == "https://dbc-b.example"
-        assert (clusters.row_count, jobs.row_count) == (2, 1)
+        assert (clusters.row_count, runs.row_count) == (2, 1)
 
 
 @pytest.mark.asyncio
@@ -730,11 +751,11 @@ async def test_activity_lines_for_state_changes_between_two_refreshes():
     app = BricktopApp(config=config, client_factory=lambda **_: client)
     async with app.run_test(size=(140, 40)) as pilot:
         clusters = app.query_one("#clusters-table", DataTable)
-        jobs = app.query_one("#jobs-table", DataTable)
+        runs = app.query_one("#runs-table", DataTable)
         # Both first fetches must land before the stub changes its states.
         for _ in range(50):
             await pilot.pause(0.1)
-            if clusters.row_count and jobs.row_count:
+            if clusters.row_count and runs.row_count:
                 break
         # The log on the Activity tab holds its lines back until it is shown.
         await pilot.press("4")

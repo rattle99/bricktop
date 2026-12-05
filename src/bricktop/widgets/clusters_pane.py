@@ -19,7 +19,7 @@ STATE_STYLE = {
 
 
 class ClustersPane(TablePane[ClusterRow]):
-    COLUMNS = ("Name", "State", "Workers", "DBR", "Node", "Uptime", "Idle", "Creator")
+    COLUMNS = ("Name", "State", "Workers", "Uptime", "Idle", "Creator")
     css_class = "clusters-pane"
     table_id = "clusters-table"
     detail_id = "clusters-detail"
@@ -37,8 +37,6 @@ class ClustersPane(TablePane[ClusterRow]):
             cell(row.name),
             cell(row.state, STATE_STYLE.get(row.state, "")),
             fmt_workers(row),
-            cell(row.dbr),
-            cell(row.node_type),
             fmt_duration(row.uptime_seconds),
             fmt_duration(row.idle_seconds),
             cell(row.creator),

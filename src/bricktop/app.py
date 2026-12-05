@@ -26,7 +26,7 @@ from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.dashboard import DashboardPane
 from bricktop.widgets.formatting import esc
 from bricktop.widgets.header_bar import HeaderBar
-from bricktop.widgets.jobs_pane import JobsPane
+from bricktop.widgets.runs_pane import RunsPane
 from bricktop.widgets.stat_cards import StatCardRow
 
 log = logging.getLogger(__name__)
@@ -77,7 +77,7 @@ class BricktopApp(App):
         ("t", "cycle_theme", "Theme"),
         ("1", "show_tab('tab-dashboard')", "Dashboard"),
         ("2", "show_tab('tab-clusters')", "Clusters"),
-        ("3", "show_tab('tab-jobs')", "Jobs"),
+        ("3", "show_tab('tab-runs')", "Runs"),
         ("4", "show_tab('tab-activity')", "Activity"),
     ]
 
@@ -124,8 +124,8 @@ class BricktopApp(App):
                 yield DashboardPane(id="dashboard")
             with TabPane("Clusters", id="tab-clusters"):
                 yield ClustersPane(id="clusters")
-            with TabPane("Jobs", id="tab-jobs"):
-                yield JobsPane(id="jobs")
+            with TabPane("Runs", id="tab-runs"):
+                yield RunsPane(id="runs")
             with TabPane("Activity", id="tab-activity"):
                 yield Vertical(ActivityPane(id="activity"), id="activity-wrap")
         yield Footer()
@@ -392,7 +392,7 @@ class BricktopApp(App):
         cards.push_runs(len(active))
         cards.push_failed(len(failed_recent))
 
-        self.query_one(JobsPane).update_rows(rows)
+        self.query_one(RunsPane).update_rows(rows)
         self.query_one(DashboardPane).update_runs(rows)
 
         transitions = self._run_differ.diff(rows)

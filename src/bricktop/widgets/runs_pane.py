@@ -1,11 +1,11 @@
-"""Jobs tab: table of the current user's runs with a detail rail."""
+"""Runs tab: table of the current user's runs with a detail rail."""
 
 from __future__ import annotations
 
 from rich.text import Text
 
 from bricktop.services.databricks import RunRow
-from bricktop.widgets.formatting import cell, esc, fmt_duration
+from bricktop.widgets.formatting import cell, esc, fmt_ago, fmt_duration, fmt_started
 from bricktop.widgets.table_pane import TablePane
 
 LIFECYCLE_STYLE = {
@@ -40,19 +40,11 @@ def _state_text(lifecycle: str, result: str) -> Text:
     return cell(lifecycle, LIFECYCLE_STYLE.get(lifecycle, ""))
 
 
-class JobsPane(TablePane[RunRow]):
-    COLUMNS = (
-        "State",
-        "Job / Run",
-        "Run ID",
-        "Duration",
-        "Cluster",
-        "Trigger",
-        "Creator",
-    )
-    css_class = "jobs-pane"
-    table_id = "jobs-table"
-    detail_id = "jobs-detail"
+class RunsPane(TablePane[RunRow]):
+    COLUMNS = ("State", "Run", "Started", "Duration", "Trigger", "Creator")
+    css_class = "runs-pane"
+    table_id = "runs-table"
+    detail_id = "runs-detail"
     detail_content_id = "run-detail-content"
     empty_label = "Select a run"
 
@@ -66,9 +58,8 @@ class JobsPane(TablePane[RunRow]):
         return (
             _state_text(row.lifecycle_state, row.result_state),
             cell(row.run_name or "(unnamed)"),
-            str(row.run_id),
+            fmt_ago(row.start_time_ms),
             fmt_duration(row.duration_seconds),
-            cell((row.cluster_id or "")[-12:]),
             cell(row.trigger),
             cell(row.creator.split("@")[0] if row.creator else ""),
         )
@@ -85,6 +76,7 @@ class JobsPane(TablePane[RunRow]):
                     f"job_id: {esc(row.job_id or '-')}",
                     f"lifecycle: {esc(row.lifecycle_state)}",
                     f"result: {esc(row.result_state or '-')}",
+                    f"started: {fmt_started(row.start_time_ms)}",
                     f"duration: {fmt_duration(row.duration_seconds)}",
                     (
                         f"setup: {row.setup_ms // 1000}s, "

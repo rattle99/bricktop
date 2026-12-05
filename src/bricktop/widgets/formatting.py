@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import time
+
 from rich.text import Text
 
 from bricktop.services.databricks import ClusterRow
+
+DAY_SECONDS = 24 * 60 * 60
 
 
 def esc(value: object) -> str:
@@ -41,6 +45,37 @@ def fmt_duration(seconds: int | None) -> str:
         return f"{h}h{m:02d}m"
     d, h = divmod(h, 24)
     return f"{d}d{h:02d}h"
+
+
+def fmt_ago(start_ms: int | None, now_ms: int | None = None) -> str:
+    """Return the time since start_ms in its largest whole unit, like "12m ago"."""
+    if start_ms is None:
+        return "-"
+    if now_ms is None:
+        now_ms = int(time.time() * 1000)
+    # A start ahead of the local clock is clock skew, so it reads as just now.
+    seconds = max(0, now_ms - start_ms) // 1000
+    if seconds < 60:
+        return f"{seconds}s ago"
+    if seconds < 3600:
+        return f"{seconds // 60}m ago"
+    if seconds < DAY_SECONDS:
+        return f"{seconds // 3600}h ago"
+    return f"{seconds // DAY_SECONDS}d ago"
+
+
+def fmt_started(start_ms: int | None, now_ms: int | None = None) -> str:
+    """Return fmt_ago with the local clock time added, like "12m ago (14:02:10)"."""
+    if start_ms is None:
+        return "-"
+    if now_ms is None:
+        now_ms = int(time.time() * 1000)
+    # Once the start is a day old a clock time alone no longer says which day.
+    days_old = now_ms - start_ms >= DAY_SECONDS * 1000
+    clock = time.strftime(
+        "%Y-%m-%d %H:%M" if days_old else "%H:%M:%S", time.localtime(start_ms / 1000)
+    )
+    return f"{fmt_ago(start_ms, now_ms)} ({clock})"
 
 
 def fmt_workers(row: ClusterRow) -> str:

@@ -1,4 +1,4 @@
-"""Generic table-with-detail pane used by the Clusters and Jobs tabs.
+"""Generic table-with-detail pane used by the Clusters and Runs tabs.
 
 The pane keeps the latest rows, each under a stable string key (the row's
 id), and shows them through one view: an optional filter, then the order

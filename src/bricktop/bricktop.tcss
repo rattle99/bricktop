@@ -113,21 +113,21 @@ TabPane {
     padding: 0;
 }
 
-/* Clusters / Jobs panes */
+/* Clusters / Runs panes */
 
 .clusters-pane,
-.jobs-pane {
+.runs-pane {
     height: 1fr;
 }
 
 #clusters-table-wrap,
-#jobs-table-wrap {
+#runs-table-wrap {
     width: 7fr;
     height: 1fr;
 }
 
 #clusters-detail,
-#jobs-detail {
+#runs-detail {
     width: 3fr;
     height: 1fr;
     border: round $primary;

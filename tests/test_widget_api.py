@@ -23,7 +23,7 @@ from bricktop.widgets.activity_pane import ActivityPane
 from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.dashboard import DashboardPane
 from bricktop.widgets.header_bar import HeaderBar
-from bricktop.widgets.jobs_pane import JobsPane
+from bricktop.widgets.runs_pane import RunsPane
 from bricktop.widgets.stat_cards import StatCard, StatCardRow
 from bricktop.widgets.table_pane import TablePane
 
@@ -73,8 +73,8 @@ def test_clusters_pane_does_not_shadow_textual_widget_methods():
     assert _check(ClustersPane, TABLE_PANE_HOOKS) == []
 
 
-def test_jobs_pane_does_not_shadow_textual_widget_methods():
-    assert _check(JobsPane, TABLE_PANE_HOOKS) == []
+def test_runs_pane_does_not_shadow_textual_widget_methods():
+    assert _check(RunsPane, TABLE_PANE_HOOKS) == []
 
 
 def test_dashboard_pane_does_not_shadow_textual_widget_methods():

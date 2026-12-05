@@ -10,7 +10,7 @@ A Textual TUI system monitor for Databricks. Think `btop` or `k9s`, but for your
 
 - Dashboard with longest-running clusters, active runs, and a merged activity feed.
 - Clusters tab: every all-purpose cluster with state, uptime, workers, and idle time.
-- Jobs tab: your submitted runs with state, duration, and cluster.
+- Runs tab: your runs started in the last 24 hours, plus anything still active, with state, start time, and duration.
 - Activity tab: live merged feed of cluster events and run state transitions.
 - Interactive refresh control. Press `+` and `-` to tune the polling interval.
 - Reads `~/.databrickscfg` transparently if you already use the Databricks CLI.
@@ -55,7 +55,7 @@ Copy the token immediately; the UI will not show it again.
 | `+` / `-` | Adjust refresh interval (2 to 60s) |
 | `r` | Force refresh now / retry a failed setup |
 | `t` | Cycle theme |
-| `1` `2` `3` `4` | Jump to Dashboard, Clusters, Jobs, Activity |
+| `1` `2` `3` `4` | Jump to Dashboard, Clusters, Runs, Activity |
 | `q` | Quit |
 
 ## Files

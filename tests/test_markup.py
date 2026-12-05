@@ -16,7 +16,7 @@ from bricktop.app import BricktopApp
 from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
 from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.formatting import esc
-from bricktop.widgets.jobs_pane import JobsPane
+from bricktop.widgets.runs_pane import RunsPane
 
 CLUSTER_ID = "0512-[/id]"
 CLUSTER_NAME = "etl [/prod] [b]x"
@@ -148,7 +148,7 @@ async def _settle(pilot, app: BricktopApp) -> None:  # noqa: ANN001
         if (
             app.query_one("#header-bar").user_name == USER_NAME
             and app.query_one("#clusters-table", DataTable).row_count
-            and app.query_one("#jobs-table", DataTable).row_count
+            and app.query_one("#runs-table", DataTable).row_count
         ):
             return
     raise AssertionError("the first refresh never landed")
@@ -227,8 +227,6 @@ async def test_bracketed_names_show_literally_in_tables_and_details():
         clusters = app.query_one(ClustersPane)
         table = clusters.query_one("#clusters-table", DataTable)
         assert _plain(table.get_cell(CLUSTER_ID, "Name")) == CLUSTER_NAME
-        assert _plain(table.get_cell(CLUSTER_ID, "DBR")) == "14.3 [/dbr]"
-        assert _plain(table.get_cell(CLUSTER_ID, "Node")) == "[/node]"
         assert _plain(table.get_cell(CLUSTER_ID, "Creator")) == USER_NAME
         assert CLUSTER_NAME in _shown(table)
         table.move_cursor(row=table.get_row_index(CLUSTER_ID))
@@ -243,17 +241,16 @@ async def test_bracketed_names_show_literally_in_tables_and_details():
 
         await pilot.press("3")
         await pilot.pause()
-        jobs = app.query_one(JobsPane)
-        table = jobs.query_one("#jobs-table", DataTable)
+        runs = app.query_one(RunsPane)
+        table = runs.query_one("#runs-table", DataTable)
         key = str(RUN_ID)
-        assert _plain(table.get_cell(key, "Job / Run")) == RUN_NAME
-        assert _plain(table.get_cell(key, "Cluster")) == CLUSTER_ID[-12:]
+        assert _plain(table.get_cell(key, "Run")) == RUN_NAME
         assert _plain(table.get_cell(key, "Trigger")) == "[/trig]"
         assert _plain(table.get_cell(key, "Creator")) == "x[/]y"
         assert RUN_NAME in _shown(table)
         table.move_cursor(row=table.get_row_index(key))
         await pilot.pause()
-        lines = _text(jobs.query_one("#run-detail-content", Static)).split("\n")
+        lines = _text(runs.query_one("#run-detail-content", Static)).split("\n")
         assert lines[0] == RUN_NAME
         assert f"run_id: {RUN_ID}" in lines
         assert f"cluster: {CLUSTER_ID}" in lines

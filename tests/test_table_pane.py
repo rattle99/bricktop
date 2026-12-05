@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import time
 from pathlib import Path
 
 import pytest
@@ -17,11 +18,12 @@ from bricktop.services.databricks import ClusterRow, RunRow
 from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.dashboard import DashboardPane
 from bricktop.widgets.formatting import cell
-from bricktop.widgets.jobs_pane import JobsPane
+from bricktop.widgets.runs_pane import RunsPane
 from bricktop.widgets.table_pane import TablePane
 
 T0_MS = 1_700_000_000_000
 MINUTE_MS = 60_000
+DAY_MS = 24 * 60 * MINUTE_MS
 
 
 def _cluster(cluster_id: str, name: str, state: str = "RUNNING") -> ClusterRow:
@@ -140,9 +142,17 @@ def _cursor_key(pane: TablePane) -> str | None:
     return table.ordered_rows[table.cursor_row].key.value
 
 
+def _row(pane: TablePane, key: str) -> list[str]:
+    return [str(value) for value in _table(pane).get_row(key)]
+
+
 def _detail(pane: TablePane) -> list[str]:
     content = pane.query_one(f"#{pane.detail_content_id}", Static)
     return str(content.visual).split("\n")
+
+
+def _utc(ms: int, layout: str) -> str:
+    return time.strftime(layout, time.gmtime(ms / 1000))
 
 
 def _shown(table: DataTable) -> str:
@@ -341,7 +351,7 @@ async def test_clusters_show_alive_first_then_by_name_then_by_id():
 
 @pytest.mark.asyncio
 async def test_runs_show_active_first_then_newest_start_then_by_run_id():
-    pane = JobsPane()
+    pane = RunsPane()
     rows = [
         _run(1, "TERMINATED", T0_MS - 10 * MINUTE_MS),
         _run(2, "RUNNING", T0_MS - 30 * MINUTE_MS),
@@ -356,6 +366,85 @@ async def test_runs_show_active_first_then_newest_start_then_by_run_id():
         assert _keys(pane) == ["3", "5", "2", "4", "6", "1"]
         assert pane.selected_row() == rows[4]
         assert _detail(pane)[0] == "run-3"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("pane_type", "columns"),
+    [
+        (ClustersPane, ("Name", "State", "Workers", "Uptime", "Idle", "Creator")),
+        (RunsPane, ("State", "Run", "Started", "Duration", "Trigger", "Creator")),
+    ],
+)
+async def test_table_has_exactly_its_six_columns(
+    pane_type: type[TablePane], columns: tuple[str, ...]
+):
+    assert pane_type.COLUMNS == columns
+    pane = pane_type()
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        await _settle(pilot)
+        shown = tuple(column.label.plain for column in _table(pane).ordered_columns)
+        assert shown == columns
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pane_type", [ClustersPane, RunsPane])
+async def test_stylesheet_gives_the_table_more_room_than_the_panel(
+    pane_type: type[TablePane],
+):
+    pane = pane_type()
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        await _settle(pilot)
+        table_side = pane.query_one(f"#{pane.table_id}-wrap")
+        panel = pane.query_one(f"#{pane.detail_id}")
+        # A pane the stylesheet does not select splits its width in half.
+        assert table_side.outer_size.width > 2 * panel.outer_size.width
+
+
+@pytest.mark.asyncio
+async def test_cluster_runtime_and_node_type_are_shown_in_the_panel_only():
+    pane = ClustersPane()
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        pane.update_rows([ALPHA])
+        await _settle(pilot)
+        cells = _row(pane, "c-1")
+        assert cells == ["alpha", "RUNNING", "2", "-", "-", "me@example.com"]
+        assert "DBR: 14.3.x-scala2.12" in _detail(pane)
+        assert "node: i3.xlarge" in _detail(pane)
+
+
+@pytest.mark.asyncio
+async def test_run_start_is_relative_in_the_table_and_has_the_clock_in_the_panel(
+    set_zone,
+):
+    set_zone("UTC0")
+    now_ms = int(time.time() * 1000)
+    recent = _run(1, "TERMINATED", now_ms - 12 * MINUTE_MS)
+    old = _run(2, "RUNNING", now_ms - 2 * DAY_MS - 60 * MINUTE_MS)
+    unknown = _run(3, "QUEUED", None)
+    started = {
+        "1": f"12m ago ({_utc(recent.start_time_ms, '%H:%M:%S')})",
+        "2": f"2d ago ({_utc(old.start_time_ms, '%Y-%m-%d %H:%M')})",
+        "3": "-",
+    }
+    pane = RunsPane()
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        pane.update_rows([recent, old, unknown])
+        await _settle(pilot)
+        table = _table(pane)
+        cells = _row(pane, "1")
+        assert cells == ["SUCCESS", "run-1", "12m ago", "1s", "PERIODIC", "me"]
+        assert table.get_cell("2", "Started") == "2d ago"
+        assert table.get_cell("3", "Started") == "-"
+
+        for key, shown in started.items():
+            table.move_cursor(row=table.get_row_index(key))
+            await _settle(pilot)
+            detail = _detail(pane)
+            assert detail[0] == f"run-{key}"
+            assert f"started: {shown}" in detail
+            assert f"run_id: {key}" in detail
+            assert "cluster: 0512-abc" in detail
 
 
 @pytest.mark.asyncio
@@ -547,12 +636,13 @@ def test_cell_is_literal_text_that_never_wraps():
 async def test_workspace_text_cells_do_not_wrap():
     cluster = ALPHA
     run = _run(7)
-    for pane in (ClustersPane(), JobsPane()):
+    # Name, state and creator of a cluster; state, name, trigger and creator of a run.
+    for pane, row, text_cells in ((ClustersPane(), cluster, 3), (RunsPane(), run, 4)):
         async with HostApp(pane).run_test(size=(140, 40)) as pilot:
-            pane.update_rows([cluster] if isinstance(pane, ClustersPane) else [run])
+            pane.update_rows([row])
             await _settle(pilot)
             texts = [c for c in _table(pane).get_row_at(0) if isinstance(c, Text)]
-            assert len(texts) == 5
+            assert len(texts) == text_cells
             assert all(text.no_wrap for text in texts)
 
     dashboard = DashboardPane()
