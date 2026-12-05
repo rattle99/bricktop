@@ -59,8 +59,9 @@ class TablePane(Horizontal, Generic[R]):
 
     Subclasses must set ``COLUMNS``, ``css_class``, ``table_id``, ``detail_id``,
     and ``empty_label``; and override ``row_key``, ``cells``, and ``render_detail``.
-    They may override ``sort_key`` to order the rows and ``search_text`` to let
-    the filter find more than the cells show.
+    They may override ``sort_key`` to order the rows, ``search_text`` to let
+    the filter find more than the cells show, and ``above_table`` to put
+    widgets over the table.
     """
 
     # Also in force while the filter input has the focus: the pane is its ancestor.
@@ -82,6 +83,7 @@ class TablePane(Horizontal, Generic[R]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id=f"{self.table_id}-wrap"):
+            yield from self.above_table()
             table = DataTable(id=self.table_id, zebra_stripes=True, cursor_type="row")
             for label in self.COLUMNS:
                 table.add_column(label, key=label)
@@ -122,6 +124,10 @@ class TablePane(Horizontal, Generic[R]):
         return " ".join(
             v.plain if isinstance(v, Text) else str(v) for v in self.cells(row)
         )
+
+    def above_table(self) -> ComposeResult:
+        """Return the widgets shown above the table; none by default."""
+        return ()
 
     # ---- rows, filter and selection ----
 

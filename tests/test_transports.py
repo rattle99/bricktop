@@ -159,31 +159,6 @@ def test_uptime_uses_last_restarted_for_long_lived_clusters():
     assert 9 * 60 <= row_fresh.uptime_seconds <= 11 * 60
 
 
-def test_cli_runs_filters_by_creator():
-    call_count = {"n": 0}
-
-    def fake(*args, **kwargs):
-        call_count["n"] += 1
-        # First call: current-user me
-        if call_count["n"] == 1:
-            return SimpleNamespace(
-                stdout=json.dumps({"userName": "me@example.com"}),
-                stderr="",
-                returncode=0,
-            )
-        # Every later call: jobs list-runs
-        return SimpleNamespace(stdout=json.dumps(RUNS_JSON), stderr="", returncode=0)
-
-    with patch.object(subprocess, "run", fake):
-        c = CliDatabricksClient()
-        runs = c.fetch_my_runs()
-    assert len(runs) == 1
-    assert runs[0].run_id == 884213
-    assert runs[0].lifecycle_state == "RUNNING"
-    assert runs[0].cluster_id == "0512-abc"
-    assert runs[0].trigger == "PERIODIC"
-
-
 def test_cli_propagates_nonzero_exit_as_runtime_error():
     fake = _fake_run("", returncode=1, stderr="boom")
     with patch.object(subprocess, "run", fake), pytest.raises(RuntimeError) as excinfo:
@@ -433,7 +408,7 @@ def test_auto_permission_denied_on_one_resource_stays_on_sdk(monkeypatch, cli_co
     assert c.active_transport == "sdk"
     assert sdk.calls == ["fetch_all_purpose_clusters", "me"]
 
-    assert c.fetch_my_runs() == []
+    assert c.fetch_runs() == []
     with pytest.raises(PermissionDenied):
         c.fetch_all_purpose_clusters()
 
@@ -441,7 +416,7 @@ def test_auto_permission_denied_on_one_resource_stays_on_sdk(monkeypatch, cli_co
     assert sdk.calls == [
         "fetch_all_purpose_clusters",
         "me",
-        "fetch_my_runs",
+        "fetch_runs",
         "fetch_all_purpose_clusters",
     ]
     assert c.active_transport == "sdk"
@@ -628,7 +603,7 @@ def test_auto_sdk_success_during_a_failing_probe_prevents_the_switch(
     thread = threading.Thread(target=worker)
     thread.start()
     assert probing.wait(timeout=5)
-    assert c.fetch_my_runs() == []
+    assert c.fetch_runs() == []
     release.set()
     thread.join()
 
@@ -649,7 +624,8 @@ def test_protocol_names_the_calls_the_app_makes():
     assert {
         "me",
         "fetch_all_purpose_clusters",
-        "fetch_my_runs",
+        "fetch_runs",
+        "fetch_run",
         "fetch_cluster_events",
     } <= set(PROTOCOL_METHODS)
     assert isinstance(vars(Client)["host"], property)
@@ -687,21 +663,17 @@ def test_auto_forwards_every_protocol_method_with_its_arguments(
     assert cli_commands == []
 
 
-def test_auto_fetch_my_runs_takes_no_arguments_on_either_transport(
+def test_auto_fetch_runs_takes_no_arguments_on_either_transport(
     monkeypatch, cli_commands
 ):
-    sdk = _FakeSdk(fetch_my_runs=TimeoutError)
+    sdk = _FakeSdk(fetch_runs=TimeoutError)
     c = _auto_over(monkeypatch, sdk, [])
 
-    rows = c.fetch_my_runs()
+    rows = c.fetch_runs().rows
 
     assert [r.run_id for r in rows] == [884213]
     assert sdk.passed == [((), {})]
-    assert cli_commands == [
-        ["current-user", "me"],
-        ["jobs", "list-runs"],
-        ["jobs", "list-runs"],
-    ]
+    assert cli_commands == [["jobs", "list-runs"], ["jobs", "list-runs"]]
 
 
 def test_auto_call_the_transport_lacks_raises_and_stays_on_sdk(

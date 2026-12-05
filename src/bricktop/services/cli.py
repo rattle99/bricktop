@@ -32,7 +32,7 @@ from bricktop.services.databricks import (
 from bricktop.services.runs import (
     MAX_RUNS_SCANNED,
     RUN_WINDOW_MS,
-    RunTracker,
+    RunsResult,
     merge_runs,
 )
 
@@ -87,7 +87,6 @@ class CliDatabricksClient:
             self._env["DATABRICKS_CONFIG_FILE"] = str(config_file)
         self._me_cache: str | None = None
         self._host_cache: str | None = host
-        self._run_tracker = RunTracker()
 
     @property
     def host(self) -> str:
@@ -129,32 +128,31 @@ class CliDatabricksClient:
         # against an answer that was not filtered.
         return [r for r in rows if r.raw.cluster_source in ALL_PURPOSE_SOURCES]
 
-    def fetch_my_runs(self) -> list[RunRow]:
+    def fetch_runs(self) -> RunsResult:
         now_ms = int(time.time() * 1000)
         since = str(now_ms - RUN_WINDOW_MS)
-        active = self._scan_my_runs("--active-only")
-        window = self._scan_my_runs("--start-time-from", since)
-        rows = merge_runs(window, active)
-        return self._run_tracker.settle(rows, self._fetch_run, now_ms)
+        active, active_cut = self._scan_runs("--active-only")
+        window, window_cut = self._scan_runs("--start-time-from", since)
+        return RunsResult(merge_runs(window, active), active_cut or window_cut)
 
-    def _scan_my_runs(self, *query: str) -> list[RunRow]:
-        """The current user's runs among the first MAX_RUNS_SCANNED of one query."""
-        me = self.me()
+    def _scan_runs(self, *query: str) -> tuple[list[RunRow], bool]:
+        """The first MAX_RUNS_SCANNED runs of one query, and whether it was cut off."""
         # The CLI's --limit caps the whole result; it is not the page size.
         cap = str(MAX_RUNS_SCANNED)
         data = self._run("jobs", "list-runs", *query, "--limit", cap)
         runs = data if isinstance(data, list) else (data or {}).get("runs", [])
         scanned = [BaseRun.from_dict(item) for item in runs[:MAX_RUNS_SCANNED]]
-        if len(scanned) == MAX_RUNS_SCANNED:
+        cut_off = len(scanned) == MAX_RUNS_SCANNED
+        if cut_off:
             log.debug(
                 "runs scan cut off after %d runs (%s)",
                 MAX_RUNS_SCANNED,
                 " ".join(query),
             )
-        return [to_run_row(r) for r in scanned if (r.creator_user_name or "") == me]
+        return [to_run_row(r) for r in scanned], cut_off
 
-    def _fetch_run(self, run_id: int) -> RunRow | None:
-        """One run by id, for the tracker to follow a run that left both lists."""
+    def fetch_run(self, run_id: int) -> RunRow | None:
+        """One run by id; None when the CLI prints nothing for it."""
         data = self._run("jobs", "get-run", str(run_id))
         return to_run_row(BaseRun.from_dict(data)) if data else None
 

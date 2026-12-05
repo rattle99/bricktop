@@ -89,6 +89,17 @@ def test_reset_forgets_every_state():
     assert differ.diff(rows) == first
 
 
+def test_quiet_reset_takes_the_next_rows_in_without_reporting_them():
+    differ = _differ()
+    differ.reset(quiet=True)
+    assert differ.diff([("a", "RUNNING")]) == []
+    rows = [("a", "TERMINATED"), ("b", "RUNNING")]
+    assert differ.diff(rows) == [
+        Transition(key="a", prev="RUNNING", new="TERMINATED", row=rows[0]),
+        Transition(key="b", prev=None, new="RUNNING", row=rows[1]),
+    ]
+
+
 def test_transition_is_frozen():
     transition = Transition(key="a", prev=None, new="RUNNING", row=("a", "RUNNING"))
     with pytest.raises(dataclasses.FrozenInstanceError):

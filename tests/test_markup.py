@@ -14,6 +14,7 @@ from textual.widgets import DataTable, RichLog, Static
 from bricktop import config as cfg
 from bricktop.app import BricktopApp
 from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
+from bricktop.services.runs import RunsResult
 from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.formatting import esc
 from bricktop.widgets.runs_pane import RunsPane
@@ -120,8 +121,11 @@ class StubClient:
     def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
         return _clusters()
 
-    def fetch_my_runs(self) -> list[RunRow]:
-        return _runs()
+    def fetch_runs(self) -> RunsResult:
+        return RunsResult(_runs())
+
+    def fetch_run(self, run_id: int) -> RunRow | None:  # noqa: ARG002
+        return None
 
     def fetch_cluster_events(  # noqa: ARG002
         self, cluster_id: str, limit: int = 20
@@ -147,10 +151,10 @@ def _app(
     host: str = "https://dbc.example", client: type[StubClient] = StubClient
 ) -> BricktopApp:
     # A long interval keeps refresh ticks out of the test: a successful tick
-    # clears last_error.
+    # clears last_error. The rows have several creators, hence the scope.
     config = cfg.Config(
         workspace=cfg.WorkspaceCfg(host=host, token="t"),
-        ui=cfg.UiCfg(refresh_seconds=60),
+        ui=cfg.UiCfg(refresh_seconds=60, scope="everyone"),
     )
     return BricktopApp(config=config, client_factory=functools.partial(client, host))
 

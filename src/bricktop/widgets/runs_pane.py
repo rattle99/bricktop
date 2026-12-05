@@ -1,8 +1,10 @@
-"""Runs tab: table of the current user's runs with a detail rail."""
+"""Runs tab: table of the runs in scope with a detail rail."""
 
 from __future__ import annotations
 
 from rich.text import Text
+from textual.app import ComposeResult
+from textual.widgets import Static
 
 from bricktop.services.databricks import RunRow
 from bricktop.widgets.formatting import (
@@ -41,6 +43,8 @@ RESULT_STYLE = {
     "DISABLED": "dim",
 }
 
+TRUNCATED_NOTE = "Newest runs only: the scan stopped at its limit."
+
 
 def _state_text(row: RunRow) -> Text:
     lifecycle, result = row.lifecycle_state, row.result_state
@@ -69,6 +73,15 @@ class RunsPane(TablePane[RunRow]):
     detail_id = "runs-detail"
     detail_content_id = "run-detail-content"
     empty_label = "Select a run"
+
+    def above_table(self) -> ComposeResult:
+        note = Static(f"[dim]{TRUNCATED_NOTE}[/dim]", id="runs-truncated", markup=True)
+        note.display = False
+        yield note
+
+    def show_truncated(self, truncated: bool) -> None:
+        """Show the note that the runs scan was cut off, or hide it."""
+        self.query_one("#runs-truncated", Static).display = truncated
 
     def row_key(self, row: RunRow) -> str:
         return str(row.run_id)

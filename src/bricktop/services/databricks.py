@@ -20,6 +20,7 @@ from typing import Any
 
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.core import Config
+from databricks.sdk.errors import InvalidParameterValue, NotFound
 from databricks.sdk.service.compute import (
     ClusterDetails,
     ClusterEvent,
@@ -33,7 +34,7 @@ from databricks.sdk.service.jobs import BaseRun, Run, RunLifeCycleState, RunResu
 from bricktop.services.runs import (
     MAX_RUNS_SCANNED,
     RUN_WINDOW_MS,
-    RunTracker,
+    RunsResult,
     merge_runs,
 )
 
@@ -258,7 +259,6 @@ class DatabricksClient:
         self._w = WorkspaceClient(config=Config(**cfg_kwargs))
         self._me_cache: str | None = None
         self._host_cache: str | None = host
-        self._run_tracker = RunTracker()
 
     @property
     def workspace(self) -> WorkspaceClient:
@@ -306,26 +306,28 @@ class DatabricksClient:
                 return
             query = {**query, "page_token": token}
 
-    def fetch_my_runs(self) -> list[RunRow]:
+    def fetch_runs(self) -> RunsResult:
         now_ms = int(time.time() * 1000)
-        active = self._scan_my_runs(active_only=True)
-        window = self._scan_my_runs(start_time_from=now_ms - RUN_WINDOW_MS)
-        rows = merge_runs(window, active)
-        return self._run_tracker.settle(rows, self._fetch_run, now_ms)
+        active, active_cut = self._scan_runs(active_only=True)
+        window, window_cut = self._scan_runs(start_time_from=now_ms - RUN_WINDOW_MS)
+        return RunsResult(merge_runs(window, active), active_cut or window_cut)
 
-    def _scan_my_runs(self, **query: Any) -> list[RunRow]:
-        """The current user's runs among the first MAX_RUNS_SCANNED of one query."""
-        me = self.me()
+    def _scan_runs(self, **query: Any) -> tuple[list[RunRow], bool]:
+        """The first MAX_RUNS_SCANNED runs of one query, and whether it was cut off."""
         # limit is the page size here; islice is what bounds the scan.
         runs = self._w.jobs.list_runs(**query, limit=25, expand_tasks=False)
         scanned = list(itertools.islice(runs, MAX_RUNS_SCANNED))
-        if len(scanned) == MAX_RUNS_SCANNED:
+        cut_off = len(scanned) == MAX_RUNS_SCANNED
+        if cut_off:
             log.debug("runs scan cut off after %d runs (%s)", MAX_RUNS_SCANNED, query)
-        return [to_run_row(r) for r in scanned if (r.creator_user_name or "") == me]
+        return [to_run_row(r) for r in scanned], cut_off
 
-    def _fetch_run(self, run_id: int) -> RunRow:
-        """One run by id, for the tracker to follow a run that left both lists."""
-        return to_run_row(self._w.jobs.get_run(run_id))
+    def fetch_run(self, run_id: int) -> RunRow | None:
+        """One run by id; None when the workspace has no such run."""
+        try:
+            return to_run_row(self._w.jobs.get_run(run_id))
+        except (NotFound, InvalidParameterValue):
+            return None
 
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20

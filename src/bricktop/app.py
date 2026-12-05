@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import time
 from collections.abc import Callable
@@ -25,10 +26,12 @@ from bricktop.activity import (
     run_activity,
     run_labels,
 )
+from bricktop.scope import Scope, next_scope
 from bricktop.screens.config import ConfigScreen
 from bricktop.screens.help import HelpScreen
 from bricktop.services.databricks import ClusterRow, RunRow
 from bricktop.services.protocol import Client
+from bricktop.services.runs import RunsResult, RunTracker
 from bricktop.widgets.activity_pane import ActivityPane
 from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.dashboard import DashboardPane
@@ -81,6 +84,7 @@ class BricktopApp(App):
         ("o", "open_selected", "Open"),
         ("y", "copy_id", "Copy id"),
         ("slash", "filter", "Filter"),
+        ("m", "cycle_scope", "Scope"),
         ("plus,equals_sign", "bump_rate(1)", "Slower"),
         ("minus", "bump_rate(-1)", "Faster"),
         ("t", "cycle_theme", "Theme"),
@@ -109,6 +113,15 @@ class BricktopApp(App):
         self._early_transport = ""
         self._host = config.workspace.host
         self._timer = None
+        ui = config.ui
+        # The user is unknown until the first fetch hands the name over.
+        self._scope = Scope(ui.scope, "", ui.tag_prefix, ui.tag_user)
+        self._run_tracker = RunTracker()
+        # The latest fetches as they came, whatever the scope; None before the
+        # first. A scope change shows them again without waiting for a fetch.
+        self._clusters: list[ClusterRow] | None = None
+        self._runs: RunsResult | None = None
+        # The clusters in scope, for the events fetch.
         self._cluster_rows: list[ClusterRow] = []
         self._cluster_differ: StateDiffer[ClusterRow] = StateDiffer(
             key=lambda r: r.cluster_id, state=lambda r: r.state
@@ -160,6 +173,7 @@ class BricktopApp(App):
         self.title = "bricktop"
         header = self.query_one(HeaderBar)
         header.user_name = "..."
+        header.scope = self._scope.name
         header.refresh_seconds = self.refresh_seconds
         self._show_host(self._config.workspace.host)
         self._connect()
@@ -219,7 +233,7 @@ class BricktopApp(App):
         # both every tick regardless of the active tab.
         self._fetch_me()
         self._fetch_clusters()
-        self._fetch_runs()
+        self._fetch_runs(self._scope, self._run_tracker)
         if self._active_tab() == "tab-activity":
             # Chosen and labelled here because a worker thread must not read
             # app state.
@@ -274,38 +288,61 @@ class BricktopApp(App):
             return
         self._call_from_worker(self._apply_client, client)
 
-    @work(exclusive=True, thread=True, group="me")
-    def _fetch_me(self) -> None:
+    def _user_name(self) -> str | None:
+        """Who the client is signed in as; None after reporting that it failed.
+
+        For worker threads. The clients cache the name, so only the first
+        call is a request.
+        """
         assert self._client is not None
         try:
-            name = self._client.me()
+            return self._client.me()
         except Exception as exc:  # noqa: BLE001
             log.exception("me fetch failed")
             self._report_error("me", exc)
-            return
-        self.call_from_thread(self._apply_me, name)
+            return None
+
+    @work(exclusive=True, thread=True, group="me")
+    def _fetch_me(self) -> None:
+        name = self._user_name()
+        if name is not None:
+            self.call_from_thread(self._apply_me, name)
 
     @work(exclusive=True, thread=True, group="clusters")
     def _fetch_clusters(self) -> None:
         assert self._client is not None
+        me = self._user_name()
+        if me is None:
+            return
         try:
             rows = self._client.fetch_all_purpose_clusters()
         except Exception as exc:  # noqa: BLE001
             log.exception("cluster fetch failed")
             self._report_error("clusters", exc)
             return
-        self.call_from_thread(self._apply_clusters, rows)
+        self.call_from_thread(self._apply_clusters, rows, me)
 
     @work(exclusive=True, thread=True, group="runs")
-    def _fetch_runs(self) -> None:
+    def _fetch_runs(self, scope: Scope, tracker: RunTracker) -> None:
+        """Fetch the runs and settle the ones in scope through tracker.
+
+        Both arguments are the app's own as they were when the refresh began.
+        """
         assert self._client is not None
+        me = self._user_name()
+        if me is None:
+            return
+        scope = dataclasses.replace(scope, me=me)
         try:
-            rows = self._client.fetch_my_runs()
+            result = self._client.fetch_runs()
+            now_ms = int(time.time() * 1000)
+            in_scope = [r for r in result.rows if scope.matches_run(r)]
+            rows = tracker.settle(in_scope, self._client.fetch_run, now_ms)
         except Exception as exc:  # noqa: BLE001
             log.exception("runs fetch failed")
             self._report_error("runs", exc)
             return
-        self.call_from_thread(self._apply_runs, rows)
+        self.call_from_thread(self._apply_runs, result, rows, scope)
 
     @work(exclusive=True, thread=True, group="events")
     def _fetch_events_for_running_clusters(
@@ -377,7 +414,14 @@ class BricktopApp(App):
         if self.last_error:
             self.last_error = ""
 
-    def _apply_clusters(self, rows: list[ClusterRow]) -> None:
+    def _apply_clusters(self, rows: list[ClusterRow], me: str) -> None:
+        self._scope = dataclasses.replace(self._scope, me=me)
+        self._clusters = rows
+        self._show_clusters(rows)
+
+    def _show_clusters(self, fetched: list[ClusterRow]) -> None:
+        """Put the clusters of fetched that are in scope on every view of them."""
+        rows = [r for r in fetched if self._scope.matches_cluster(r)]
         self._cluster_rows = rows
         alive = [r for r in rows if r.is_alive]
         cards = self.query_one(StatCardRow)
@@ -398,7 +442,19 @@ class BricktopApp(App):
         if events:
             self._apply_events(events)
 
-    def _apply_runs(self, rows: list[RunRow]) -> None:
+    def _apply_runs(self, result: RunsResult, rows: list[RunRow], scope: Scope) -> None:
+        """Take a fetch of the runs: rows are those of result in scope, settled."""
+        if scope.name != self._scope.name:
+            # Fetched for the scope before a change. The refresh that change
+            # started brings the rows of this one.
+            return
+        self._scope = scope
+        self._runs = result
+        self.query_one(RunsPane).show_truncated(result.truncated)
+        self._show_runs(rows)
+
+    def _show_runs(self, rows: list[RunRow]) -> None:
+        """Put rows, the runs in scope, on every view of them."""
         now_ms = int(time.time() * 1000)
         active = [r for r in rows if r.is_active]
         failed_recent = [
@@ -456,6 +512,23 @@ class BricktopApp(App):
         except ValueError:
             i = -1
         self.theme = THEMES[(i + 1) % len(THEMES)]
+
+    def action_cycle_scope(self) -> None:
+        scope = self._scope
+        name = next_scope(scope.name, bool(scope.tag_prefix or scope.tag_user))
+        self._scope = dataclasses.replace(scope, name=name)
+        self.query_one(HeaderBar).scope = name
+        # A new one, not the old one emptied: a fetch still under way keeps
+        # feeding the tracker it started with.
+        self._run_tracker = RunTracker()
+        # Rows that only come into view are no news for the activity feed.
+        self._cluster_differ.reset(quiet=True)
+        self._run_differ.reset(quiet=True)
+        if self._clusters is not None:
+            self._show_clusters(self._clusters)
+        if self._runs is not None:
+            self._show_runs([r for r in self._runs.rows if self._scope.matches_run(r)])
+        self.refresh_now()
 
     def action_show_tab(self, tab_id: str) -> None:
         tabs = self.query_one(TabbedContent)
@@ -553,6 +626,7 @@ class BricktopApp(App):
     def _persist_ui_state(self) -> None:
         try:
             self._config.ui.refresh_seconds = int(self.refresh_seconds)
+            self._config.ui.scope = self._scope.name
             cfg.save_ui(self._config.ui, self._config_path)
         except Exception:  # noqa: BLE001
             log.exception("persisting ui state failed")

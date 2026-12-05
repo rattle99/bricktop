@@ -51,12 +51,14 @@ class StateDiffer(Generic[R]):
         self._key = key
         self._state = state
         self._states: dict[str, str] = {}
+        self._quiet = False
 
     def diff(self, rows: Iterable[R]) -> list[Transition[R]]:
         """Transitions for the new and the changed rows, in row order.
 
         Keys absent from rows are forgotten, so a row that comes back later
-        counts as new again.
+        counts as new again. The first call after reset(quiet=True) remembers
+        rows and returns nothing.
         """
         # A key repeated in rows counts once, with its last row.
         latest = {self._key(row): row for row in rows}
@@ -67,10 +69,15 @@ class StateDiffer(Generic[R]):
             if self._states.get(key) != new
         ]
         self._states = states
+        if self._quiet:
+            self._quiet = False
+            return []
         return out
 
-    def reset(self) -> None:
+    def reset(self, quiet: bool = False) -> None:
+        """Forget every row. With quiet, the next diff reports none of its rows."""
         self._states = {}
+        self._quiet = quiet
 
 
 def _summary(transition: Transition[Any], transient: frozenset[str]) -> str | None:

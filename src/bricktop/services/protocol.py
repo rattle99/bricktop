@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Protocol
 
 from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
+from bricktop.services.runs import RunsResult
 
 
 class Client(Protocol):
@@ -17,7 +18,9 @@ class Client(Protocol):
 
     def fetch_all_purpose_clusters(self) -> list[ClusterRow]: ...
 
-    def fetch_my_runs(self) -> list[RunRow]: ...
+    def fetch_runs(self) -> RunsResult: ...
+
+    def fetch_run(self, run_id: int) -> RunRow | None: ...
 
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20

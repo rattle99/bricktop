@@ -1,19 +1,20 @@
 """The runs fetch shared by the SDK and CLI transports.
 
-The Jobs API cannot filter runs by user, so a refresh reads two bounded
-lists, the active runs and the runs started inside a time window, and keeps
-the current user's rows from each. merge_runs joins the two.
+The Jobs API cannot filter runs by user, so a fetch reads two bounded lists,
+the active runs and the runs started inside a time window, whoever created
+them. merge_runs joins the two into the rows of a RunsResult, and the caller
+keeps the rows it wants to show.
 
 A run that started before the window is in neither list once it finishes.
-RunTracker asks for such a run by id, so a result contains:
+RunTracker asks for such a run by id, so what it returns contains:
 
-- the user's active runs,
-- the user's runs started inside the window,
-- the runs an earlier result had as active that finished since and were
-  not listed again, until RUN_WINDOW_MS after their end.
+- the rows it was given,
+- the runs an earlier call had as active that finished since and were not
+  listed again, until RUN_WINDOW_MS after their end.
 
-Each list stops at MAX_RUNS_SCANNED. A run past that cap is in a result only
-while the tracker follows it, which starts when a list shows it as active.
+Each list stops at MAX_RUNS_SCANNED, and a RunsResult says when one did. A run
+past that cap is shown only while the tracker follows it, which starts when a
+list shows it as active.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -36,6 +38,22 @@ MAX_RUNS_SCANNED = 500
 
 # Per settle. Each lookup is a request of its own on the refresh tick.
 MAX_RUN_LOOKUPS = 20
+
+# In a row, for one run. A lookup that keeps failing, as for a run the user
+# may no longer read, would otherwise be repeated on every tick.
+MAX_LOOKUP_FAILURES = 3
+
+
+@dataclass(frozen=True)
+class RunsResult:
+    """The runs one fetch listed, of any creator.
+
+    truncated says that a list stopped at MAX_RUNS_SCANNED, so the workspace
+    may hold runs that rows lacks.
+    """
+
+    rows: list[RunRow]
+    truncated: bool = False
 
 
 def merge_runs(window: Iterable[RunRow], active: Iterable[RunRow]) -> list[RunRow]:
@@ -56,16 +74,18 @@ def merge_runs(window: Iterable[RunRow], active: Iterable[RunRow]) -> list[RunRo
 class RunTracker:
     """Follows the runs that drop out of the lists.
 
-    One tracker lives as long as its client. Between calls it carries the
-    active runs of the previous result and the finished rows it looked up.
+    One tracker serves one view of the runs: whoever changes which rows are
+    passed to settle starts a new one. Between calls it carries the active
+    runs of the previous result and the finished rows it looked up.
     """
 
     def __init__(self) -> None:
         # Thread workers cannot be cancelled, so an old fetch can still be
         # running when the next one starts.
         self._lock = threading.Lock()
-        # In lookup order: a run that had to wait is asked for first.
-        self._active: dict[int, None] = {}
+        # In lookup order: a run that had to wait is asked for first. Each
+        # with the number of its lookups that failed in a row.
+        self._active: dict[int, int] = {}
         # Each finished row with the time after which it is dropped.
         self._finished: dict[int, tuple[RunRow, int]] = {}
 
@@ -82,7 +102,8 @@ class RunTracker:
         RUN_WINDOW_MS after its end, or after now_ms when it has no end time.
         A run it returns still active is returned and asked for again next
         time, and None forgets the run. A lookup that raises, or that did not
-        fit in this call, is made on the next one.
+        fit in this call, is made on the next one, but a run is forgotten
+        once MAX_LOOKUP_FAILURES of its lookups in a row have raised.
         """
         rows = list(rows)
         seen = {r.run_id for r in rows}
@@ -117,9 +138,14 @@ class RunTracker:
             # found goes in too: a run that ended longer ago than the window
             # is not kept, but this result still reports how it ended.
             result = merge_runs([*found, *kept_rows], rows)
+            failures = {run_id: self._active.get(run_id, 0) + 1 for run_id in failed}
             for run_id in (*seen, *asked):
                 self._active.pop(run_id, None)
             # Re-added at the end, behind the runs that are still waiting.
-            for run_id in (*failed, *(r.run_id for r in result if r.is_active)):
-                self._active[run_id] = None
+            for run_id, count in failures.items():
+                if count < MAX_LOOKUP_FAILURES:
+                    self._active[run_id] = count
+            for row in result:
+                if row.is_active:
+                    self._active[row.run_id] = 0
         return result

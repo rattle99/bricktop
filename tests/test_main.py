@@ -235,7 +235,13 @@ def test_first_run_keeps_existing_ui_section(started, tmp_path):
     assert len(started.prompts) == 1
     assert tomllib.loads(path.read_text(encoding="utf-8")) == {
         "workspace": {"host": "https://dbc.example", "token": "token-typed"},
-        "ui": {"refresh_seconds": 7, "prod_host_patterns": ["prod"]},
+        "ui": {
+            "refresh_seconds": 7,
+            "prod_host_patterns": ["prod"],
+            "scope": "mine",
+            "tag_prefix": "",
+            "tag_user": "",
+        },
     }
     (config, _kwargs) = started.runs[0]
     assert config.workspace == cfg.WorkspaceCfg(

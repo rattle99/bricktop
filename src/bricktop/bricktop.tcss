@@ -36,8 +36,10 @@ Screen {
     content-align: left middle;
 }
 
-#header-spacer {
+#header-scope {
     width: 1fr;
+    height: 1;
+    content-align: right middle;
 }
 
 #header-row Button {
@@ -133,6 +135,11 @@ TabPane {
     border: round $primary;
     padding: 1 2;
     margin: 0 0 0 1;
+}
+
+#runs-truncated {
+    height: 1;
+    padding: 0 1;
 }
 
 DataTable {

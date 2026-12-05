@@ -9,9 +9,10 @@ A Textual TUI system monitor for Databricks. Think `btop` or `k9s`, but for your
 ## Features
 
 - Dashboard with longest-running clusters, active runs, and a merged activity feed.
-- Clusters tab: every all-purpose cluster with state, uptime, workers, and idle time.
+- Clusters tab: your all-purpose clusters with state, uptime, workers, and idle time.
 - Runs tab: your runs started in the last 24 hours, plus anything still active, with state, start time, and duration.
 - Activity tab: live merged feed of cluster events and run state transitions.
+- The default view is your own clusters and runs. Press `m` to widen it to tagged work or to everyone's.
 - Interactive refresh control. Press `+` and `-` to tune the polling interval.
 - Reads `~/.databrickscfg` transparently if you already use the Databricks CLI.
 
@@ -57,9 +58,43 @@ Copy the token immediately; the UI will not show it again.
 | `o` | Open the selected cluster or run in the browser |
 | `y` | Copy the id of the selected cluster or run |
 | `/` | Filter the Clusters or Runs table by text or id; Enter keeps the filter, Esc clears it |
+| `m` | Cycle the scope: mine, tagged, everyone |
 | `t` | Cycle theme |
 | `1` `2` `3` `4` | Jump to Dashboard, Clusters, Runs, Activity |
 | `q` | Quit |
+
+## Scope
+
+The scope decides whose clusters and runs are shown, on every tab and in the
+stat cards. Press `m` to cycle through the scopes; the header shows the
+current one.
+
+| Scope | Shows |
+|---|---|
+| `mine` | What you created. This is the default. |
+| `tagged` | Work that something else launched on your behalf, such as a script, CI or a scheduler. |
+| `everyone` | Everything in the workspace. |
+
+Earlier versions listed everyone's clusters on the Clusters tab. That tab now
+follows the scope like the rest, so press `m` to see the other clusters again.
+
+Three keys in the `[ui]` section of `config.toml` control the scope:
+
+| Key | Meaning |
+|---|---|
+| `scope` | The scope bricktop starts in: `mine`, `tagged` or `everyone`. Saved on quit. |
+| `tag_prefix` | A run or cluster is tagged when its name starts with this text. |
+| `tag_user` | A run or cluster is tagged when this user or service principal created it. |
+
+```toml
+[ui]
+scope = "tagged"
+tag_prefix = "ci-"
+tag_user = "ci-bot@example.com"
+```
+
+Setting one of the two tag keys is enough. While both are empty, `m` skips
+`tagged`.
 
 ## Files
 

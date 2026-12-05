@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from bricktop import paths
+from bricktop.scope import SCOPES
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +45,10 @@ class WorkspaceCfg:
 class UiCfg:
     refresh_seconds: int = DEFAULT_REFRESH_SECONDS
     prod_host_patterns: list[str] = field(default_factory=list)
+    scope: str = "mine"
+    # What the tagged scope goes by: a name prefix, a creator, or both.
+    tag_prefix: str = ""
+    tag_user: str = ""
 
 
 @dataclass
@@ -132,6 +137,11 @@ def load(path: Path | None = None) -> Config | None:
     ui = data.get("ui", {}) or {}
     refresh = int(ui.get("refresh_seconds", DEFAULT_REFRESH_SECONDS))
     refresh = max(MIN_REFRESH_SECONDS, min(MAX_REFRESH_SECONDS, refresh))
+    tag_prefix = str(ui.get("tag_prefix", ""))
+    tag_user = str(ui.get("tag_user", ""))
+    scope = ui.get("scope", "mine")
+    if scope not in SCOPES or (scope == "tagged" and not (tag_prefix or tag_user)):
+        scope = "mine"
     return Config(
         workspace=WorkspaceCfg(
             host=str(ws.get("host", "")),
@@ -140,6 +150,9 @@ def load(path: Path | None = None) -> Config | None:
         ui=UiCfg(
             refresh_seconds=refresh,
             prod_host_patterns=list(ui.get("prod_host_patterns", []) or []),
+            scope=scope,
+            tag_prefix=tag_prefix,
+            tag_user=tag_user,
         ),
     )
 

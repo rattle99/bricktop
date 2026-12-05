@@ -18,15 +18,20 @@ def test_round_trip(tmp_path):
         workspace=cfg.WorkspaceCfg(
             host="https://dbc-x.cloud.databricks.com", token="dapi-secret"
         ),
-        ui=cfg.UiCfg(refresh_seconds=7, prod_host_patterns=["prod"]),
+        ui=cfg.UiCfg(
+            refresh_seconds=7,
+            prod_host_patterns=["prod"],
+            scope="tagged",
+            tag_prefix="ci-",
+            tag_user="bot@example.com",
+        ),
     )
     cfg.save(original, p)
     loaded = cfg.load(p)
     assert loaded is not None
     assert loaded.workspace.host == original.workspace.host
     assert loaded.workspace.token == original.workspace.token
-    assert loaded.ui.refresh_seconds == 7
-    assert loaded.ui.prod_host_patterns == ["prod"]
+    assert loaded.ui == original.ui
 
 
 def test_save_writes_mode_0600(tmp_path):
@@ -57,6 +62,19 @@ def test_refresh_seconds_clamped_on_load(tmp_path):
     loaded = cfg.load(p)
     assert loaded is not None
     assert loaded.ui.refresh_seconds == cfg.MAX_REFRESH_SECONDS
+
+
+@pytest.mark.parametrize(
+    "ui",
+    ['scope = "team"', 'scope = "tagged"'],
+    ids=["unknown", "tagged without a tag setting"],
+)
+def test_scope_that_cannot_be_used_loads_as_mine(tmp_path, ui):
+    p = tmp_path / "config.toml"
+    p.write_text(f"[ui]\n{ui}\n", encoding="utf-8")
+    loaded = cfg.load(p)
+    assert loaded is not None
+    assert loaded.ui.scope == "mine"
 
 
 def test_env_credentials(monkeypatch):
@@ -200,7 +218,13 @@ def test_save_keeps_unknown_sections(tmp_path):
     )
     assert tomllib.loads(p.read_text(encoding="utf-8")) == {
         "workspace": {"host": "https://dbc-b.example", "token": "token-b"},
-        "ui": {"refresh_seconds": 7, "prod_host_patterns": []},
+        "ui": {
+            "refresh_seconds": 7,
+            "prod_host_patterns": [],
+            "scope": "mine",
+            "tag_prefix": "",
+            "tag_user": "",
+        },
         "plugins": {"enabled": True, "colors": {"accent": "red"}},
     }
 
@@ -209,7 +233,13 @@ def test_save_ui_creates_ui_only_file_with_mode_0600(tmp_path):
     p = tmp_path / "nested" / "config.toml"
     cfg.save_ui(cfg.UiCfg(refresh_seconds=5), p)
     assert tomllib.loads(p.read_text(encoding="utf-8")) == {
-        "ui": {"refresh_seconds": 5, "prod_host_patterns": []}
+        "ui": {
+            "refresh_seconds": 5,
+            "prod_host_patterns": [],
+            "scope": "mine",
+            "tag_prefix": "",
+            "tag_user": "",
+        }
     }
     assert stat.S_IMODE(p.stat().st_mode) == 0o600
 

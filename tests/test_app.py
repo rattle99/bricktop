@@ -18,6 +18,7 @@ from bricktop import paths
 from bricktop.app import BricktopApp
 from bricktop.screens.help import HELP_BODY
 from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
+from bricktop.services.runs import RunsResult
 from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.header_bar import HeaderBar
 from bricktop.widgets.runs_pane import RunsPane
@@ -100,8 +101,11 @@ class StubClient:
     def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
         return _sample_clusters()
 
-    def fetch_my_runs(self) -> list[RunRow]:
-        return _sample_runs()
+    def fetch_runs(self) -> RunsResult:
+        return RunsResult(_sample_runs())
+
+    def fetch_run(self, run_id: int) -> RunRow | None:  # noqa: ARG002
+        return None
 
     def fetch_cluster_events(  # noqa: ARG002
         self, cluster_id: str, limit: int = 20
@@ -260,11 +264,17 @@ async def test_quit_saves_ui_only_and_never_credentials(tmp_path):
         ui=cfg.UiCfg(refresh_seconds=10),
     )
     app = BricktopApp(config=config, client_factory=StubClient, config_path=path)
-    await _press_then_quit(app, "plus")
+    await _press_then_quit(app, "plus", "m")
 
     text = path.read_text(encoding="utf-8")
     assert tomllib.loads(text) == {
-        "ui": {"refresh_seconds": 11, "prod_host_patterns": []}
+        "ui": {
+            "refresh_seconds": 11,
+            "prod_host_patterns": [],
+            "scope": "everyone",
+            "tag_prefix": "",
+            "tag_user": "",
+        }
     }
     assert "dbc.example" not in text
     assert "token-from-env" not in text
@@ -291,7 +301,14 @@ async def test_quit_keeps_stored_workspace_and_unknown_sections(tmp_path):
     text = path.read_text(encoding="utf-8")
     assert tomllib.loads(text) == {
         "workspace": {"host": "https://dbc-a.example", "token": "token-a"},
-        "ui": {"refresh_seconds": 12, "prod_host_patterns": ["prod"], "theme": "nord"},
+        "ui": {
+            "refresh_seconds": 12,
+            "prod_host_patterns": ["prod"],
+            "theme": "nord",
+            "scope": "mine",
+            "tag_prefix": "",
+            "tag_user": "",
+        },
         "plugins": {"enabled": True, "colors": {"accent": "red"}},
     }
     assert "dbc-b.example" not in text
@@ -306,6 +323,7 @@ async def test_quit_without_changes_leaves_file_untouched(tmp_path):
         "# edited by hand\n"
         '[workspace]\ntoken = "token-a"\nhost = "https://dbc-a.example"\n\n'
         "[ui]\nprod_host_patterns = []\nrefresh_seconds = 10\n"
+        'scope = "mine"\ntag_prefix = ""\ntag_user = ""\n'
     )
     path.write_text(original, encoding="utf-8")
     config = cfg.Config(
@@ -497,11 +515,11 @@ class SwitchingStubClient(TransportStubClient):
         super().__init__("sdk")
         self._announce = on_transport_change
 
-    def fetch_my_runs(self) -> list[RunRow]:
+    def fetch_runs(self) -> RunsResult:
         if self.active_transport == "sdk":
             self.active_transport = "cli"
             self._announce("cli")
-        return _sample_runs()
+        return RunsResult(_sample_runs())
 
 
 def _announce_then_build(on_transport_change: Callable[[str], None]) -> StubClient:
@@ -788,9 +806,9 @@ class StateChangeStubClient(StubClient):
         running, terminated = _sample_clusters()
         return [dataclasses.replace(running, state=self.cluster_state), terminated]
 
-    def fetch_my_runs(self) -> list[RunRow]:
+    def fetch_runs(self) -> RunsResult:
         (run,) = _sample_runs()
-        return [dataclasses.replace(run, lifecycle_state=self.run_state)]
+        return RunsResult([dataclasses.replace(run, lifecycle_state=self.run_state)])
 
 
 @pytest.mark.asyncio
@@ -1001,8 +1019,8 @@ class EndedRunsStubClient(StubClient):
         super().__init__()
         self._runs = runs
 
-    def fetch_my_runs(self) -> list[RunRow]:
-        return self._runs
+    def fetch_runs(self) -> RunsResult:
+        return RunsResult(self._runs)
 
 
 async def _failed_card_value(runs: list[RunRow]) -> int:
@@ -1046,3 +1064,89 @@ async def test_failed_card_counts_whatever_is_failed_says_has_failed():
     assert broken.is_failed
 
     assert await _failed_card_value([broken]) == 1
+
+
+class TwoUsersStubClient(StubClient):
+    """The running sample cluster and the run, once for each of two users.
+
+    Both fetches wait while answering is cleared.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.their_cluster_state = "RUNNING"
+        self.truncated = True
+        self.answering = threading.Event()
+        self.answering.set()
+
+    def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
+        # Bounded, so a fetch nobody lets through cannot hang the test run.
+        self.answering.wait(10)
+        mine, _ = _sample_clusters()
+        theirs = dataclasses.replace(
+            mine,
+            cluster_id="0512-xyz",
+            name="their-cluster",
+            state=self.their_cluster_state,
+            creator="other@example.com",
+        )
+        return [mine, theirs]
+
+    def fetch_runs(self) -> RunsResult:
+        self.answering.wait(10)
+        (mine,) = _sample_runs()
+        theirs = dataclasses.replace(
+            mine, run_id=7, run_name="their-run", creator="other@example.com"
+        )
+        return RunsResult([mine, theirs], truncated=self.truncated)
+
+
+@pytest.mark.asyncio
+async def test_m_cycles_the_scope_and_every_view_follows_it():
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    client = TwoUsersStubClient()
+    app = BricktopApp(config=config, client_factory=lambda **_: client)
+    async with app.run_test(size=(140, 40)) as pilot:
+        header = app.query_one("#header-scope", Static)
+        feed = app.query_one("#dash-activity-pane #activity-log", RichLog)
+        note = app.query_one("#runs-truncated", Static)
+
+        def counts() -> tuple[int, ...]:
+            """Rows of the two tables, then the cluster, run and worker cards."""
+            tables = ("#clusters-table", "#runs-table")
+            cards = ("#card-clusters", "#card-runs", "#card-workers")
+            return (
+                *(app.query_one(table, DataTable).row_count for table in tables),
+                *(app.query_one(card, StatCard).value for card in cards),
+            )
+
+        # One line each for the user's own cluster and run, both running.
+        await _eventually(lambda: len(feed.lines) == 2)
+        assert app.active_bindings["m"].binding.description == "Scope"
+        assert str(header.visual) == "scope: mine"
+        assert counts() == (1, 1, 1, 1, 8)
+        assert note.display
+
+        # With no fetch getting through, the change shows the rows the app
+        # kept, and the ones that come into view get no line.
+        client.answering.clear()
+        # No tag setting, so the key goes past tagged.
+        await pilot.press("m")
+        assert str(header.visual) == "scope: everyone"
+        assert counts() == (2, 2, 2, 2, 16)
+        assert len(feed.lines) == 2
+
+        # The refresh the change started finds a state change, which does get
+        # a line, and a scan that was not cut off.
+        client.their_cluster_state = "RESIZING"
+        client.truncated = False
+        client.answering.set()
+        await _eventually(lambda: len(feed.lines) > 2 and not note.display)
+        assert len(feed.lines) == 3
+
+        await pilot.press("m")
+        assert str(header.visual) == "scope: mine"
+        assert counts() == (1, 1, 1, 1, 8)

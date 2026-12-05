@@ -18,6 +18,7 @@ from bricktop import config as cfg
 from bricktop.app import BricktopApp
 from bricktop.screens.help import HELP_BODY
 from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.services.runs import RunsResult
 from bricktop.widgets.header_bar import HeaderBar
 from tests import test_app
 
@@ -73,8 +74,8 @@ class RowsStubClient(test_app.StubClient):
     def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
         return self._clusters
 
-    def fetch_my_runs(self) -> list[RunRow]:
-        return self._runs
+    def fetch_runs(self) -> RunsResult:
+        return RunsResult(self._runs)
 
 
 def _app(client: RowsStubClient | None = None) -> BricktopApp:

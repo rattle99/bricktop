@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from databricks.sdk.errors import InvalidParameterValue, NotFound, PermissionDenied
 from databricks.sdk.service.jobs import BaseRun
 from databricks.sdk.service.jobs import Run as SdkRun
 
@@ -25,6 +26,7 @@ from bricktop.services.runs import (
     MAX_RUN_LOOKUPS,
     MAX_RUNS_SCANNED,
     RUN_WINDOW_MS,
+    RunsResult,
     RunTracker,
     merge_runs,
 )
@@ -227,6 +229,17 @@ def test_tracker_forgets_a_run_whose_lookup_finds_nothing():
     assert lookup.calls == [7]
 
 
+def test_tracker_forgets_a_run_after_three_failed_lookups_in_a_row():
+    tracker = RunTracker()
+    lookup = _Lookup({7: TimeoutError("no answer")})
+    tracker.settle([_row(7, LONG_AGO, "RUNNING")], lookup, NOW)
+
+    for n in range(1, 6):
+        assert tracker.settle([], lookup, NOW + n * 10_000) == []
+
+    assert lookup.calls == [7, 7, 7]
+
+
 @pytest.mark.parametrize(
     ("state", "lookups"), [("TERMINATED", [7]), ("RUNNING", [7, 7])]
 )
@@ -343,7 +356,7 @@ class _FakeJobs:
         self,
         active: Iterable[Run],
         window: Iterable[Run],
-        single: dict[int, Run] | None = None,
+        single: dict[int, Run | Exception] | None = None,
     ) -> None:
         self._active = active
         self._window = window
@@ -358,15 +371,19 @@ class _FakeJobs:
 
     def get_run(self, run_id: int) -> SdkRun:
         self.lookups.append(run_id)
-        return SdkRun.from_dict(self._single[run_id])
+        answer = self._single[run_id]
+        if isinstance(answer, Exception):
+            raise answer
+        return SdkRun.from_dict(answer)
 
 
 def _sdk_client(monkeypatch, jobs: _FakeJobs) -> DatabricksClient:
-    """A DatabricksClient over a fake workspace, so no request can leave it."""
+    """A DatabricksClient over a fake workspace, so no request can leave it.
+
+    The workspace has no current user: asking who that is fails the test.
+    """
     workspace = SimpleNamespace(
-        config=SimpleNamespace(host="https://dbc.example"),
-        current_user=SimpleNamespace(me=lambda: SimpleNamespace(user_name=ME)),
-        jobs=jobs,
+        config=SimpleNamespace(host="https://dbc.example"), jobs=jobs
     )
     monkeypatch.setattr(databricks_mod, "Config", lambda **kwargs: kwargs)
     monkeypatch.setattr(databricks_mod, "WorkspaceClient", lambda config: workspace)
@@ -387,11 +404,10 @@ def _cli_client(
 
     def run(cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
         commands.append(cmd)
-        if cmd[1:3] == ["current-user", "me"]:
-            answer: Any = {"userName": ME}
-        elif cmd[1:3] == ["jobs", "get-run"]:
-            answer = (single or {})[int(cmd[3])]
+        if cmd[1:3] == ["jobs", "get-run"]:
+            answer: Any = (single or {})[int(cmd[3])]
         else:
+            assert cmd[1:3] == ["jobs", "list-runs"]
             answer = {"runs": active if "--active-only" in cmd else window}
         return SimpleNamespace(stdout=json.dumps(answer), stderr="", returncode=0)
 
@@ -400,45 +416,63 @@ def _cli_client(
 
 
 @pytest.fixture(params=["sdk", "cli"])
-def fetch(request, monkeypatch) -> Callable[..., list[RunRow]]:
-    """fetch_my_runs on one transport, given what each of its queries lists."""
+def fetch(request, monkeypatch) -> Callable[..., RunsResult]:
+    """fetch_runs on one transport, given what each of its queries lists."""
 
-    def _fetch(*, active: list[Run], window: list[Run]) -> list[RunRow]:
+    def _fetch(*, active: list[Run], window: list[Run]) -> RunsResult:
         client: Client
         if request.param == "sdk":
             client = _sdk_client(monkeypatch, _FakeJobs(active, window))
         else:
             client, _ = _cli_client(monkeypatch, active, window)
-        return client.fetch_my_runs()
+        return client.fetch_runs()
 
     return _fetch
 
 
-def test_recent_and_active_runs_each_appear_once(fetch):
+def test_recent_and_active_runs_of_every_creator_each_appear_once(fetch):
     now = int(time.time() * 1000)
     finished = {**_run(1, now - 4 * HOUR_MS), "end_time": now - 3 * HOUR_MS}
     long_running = _run(2, now - 30 * HOUR_MS, "RUNNING")
     theirs = _run(4, now - 2 * HOUR_MS, "RUNNING", creator=OTHER)
 
-    rows = fetch(
+    result = fetch(
         active=[_run(3, now - HOUR_MS, "RUNNING"), theirs, long_running],
         window=[_run(3, now - HOUR_MS, "PENDING"), theirs, finished],
     )
 
-    assert _states(rows) == [(3, "RUNNING"), (1, "TERMINATED"), (2, "RUNNING")]
+    assert _states(result.rows) == [
+        (3, "RUNNING"),
+        (4, "RUNNING"),
+        (1, "TERMINATED"),
+        (2, "RUNNING"),
+    ]
+    assert [r.creator for r in result.rows] == [ME, OTHER, ME, ME]
+    assert not result.truncated
 
 
 @pytest.mark.parametrize(
-    ("listed", "lines"), [(MAX_RUNS_SCANNED - 1, 0), (MAX_RUNS_SCANNED, 2)]
+    ("active", "window"),
+    [
+        (MAX_RUNS_SCANNED - 1, MAX_RUNS_SCANNED - 1),
+        (MAX_RUNS_SCANNED, 1),
+        (1, MAX_RUNS_SCANNED),
+    ],
+    ids=["neither", "active", "window"],
 )
-def test_scan_that_reaches_the_cap_says_so_once_per_query(fetch, caplog, listed, lines):
-    listing = [_run(n, 1_000, creator=OTHER) for n in range(1, listed + 1)]
+def test_scan_that_reaches_the_cap_on_either_query_is_truncated_and_says_so(
+    fetch, caplog, active, window
+):
+    listing = [_run(n, 1_000) for n in range(1, MAX_RUNS_SCANNED + 1)]
+    at_cap = [active, window].count(MAX_RUNS_SCANNED)
 
     with caplog.at_level(logging.DEBUG, logger="bricktop.services"):
-        assert fetch(active=listing, window=listing) == []
+        result = fetch(active=listing[:active], window=listing[:window])
 
+    assert len(result.rows) == max(active, window)
+    assert result.truncated is (at_cap > 0)
     cut_off = [r for r in caplog.records if "cut off" in r.getMessage()]
-    assert [r.levelno for r in cut_off] == [logging.DEBUG] * lines
+    assert [r.levelno for r in cut_off] == [logging.DEBUG] * at_cap
 
 
 def test_sdk_asks_for_active_runs_and_for_the_last_24_hours(monkeypatch):
@@ -446,7 +480,7 @@ def test_sdk_asks_for_active_runs_and_for_the_last_24_hours(monkeypatch):
     client = _sdk_client(monkeypatch, jobs)
 
     before = int(time.time() * 1000)
-    assert client.fetch_my_runs() == []
+    assert client.fetch_runs() == RunsResult([])
     after = int(time.time() * 1000)
 
     active_call, window_call = jobs.calls
@@ -457,31 +491,29 @@ def test_sdk_asks_for_active_runs_and_for_the_last_24_hours(monkeypatch):
 
 
 def _full_listing(first_id: int) -> Iterator[Run]:
-    """MAX_RUNS_SCANNED runs, mine at both ends. Reading one more fails the test."""
-    last = MAX_RUNS_SCANNED - 1
+    """MAX_RUNS_SCANNED runs. Reading one more fails the test."""
     for n in range(MAX_RUNS_SCANNED):
-        creator = ME if n in (0, last) else OTHER
-        yield _run(first_id + n, 1_000_000 - n, creator=creator)
+        yield _run(first_id + n, 1_000_000 - n)
     raise AssertionError("the scan read past MAX_RUNS_SCANNED")
 
 
 def test_sdk_reads_no_further_than_the_cap_on_either_query(monkeypatch):
     jobs = _FakeJobs(active=_full_listing(1000), window=_full_listing(5000))
 
-    rows = _sdk_client(monkeypatch, jobs).fetch_my_runs()
+    result = _sdk_client(monkeypatch, jobs).fetch_runs()
 
-    assert sorted(r.run_id for r in rows) == [1000, 1499, 5000, 5499]
+    assert len(result.rows) == 2 * MAX_RUNS_SCANNED
+    assert result.truncated
 
 
 def test_cli_asks_for_active_runs_and_for_the_last_24_hours(monkeypatch):
     client, commands = _cli_client(monkeypatch, active=[], window=[])
 
     before = int(time.time() * 1000)
-    assert client.fetch_my_runs() == []
+    assert client.fetch_runs() == RunsResult([])
     after = int(time.time() * 1000)
 
-    me_cmd, active_cmd, window_cmd = commands
-    assert me_cmd == ["databricks", "current-user", "me", "--output", "json"]
+    active_cmd, window_cmd = commands
     assert active_cmd == [
         "databricks",
         "jobs",
@@ -509,95 +541,70 @@ def test_cli_asks_for_active_runs_and_for_the_last_24_hours(monkeypatch):
 
 def test_cli_answer_longer_than_the_cap_is_cut_to_it(monkeypatch):
     def listing(first_id: int) -> list[Run]:
-        theirs = [
-            _run(first_id + n, 9_000, creator=OTHER)
-            for n in range(MAX_RUNS_SCANNED - 1)
-        ]
-        kept = _run(first_id + MAX_RUNS_SCANNED - 1, 8_000)
-        past_the_cap = _run(first_id + MAX_RUNS_SCANNED, 7_000)
-        return [*theirs, kept, past_the_cap]
+        return [_run(first_id + n, 9_000 - n) for n in range(MAX_RUNS_SCANNED + 1)]
 
     client, _ = _cli_client(monkeypatch, active=listing(1000), window=listing(5000))
 
-    assert sorted(r.run_id for r in client.fetch_my_runs()) == [1499, 5499]
+    result = client.fetch_runs()
+
+    past_the_cap = {1000 + MAX_RUNS_SCANNED, 5000 + MAX_RUNS_SCANNED}
+    assert len(result.rows) == 2 * MAX_RUNS_SCANNED
+    assert past_the_cap.isdisjoint(r.run_id for r in result.rows)
 
 
-def _long_run(now: int) -> tuple[Run, Run]:
-    """A run started before the window: as listed while active, and as it ended."""
-    running = {
-        **_run(7, now - 3 * DAY_MS, "RUNNING"),
+def _ended_run() -> Run:
+    """A run that started before the window and has failed, as get-run has it."""
+    now = int(time.time() * 1000)
+    return {
+        **_run(7, now - 3 * DAY_MS),
+        "state": {"life_cycle_state": "TERMINATED", "result_state": "FAILED"},
         "job_id": 42,
         "run_name": "backfill",
         "cluster_instance": {"cluster_id": "0512-abc"},
         "trigger": "ONE_TIME",
         "run_page_url": "https://dbc.example/#job/42/run/7",
-    }
-    ended = {
-        **running,
-        "state": {"life_cycle_state": "TERMINATED", "result_state": "FAILED"},
         "end_time": now,
         "setup_duration": 12_000,
         "execution_duration": 3 * DAY_MS - 12_500,
         "cleanup_duration": 500,
     }
-    return running, ended
 
 
-def _bare(row: RunRow) -> RunRow:
+def _bare(row: RunRow | None) -> RunRow:
     # raw is a Run after a lookup on the SDK and a BaseRun everywhere else.
+    assert row is not None
     return dataclasses.replace(row, raw=None)
 
 
-def test_sdk_looks_up_a_long_run_that_finished_with_get_run(monkeypatch):
-    running, ended = _long_run(int(time.time() * 1000))
-    active = [running]
-    jobs = _FakeJobs(active, window=[], single={7: ended})
+def test_fetch_run_asks_for_one_run_by_id_and_maps_it(monkeypatch):
+    ended = _ended_run()
+    expected = _bare(to_run_row(BaseRun.from_dict(ended)))
+    jobs = _FakeJobs(active=[], window=[], single={7: ended})
+    cli, commands = _cli_client(monkeypatch, [], [], single={7: ended, 8: None})
+
+    assert _bare(_sdk_client(monkeypatch, jobs).fetch_run(7)) == expected
+    assert jobs.lookups == [7]
+    assert _bare(cli.fetch_run(7)) == expected
+    assert commands == [["databricks", "jobs", "get-run", "7", "--output", "json"]]
+    # The CLI prints nothing for this one.
+    assert cli.fetch_run(8) is None
+
+
+@pytest.mark.parametrize(
+    ("error", "missing"),
+    [(NotFound, True), (InvalidParameterValue, True), (PermissionDenied, False)],
+)
+def test_sdk_fetch_run_returns_none_only_for_a_run_that_does_not_exist(
+    monkeypatch, error, missing
+):
+    jobs = _FakeJobs(active=[], window=[], single={7: error("no run 7")})
     client = _sdk_client(monkeypatch, jobs)
 
-    assert _states(client.fetch_my_runs()) == [(7, "RUNNING")]
-    assert jobs.lookups == []
-    active.clear()
-    rows = client.fetch_my_runs()
-
-    assert jobs.lookups == [7]
-    assert [_bare(r) for r in rows] == [_bare(to_run_row(BaseRun.from_dict(ended)))]
-    assert [(r.lifecycle_state, r.result_state) for r in rows] == [
-        ("TERMINATED", "FAILED")
-    ]
-    assert client.fetch_my_runs() == rows
-    assert jobs.lookups == [7]
-
-
-def test_cli_looks_up_a_long_run_that_finished_with_get_run(monkeypatch):
-    running, ended = _long_run(int(time.time() * 1000))
-    active = [running]
-    client, commands = _cli_client(monkeypatch, active, window=[], single={7: ended})
-
-    assert _states(client.fetch_my_runs()) == [(7, "RUNNING")]
-    assert len(commands) == 3
-    active.clear()
-    rows = client.fetch_my_runs()
-
-    assert commands[5:] == [["databricks", "jobs", "get-run", "7", "--output", "json"]]
-    assert [_bare(r) for r in rows] == [_bare(to_run_row(BaseRun.from_dict(ended)))]
-    assert [(r.lifecycle_state, r.result_state) for r in rows] == [
-        ("TERMINATED", "FAILED")
-    ]
-    assert client.fetch_my_runs() == rows
-    assert [cmd[1:3] for cmd in commands[6:]] == [["jobs", "list-runs"]] * 2
-
-
-def test_cli_forgets_a_run_that_get_run_prints_nothing_for(monkeypatch):
-    running, _ = _long_run(int(time.time() * 1000))
-    active = [running]
-    client, commands = _cli_client(monkeypatch, active, window=[], single={7: None})
-
-    assert _states(client.fetch_my_runs()) == [(7, "RUNNING")]
-    active.clear()
-
-    assert client.fetch_my_runs() == []
-    assert client.fetch_my_runs() == []
-    assert [cmd[1:3] for cmd in commands].count(["jobs", "get-run"]) == 1
+    if missing:
+        assert client.fetch_run(7) is None
+    else:
+        with pytest.raises(error):
+            client.fetch_run(7)
 
 
 @pytest.mark.parametrize(
@@ -611,5 +618,5 @@ def test_cli_forgets_a_run_that_get_run_prints_nothing_for(monkeypatch):
         test_markup.StubClient,
     ],
 )
-def test_fetch_my_runs_takes_no_arguments(owner):
-    assert list(inspect.signature(owner.fetch_my_runs).parameters) == ["self"]
+def test_fetch_runs_takes_no_arguments(owner):
+    assert list(inspect.signature(owner.fetch_runs).parameters) == ["self"]
