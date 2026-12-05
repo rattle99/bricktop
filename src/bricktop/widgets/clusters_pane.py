@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
-from bricktop.services.databricks import ClusterRow
-from bricktop.widgets.formatting import cell, esc, fmt_duration, fmt_workers
+from bricktop.services.databricks import TERMINATED_CLUSTER_STATES, ClusterRow
+from bricktop.widgets.formatting import (
+    cell,
+    esc,
+    fmt_duration,
+    fmt_workers,
+    join_texts,
+    state_cell,
+)
 from bricktop.widgets.table_pane import TablePane
 
 STATE_STYLE = {
@@ -16,6 +23,21 @@ STATE_STYLE = {
     "ERROR": "bold red",
     "UNKNOWN": "dim",
 }
+
+
+def _reason_lines(row: ClusterRow) -> list[str]:
+    """The detail line on why the cluster is in its state; none for most."""
+    if row.is_unhealthy:
+        why = join_texts(row.termination_code, row.state_message)
+    else:
+        # Nothing to add here: this reason is a state message, all of it.
+        why = row.reason
+    if why:
+        return [f"why: {esc(why)}"]
+    if row.termination_code and row.state in TERMINATED_CLUSTER_STATES:
+        # A normal end, such as INACTIVITY, is worth a line but is no problem.
+        return [f"terminated: {esc(row.termination_code)}"]
+    return []
 
 
 class ClustersPane(TablePane[ClusterRow]):
@@ -35,7 +57,7 @@ class ClustersPane(TablePane[ClusterRow]):
     def cells(self, row: ClusterRow) -> tuple:
         return (
             cell(row.name),
-            cell(row.state, STATE_STYLE.get(row.state, "")),
+            state_cell(row.state, STATE_STYLE.get(row.state, ""), row.reason),
             fmt_workers(row),
             fmt_duration(row.uptime_seconds),
             fmt_duration(row.idle_seconds),
@@ -50,6 +72,7 @@ class ClustersPane(TablePane[ClusterRow]):
                 f"[b]{esc(row.name)}[/b]",
                 f"id: [b]{esc(row.cluster_id)}[/b]",
                 f"state: {esc(row.state)}",
+                *_reason_lines(row),
                 f"workers: {fmt_workers(row)}",
                 f"DBR: {esc(row.dbr)}",
                 f"node: {esc(row.node_type)}",

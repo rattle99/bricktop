@@ -20,6 +20,7 @@ from bricktop.screens.help import HELP_BODY
 from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
 from bricktop.widgets.header_bar import HeaderBar
 from bricktop.widgets.runs_pane import RunsPane
+from bricktop.widgets.stat_cards import StatCard
 
 
 def _sample_clusters() -> list[ClusterRow]:
@@ -829,3 +830,73 @@ async def test_events_are_fetched_for_the_first_ten_running_clusters():
         # One more pause, so a request past the cap would have landed too.
         await pilot.pause(0.2)
         assert client.event_requests == [f"0512-{n:02d}" for n in range(10)]
+
+
+MINUTE_MS = 60 * 1000
+
+
+def _ended_run(
+    run_id: int, lifecycle_state: str, result_state: str, minutes_ago: int | None
+) -> RunRow:
+    """The sample run in the given state; None for a run without an end time."""
+    now_ms = int(time.time() * 1000)
+    (run,) = _sample_runs()
+    return dataclasses.replace(
+        run,
+        run_id=run_id,
+        lifecycle_state=lifecycle_state,
+        result_state=result_state,
+        end_time_ms=None if minutes_ago is None else now_ms - minutes_ago * MINUTE_MS,
+    )
+
+
+class EndedRunsStubClient(StubClient):
+    def __init__(self, runs: list[RunRow]) -> None:
+        super().__init__()
+        self._runs = runs
+
+    def fetch_my_runs(self) -> list[RunRow]:
+        return self._runs
+
+
+async def _failed_card_value(runs: list[RunRow]) -> int:
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    client = EndedRunsStubClient(runs)
+    app = BricktopApp(config=config, client_factory=lambda **_: client)
+    async with app.run_test(size=(140, 40)):
+        table = app.query_one("#runs-table", DataTable)
+        # The cards are pushed before the table gets its rows.
+        await _eventually(lambda: table.row_count)
+        return app.query_one("#card-failed", StatCard).value
+
+
+@pytest.mark.asyncio
+async def test_failed_card_counts_failed_and_timed_out_runs_of_the_last_hour():
+    runs = [
+        _ended_run(1, "TERMINATED", "FAILED", minutes_ago=10),
+        _ended_run(2, "TERMINATED", "TIMEDOUT", minutes_ago=59),
+        _ended_run(3, "INTERNAL_ERROR", "FAILED", minutes_ago=1),
+        # Too long ago, or not known to have ended.
+        _ended_run(4, "TERMINATED", "FAILED", minutes_ago=61),
+        _ended_run(5, "TERMINATED", "TIMEDOUT", minutes_ago=24 * 60),
+        _ended_run(6, "TERMINATED", "FAILED", minutes_ago=None),
+        # Ended in the last hour, but not as a failure.
+        _ended_run(7, "TERMINATED", "SUCCESS", minutes_ago=1),
+        _ended_run(8, "TERMINATED", "CANCELED", minutes_ago=1),
+        _ended_run(9, "TERMINATED", "SUCCESS_WITH_FAILURES", minutes_ago=1),
+        _ended_run(10, "SKIPPED", "", minutes_ago=1),
+        _ended_run(11, "RUNNING", "", minutes_ago=None),
+    ]
+    assert await _failed_card_value(runs) == 3
+
+
+@pytest.mark.asyncio
+async def test_failed_card_counts_whatever_is_failed_says_has_failed():
+    # No result state marks this run, so only is_failed can have counted it.
+    broken = _ended_run(1, "INTERNAL_ERROR", "", minutes_ago=5)
+    assert broken.is_failed
+
+    assert await _failed_card_value([broken]) == 1

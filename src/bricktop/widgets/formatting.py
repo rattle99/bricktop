@@ -10,6 +10,9 @@ from bricktop.services.databricks import ClusterRow
 
 DAY_SECONDS = 24 * 60 * 60
 
+# The most a state cell shows of a reason; the detail panel has the rest.
+REASON_WIDTH = 28
+
 
 def esc(value: object) -> str:
     """Return value as text that is safe to interpolate into a markup string."""
@@ -30,6 +33,29 @@ def esc(value: object) -> str:
 def cell(text: str, style: str = "") -> Text:
     """Return text as a table cell: shown literally, cropped instead of wrapped."""
     return Text(text, style=style, no_wrap=True)
+
+
+def state_cell(state: str, style: str, reason: str) -> Text:
+    """Return state as a table cell, with the reason after it in dim style.
+
+    A reason longer than REASON_WIDTH is cut to that width, "..." included.
+    """
+    if not reason:
+        return cell(state, style)
+    if len(reason) > REASON_WIDTH:
+        reason = reason[: REASON_WIDTH - 3] + "..."
+    # Each part carries its own style: a style on the cell as a whole would
+    # colour the reason too.
+    text = cell("")
+    text.append(state, style)
+    text.append(f" {reason}", "dim")
+    return text
+
+
+def join_texts(*texts: str) -> str:
+    """Return the texts that say something as one line, a repeated one once."""
+    lines = (" ".join(text.split()) for text in texts)
+    return " - ".join(dict.fromkeys(line for line in lines if line))
 
 
 def fmt_duration(seconds: int | None) -> str:

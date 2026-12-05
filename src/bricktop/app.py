@@ -44,8 +44,6 @@ THEMES = (
     "ansi-light",
 )
 
-FAILED_RESULT_STATES = frozenset({"FAILED", "TIMEDOUT", "INTERNAL_ERROR"})
-
 
 def _is_prod_host(host: str, patterns: list[str]) -> bool:
     if not host:
@@ -384,9 +382,7 @@ class BricktopApp(App):
         failed_recent = [
             r
             for r in rows
-            if r.result_state in FAILED_RESULT_STATES
-            and r.end_time_ms
-            and now_ms - r.end_time_ms <= ONE_HOUR_MS
+            if r.is_failed and r.end_time_ms and now_ms - r.end_time_ms <= ONE_HOUR_MS
         ]
         cards = self.query_one(StatCardRow)
         cards.push_runs(len(active))

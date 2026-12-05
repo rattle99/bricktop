@@ -14,6 +14,7 @@ import logging
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +55,29 @@ ACTIVE_LIFECYCLE_STATES = {
 }
 _ACTIVE_LIFECYCLE_VALUES = frozenset(s.value for s in ACTIVE_LIFECYCLE_STATES)
 
+# The states in which the API reports why a cluster was terminated.
+TERMINATED_CLUSTER_STATES = frozenset({"TERMINATING", "TERMINATED"})
+
+# Cluster states that are a step on the way to another one; the state message
+# says what the cluster is waiting for.
+CHANGING_CLUSTER_STATES = frozenset({"PENDING", "RESIZING", "RESTARTING"})
+
+# INTERNAL_ERROR is not among them: it is a lifecycle state, not a result.
+FAILED_RESULT_STATES = frozenset({"FAILED", "TIMEDOUT"})
+
+WAITING_LIFECYCLE_STATES = frozenset(
+    {"QUEUED", "BLOCKED", "WAITING_FOR_RETRY", "PENDING"}
+)
+
+
+def _first_text(*candidates: str) -> str:
+    """The first candidate that has text in it, on one line, single-spaced."""
+    for candidate in candidates:
+        line = " ".join(candidate.split())
+        if line:
+            return line
+    return ""
+
 
 @dataclass(frozen=True)
 class ClusterRow:
@@ -71,10 +95,32 @@ class ClusterRow:
     last_activity_ms: int | None
     source: str
     raw: Any
+    state_message: str = ""
+    termination_code: str = ""
+    termination_type: str = ""
 
     @property
     def is_alive(self) -> bool:
         return self.state in ALIVE_CLUSTER_STATES
+
+    @property
+    def is_unhealthy(self) -> bool:
+        if self.state == "ERROR":
+            return True
+        # A normal end, such as INACTIVITY or USER_REQUEST, has type SUCCESS.
+        return (
+            self.state in TERMINATED_CLUSTER_STATES
+            and self.termination_type not in {"", "SUCCESS"}
+        )
+
+    @property
+    def reason(self) -> str:
+        """Why the cluster is unhealthy or still changing state; else empty."""
+        if self.is_unhealthy:
+            return _first_text(self.termination_code, self.state_message)
+        if self.state in CHANGING_CLUSTER_STATES:
+            return _first_text(self.state_message)
+        return ""
 
     @property
     def uptime_seconds(self) -> int | None:
@@ -113,6 +159,10 @@ class RunRow:
     run_page_url: str
     creator: str
     raw: Any
+    state_message: str = ""
+    queue_reason: str = ""
+    termination_code: str = ""
+    termination_message: str = ""
 
     @property
     def duration_seconds(self) -> int | None:
@@ -124,6 +174,26 @@ class RunRow:
     @property
     def is_active(self) -> bool:
         return self.lifecycle_state in _ACTIVE_LIFECYCLE_VALUES
+
+    @property
+    def is_failed(self) -> bool:
+        return (
+            self.result_state in FAILED_RESULT_STATES
+            or self.lifecycle_state == "INTERNAL_ERROR"
+        )
+
+    @property
+    def is_waiting(self) -> bool:
+        return self.lifecycle_state in WAITING_LIFECYCLE_STATES
+
+    @property
+    def reason(self) -> str:
+        """Why the run failed or what it is waiting for; else empty."""
+        if self.is_failed:
+            return _first_text(self.termination_code, self.state_message)
+        if self.is_waiting:
+            return _first_text(self.queue_reason, self.state_message)
+        return ""
 
 
 @dataclass(frozen=True)
@@ -253,6 +323,11 @@ def _source_str(source: ClusterSource | None) -> str:
     return source.value if isinstance(source, ClusterSource) else str(source)
 
 
+def _enum_str(value: Enum | None) -> str:
+    # The SDK parses a value its enum does not know to None.
+    return value.value if isinstance(value, Enum) else ""
+
+
 def to_cluster_row(
     c: ClusterDetails, last_activity_ms: int | None = None
 ) -> ClusterRow:
@@ -265,6 +340,7 @@ def to_cluster_row(
     # clusters carry it in num_workers. Single-node clusters have no executors.
     executors = c.executors if not getattr(c, "is_single_node", False) else None
     current_workers = len(executors) if executors else int(c.num_workers or 0)
+    termination = c.termination_reason
     return ClusterRow(
         cluster_id=c.cluster_id or "",
         name=c.cluster_name or "(unnamed)",
@@ -280,6 +356,9 @@ def to_cluster_row(
         last_activity_ms=last_activity_ms,
         source=_source_str(c.cluster_source),
         raw=c,
+        state_message=c.state_message or "",
+        termination_code=_enum_str(termination.code) if termination else "",
+        termination_type=_enum_str(termination.type) if termination else "",
     )
 
 
@@ -301,8 +380,19 @@ def _result_str(s: RunResultState | None) -> str:
     return s.value if isinstance(s, RunResultState) else str(s)
 
 
+def _queue_reason(r: BaseRun | Run) -> str:
+    """Why the run is queued: the state's text, else what the status carries."""
+    if r.state is not None and r.state.queue_reason:
+        return r.state.queue_reason
+    queue = r.status.queue_details if r.status is not None else None
+    if queue is None:
+        return ""
+    return queue.message or _enum_str(queue.code)
+
+
 def to_run_row(r: BaseRun | Run) -> RunRow:
     state = r.state
+    termination = r.status.termination_details if r.status else None
     cluster_id = r.cluster_instance.cluster_id if r.cluster_instance else None
     trigger = ""
     if r.trigger is not None:
@@ -324,6 +414,10 @@ def to_run_row(r: BaseRun | Run) -> RunRow:
         run_page_url=r.run_page_url or "",
         creator=r.creator_user_name or getattr(r, "run_as_user_name", "") or "",
         raw=r,
+        state_message=(state.state_message or "") if state else "",
+        queue_reason=_queue_reason(r),
+        termination_code=_enum_str(termination.code) if termination else "",
+        termination_message=(termination.message or "") if termination else "",
     )
 
 

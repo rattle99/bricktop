@@ -79,12 +79,15 @@ WRAPPER_KEYS = {
 
 
 def _cli_client(
-    monkeypatch, wrapped: bool = True, clusters: list[dict[str, Any]] | None = None
+    monkeypatch,
+    wrapped: bool = True,
+    clusters: list[dict[str, Any]] | None = None,
+    runs: list[dict[str, Any]] | None = None,
 ) -> CliDatabricksClient:
     """A CLI client whose subprocess prints the fixtures."""
     answers: dict[str, Any] = {
         "clusters list": [CLUSTER] if clusters is None else clusters,
-        "jobs list-runs": [RUN],
+        "jobs list-runs": [RUN] if runs is None else runs,
         "clusters events": [EVENT],
     }
     if wrapped:
@@ -99,17 +102,23 @@ def _cli_client(
     return CliDatabricksClient(cli_path="databricks")
 
 
-def _sdk_client(monkeypatch) -> DatabricksClient:
+def _sdk_client(
+    monkeypatch,
+    clusters: list[dict[str, Any]] | None = None,
+    runs: list[dict[str, Any]] | None = None,
+) -> DatabricksClient:
     """A DatabricksClient over a fake workspace that serves the fixtures."""
+    clusters = [CLUSTER] if clusters is None else clusters
+    runs = [RUN] if runs is None else runs
     workspace = SimpleNamespace(
         config=SimpleNamespace(host="https://dbc.example", workspace_id=None),
         current_user=SimpleNamespace(me=lambda: SimpleNamespace(user_name=ME)),
-        api_client=SimpleNamespace(do=lambda *_a, **_kw: {"clusters": [CLUSTER]}),
+        api_client=SimpleNamespace(do=lambda *_a, **_kw: {"clusters": clusters}),
         clusters=SimpleNamespace(
             events=lambda cluster_id, limit: iter([ClusterEvent.from_dict(EVENT)]),
         ),
         jobs=SimpleNamespace(
-            list_runs=lambda **_kwargs: iter([BaseRun.from_dict(RUN)]),
+            list_runs=lambda **_kwargs: iter(BaseRun.from_dict(r) for r in runs),
         ),
     )
     monkeypatch.setattr(databricks_mod, "Config", lambda **kwargs: kwargs)
@@ -145,6 +154,9 @@ def test_cluster_row_is_the_same_on_both_transports(monkeypatch, wrapped):
         "last_restarted_ms": 1_700_000_500_000,
         "last_activity_ms": 1_700_000_900_000,
         "source": "UI",
+        "state_message": "",
+        "termination_code": "",
+        "termination_type": "",
     }
 
 
@@ -172,6 +184,189 @@ def test_run_row_is_the_same_on_both_transports(monkeypatch, wrapped):
         "trigger": "PERIODIC",
         "run_page_url": "https://dbc.example/#job/42/run/884213",
         "creator": ME,
+        "state_message": "",
+        "queue_reason": "",
+        "termination_code": "",
+        "termination_message": "",
+    }
+
+
+LAUNCH_FAILURE = "Cluster terminated. Reason: Cloud provider launch failure"
+
+
+@pytest.mark.parametrize(
+    ("fields", "state_message", "termination_code", "termination_type"),
+    [
+        (
+            {
+                "state": "TERMINATED",
+                "state_message": LAUNCH_FAILURE,
+                "termination_reason": {
+                    "code": "CLOUD_PROVIDER_LAUNCH_FAILURE",
+                    "type": "CLOUD_FAILURE",
+                    "parameters": {"aws_api_error_code": "Unsupported"},
+                },
+            },
+            LAUNCH_FAILURE,
+            "CLOUD_PROVIDER_LAUNCH_FAILURE",
+            "CLOUD_FAILURE",
+        ),
+        (
+            {
+                "state": "TERMINATED",
+                "termination_reason": {"code": "INACTIVITY", "type": "SUCCESS"},
+            },
+            "",
+            "INACTIVITY",
+            "SUCCESS",
+        ),
+        (
+            {"state": "PENDING", "state_message": "Finding instances"},
+            "Finding instances",
+            "",
+            "",
+        ),
+        (
+            {"termination_reason": {"code": "NOT_A_CODE", "type": "NOT_A_TYPE"}},
+            "",
+            "",
+            "",
+        ),
+        ({"termination_reason": {"code": "USER_REQUEST"}}, "", "USER_REQUEST", ""),
+        ({"termination_reason": {"type": "CLIENT_ERROR"}}, "", "", "CLIENT_ERROR"),
+        ({"termination_reason": {}}, "", "", ""),
+    ],
+)
+def test_cluster_state_message_and_termination_reason_reach_the_row(
+    monkeypatch, fields, state_message, termination_code, termination_type
+):
+    cluster = {**CLUSTER, **fields}
+
+    cli_rows = _cli_client(monkeypatch, clusters=[cluster]).fetch_all_purpose_clusters()
+    sdk_rows = _sdk_client(monkeypatch, clusters=[cluster]).fetch_all_purpose_clusters()
+    mapped = cluster_row_from_json(cluster)
+
+    assert [_fields(r) for r in cli_rows] == [_fields(mapped)]
+    assert [_fields(r) for r in sdk_rows] == [_fields(mapped)]
+    assert mapped.state_message == state_message
+    assert mapped.termination_code == termination_code
+    assert mapped.termination_type == termination_type
+
+
+WORKLOAD_FAILED = "Workload failed, see run output for details"
+QUEUED_BY_STATE = "Queued due to reaching maximum concurrent runs of 1."
+QUEUED_BY_STATUS = "The run was queued: the job has 1 active run."
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        (
+            {
+                "state": {
+                    "life_cycle_state": "TERMINATED",
+                    "result_state": "FAILED",
+                    "state_message": WORKLOAD_FAILED,
+                },
+                "status": {
+                    "state": "TERMINATED",
+                    "termination_details": {
+                        "code": "RUN_EXECUTION_ERROR",
+                        "type": "CLIENT_ERROR",
+                        "message": "Task etl failed",
+                    },
+                },
+            },
+            {
+                "state_message": WORKLOAD_FAILED,
+                "termination_code": "RUN_EXECUTION_ERROR",
+                "termination_message": "Task etl failed",
+            },
+        ),
+        (
+            {
+                "state": {
+                    "life_cycle_state": "QUEUED",
+                    "queue_reason": QUEUED_BY_STATE,
+                },
+                "status": {
+                    "state": "QUEUED",
+                    "queue_details": {
+                        "code": "MAX_CONCURRENT_RUNS_REACHED",
+                        "message": QUEUED_BY_STATUS,
+                    },
+                },
+            },
+            {"queue_reason": QUEUED_BY_STATE},
+        ),
+        (
+            {
+                "state": {"life_cycle_state": "QUEUED"},
+                "status": {
+                    "queue_details": {
+                        "code": "MAX_CONCURRENT_RUNS_REACHED",
+                        "message": QUEUED_BY_STATUS,
+                    },
+                },
+            },
+            {"queue_reason": QUEUED_BY_STATUS},
+        ),
+        (
+            {
+                "state": {"life_cycle_state": "QUEUED", "queue_reason": ""},
+                "status": {"queue_details": {"code": "ACTIVE_RUNS_LIMIT_REACHED"}},
+            },
+            {"queue_reason": "ACTIVE_RUNS_LIMIT_REACHED"},
+        ),
+        (
+            {
+                "state": {"life_cycle_state": "QUEUED"},
+                "status": {"queue_details": {"code": "NOT_A_CODE"}},
+            },
+            {},
+        ),
+        (
+            {
+                "status": {
+                    "termination_details": {
+                        "code": "NOT_A_CODE",
+                        "type": "NOT_A_TYPE",
+                        "message": "Task etl failed",
+                    },
+                },
+            },
+            {"termination_message": "Task etl failed"},
+        ),
+        (
+            {"status": {"termination_details": {"code": "DRIVER_ERROR"}}},
+            {"termination_code": "DRIVER_ERROR"},
+        ),
+        ({"status": {"state": "TERMINATED"}}, {}),
+        ({"state": None}, {}),
+    ],
+)
+def test_run_state_message_queue_reason_and_status_reach_the_row(
+    monkeypatch, fields, expected
+):
+    run = {**RUN, **fields}
+
+    cli_rows = _cli_client(monkeypatch, runs=[run]).fetch_my_runs()
+    sdk_rows = _sdk_client(monkeypatch, runs=[run]).fetch_my_runs()
+    mapped = to_run_row(BaseRun.from_dict(run))
+
+    assert [_fields(r) for r in cli_rows] == [_fields(mapped)]
+    assert [_fields(r) for r in sdk_rows] == [_fields(mapped)]
+    assert {
+        "state_message": mapped.state_message,
+        "queue_reason": mapped.queue_reason,
+        "termination_code": mapped.termination_code,
+        "termination_message": mapped.termination_message,
+    } == {
+        "state_message": "",
+        "queue_reason": "",
+        "termination_code": "",
+        "termination_message": "",
+        **expected,
     }
 
 

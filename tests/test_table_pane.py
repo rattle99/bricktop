@@ -655,3 +655,311 @@ async def test_workspace_text_cells_do_not_wrap():
             texts = [c for c in row if isinstance(c, Text)]
             assert len(texts) == 2
             assert all(text.no_wrap for text in texts)
+
+
+FINDING = "Finding instances for new nodes, acquiring more instances if necessary"
+QUEUED = "Queued due to reaching maximum concurrent runs of 1."
+WORKLOAD_FAILED = "Workload failed, see run output for details"
+BRACKETED = "[Errno 61] Connection refused [/b]"
+
+
+def _parts(text: Text) -> list[tuple[str, str]]:
+    """The styled parts of a cell, each as its text and its style."""
+    return [(text.plain[s.start : s.end], str(s.style)) for s in text.spans]
+
+
+@pytest.mark.parametrize(
+    ("row", "shown", "style"),
+    [
+        (ALPHA, "RUNNING", "bold green"),
+        (dataclasses.replace(ALPHA, state_message="Started"), "RUNNING", "bold green"),
+        (DELTA, "TERMINATED", "dim"),
+        (
+            dataclasses.replace(
+                DELTA, termination_type="SUCCESS", termination_code="INACTIVITY"
+            ),
+            "TERMINATED",
+            "dim",
+        ),
+    ],
+)
+def test_cluster_state_cell_without_a_reason_is_the_state_alone(row, shown, style):
+    state = ClustersPane().cells(row)[1]
+
+    assert (state.plain, state.style, state.spans) == (shown, style, [])
+
+
+@pytest.mark.parametrize(
+    ("row", "state", "style", "reason"),
+    [
+        (
+            dataclasses.replace(
+                ALPHA, state="PENDING", state_message="Finding instances"
+            ),
+            "PENDING",
+            "yellow",
+            "Finding instances",
+        ),
+        (
+            dataclasses.replace(ALPHA, state="RESIZING", state_message=FINDING),
+            "RESIZING",
+            "yellow",
+            "Finding instances for new...",
+        ),
+        (
+            dataclasses.replace(
+                DELTA,
+                termination_type="CLOUD_FAILURE",
+                termination_code="DRIVER_UNREACHABLE",
+                state_message=FINDING,
+            ),
+            "TERMINATED",
+            "dim",
+            "DRIVER_UNREACHABLE",
+        ),
+        (
+            dataclasses.replace(ALPHA, state="ERROR", state_message=BRACKETED),
+            "ERROR",
+            "bold red",
+            "[Errno 61] Connection ref...",
+        ),
+    ],
+)
+def test_cluster_state_cell_shows_the_reason_dimmed_after_the_state(
+    row, state, style, reason
+):
+    made = ClustersPane().cells(row)[1]
+
+    assert made.plain == f"{state} {reason}"
+    assert _parts(made) == [(state, style), (f" {reason}", "dim")]
+    assert (made.style, made.no_wrap) == ("", True)
+
+
+def _run_with(lifecycle_state: str, result_state: str = "", **fields: str) -> RunRow:
+    row = _run(7, lifecycle_state)
+    return dataclasses.replace(row, result_state=result_state, **fields)
+
+
+@pytest.mark.parametrize(
+    ("row", "shown", "style"),
+    [
+        (_run_with("RUNNING", state_message="In run"), "RUNNING", "bold green"),
+        (
+            _run_with("TERMINATED", "SUCCESS", termination_code="SUCCESS"),
+            "SUCCESS",
+            "green",
+        ),
+        (
+            _run_with("TERMINATED", "CANCELED", state_message="Run cancelled."),
+            "CANCELED",
+            "dim",
+        ),
+        (_run_with("TERMINATED", "FAILED"), "FAILED", "bold red"),
+        (_run_with("QUEUED"), "QUEUED", "yellow"),
+    ],
+)
+def test_run_state_cell_without_a_reason_is_the_state_alone(row, shown, style):
+    state = RunsPane().cells(row)[0]
+
+    assert (state.plain, state.style, state.spans) == (shown, style, [])
+
+
+@pytest.mark.parametrize(
+    ("row", "state", "style", "reason"),
+    [
+        (
+            _run_with(
+                "TERMINATED",
+                "FAILED",
+                termination_code="RUN_EXECUTION_ERROR",
+                termination_message=BRACKETED,
+                state_message=WORKLOAD_FAILED,
+            ),
+            "FAILED",
+            "bold red",
+            "RUN_EXECUTION_ERROR",
+        ),
+        (
+            _run_with("TERMINATED", "TIMEDOUT", state_message=WORKLOAD_FAILED),
+            "TIMEDOUT",
+            "red",
+            "Workload failed, see run ...",
+        ),
+        (
+            _run_with("INTERNAL_ERROR", termination_code="CLUSTER_ERROR"),
+            "INTERNAL_ERROR",
+            "bold red",
+            "CLUSTER_ERROR",
+        ),
+        (
+            _run_with("QUEUED", queue_reason=QUEUED),
+            "QUEUED",
+            "yellow",
+            "Queued due to reaching ma...",
+        ),
+        (
+            _run_with("PENDING", state_message="Waiting for cluster"),
+            "PENDING",
+            "yellow",
+            "Waiting for cluster",
+        ),
+        (
+            _run_with("BLOCKED", state_message=BRACKETED),
+            "BLOCKED",
+            "yellow",
+            "[Errno 61] Connection ref...",
+        ),
+    ],
+)
+def test_run_state_cell_shows_the_reason_dimmed_after_the_state(
+    row, state, style, reason
+):
+    made = RunsPane().cells(row)[0]
+
+    assert made.plain == f"{state} {reason}"
+    assert _parts(made) == [(state, style), (f" {reason}", "dim")]
+    assert (made.style, made.no_wrap) == ("", True)
+
+
+@pytest.mark.parametrize(
+    ("reason", "shown"),
+    [
+        ("x" * 27, "x" * 27),
+        ("x" * 28, "x" * 28),
+        ("x" * 29, "x" * 25 + "..."),
+        ("x" * 300, "x" * 25 + "..."),
+    ],
+)
+def test_state_cell_cuts_a_reason_longer_than_28_characters(reason, shown):
+    cluster = dataclasses.replace(ALPHA, state="PENDING", state_message=reason)
+    run = _run_with("QUEUED", queue_reason=reason)
+
+    assert ClustersPane().cells(cluster)[1].plain == f"PENDING {shown}"
+    assert RunsPane().cells(run)[0].plain == f"QUEUED {shown}"
+    assert len(shown) <= 28
+    # Only the cell is cut; the row keeps the whole reason.
+    assert (cluster.reason, run.reason) == (reason, reason)
+
+
+def _lines_after(detail: list[str], label: str) -> list[str]:
+    """The why and terminated lines of a panel, which follow the label line."""
+    start = next(i for i, line in enumerate(detail) if line.startswith(label)) + 1
+    told = [line for line in detail if line.startswith(("why:", "terminated:"))]
+    assert detail[start : start + len(told)] == told
+    return told
+
+
+@pytest.mark.asyncio
+async def test_cluster_panel_says_why_and_a_normal_end_is_not_a_problem():
+    failed = dataclasses.replace(
+        _cluster("c-failed", "failed", "TERMINATED"),
+        termination_type="CLOUD_FAILURE",
+        termination_code="DRIVER_UNREACHABLE",
+        state_message=f"Driver is down:\n\n  {BRACKETED}",
+    )
+    error = dataclasses.replace(
+        _cluster("c-error", "error", "ERROR"), state_message=BRACKETED
+    )
+    pending = dataclasses.replace(
+        _cluster("c-pending", "pending", "PENDING"), state_message=FINDING
+    )
+    idle = dataclasses.replace(
+        _cluster("c-idle", "idle", "TERMINATED"),
+        termination_type="SUCCESS",
+        termination_code="INACTIVITY",
+        state_message="Inactive cluster terminated (inactive for 120 minutes).",
+    )
+    stopping = dataclasses.replace(
+        _cluster("c-stopping", "stopping", "TERMINATING"),
+        termination_type="SUCCESS",
+        termination_code="USER_REQUEST",
+    )
+    rows = [
+        (failed, [f"why: DRIVER_UNREACHABLE - Driver is down: {BRACKETED}"]),
+        (error, [f"why: {BRACKETED}"]),
+        (pending, [f"why: {FINDING}"]),
+        (idle, ["terminated: INACTIVITY"]),
+        (stopping, ["terminated: USER_REQUEST"]),
+        (_cluster("c-off", "off", "TERMINATED"), []),
+        (dataclasses.replace(ALPHA, state_message="Started"), []),
+        # Only an ended cluster is told by its termination code.
+        (dataclasses.replace(BETA, termination_code="INACTIVITY"), []),
+    ]
+    pane = ClustersPane()
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        pane.update_rows([row for row, _ in rows])
+        await _settle(pilot)
+        table = _table(pane)
+        assert _row(pane, "c-failed")[1] == "TERMINATED DRIVER_UNREACHABLE"
+        assert _row(pane, "c-pending")[1] == "PENDING Finding instances for new..."
+        assert _row(pane, "c-idle")[1] == "TERMINATED"
+        assert "TERMINATED DRIVER_UNREACHABLE" in _shown(table)
+        assert "ERROR [Errno 61] Connection ref..." in _shown(table)
+
+        for row, told in rows:
+            table.move_cursor(row=table.get_row_index(row.cluster_id))
+            await _settle(pilot)
+            detail = _detail(pane)
+            assert detail[0] == row.name
+            assert _lines_after(detail, "state:") == told
+
+
+@pytest.mark.asyncio
+async def test_run_panel_says_why_a_run_failed_or_is_waiting():
+    failed = _run_with(
+        "TERMINATED",
+        "FAILED",
+        termination_code="RUN_EXECUTION_ERROR",
+        termination_message=f"Task etl failed:\n  {BRACKETED}",
+        state_message=WORKLOAD_FAILED,
+    )
+    # The status and the state of a run can carry the same message.
+    repeated = _run_with(
+        "INTERNAL_ERROR",
+        "FAILED",
+        termination_code="CLUSTER_ERROR",
+        termination_message=WORKLOAD_FAILED,
+        state_message=WORKLOAD_FAILED,
+    )
+    timed_out = _run_with("TERMINATED", "TIMEDOUT", termination_message=BRACKETED)
+    queued = _run_with("QUEUED", queue_reason=QUEUED, state_message="Waiting")
+    running = _run_with("RUNNING", state_message="In run", queue_reason=QUEUED)
+    told_by_run = [
+        (
+            failed,
+            [
+                f"why: RUN_EXECUTION_ERROR - Task etl failed: {BRACKETED}"
+                f" - {WORKLOAD_FAILED}"
+            ],
+        ),
+        (repeated, [f"why: CLUSTER_ERROR - {WORKLOAD_FAILED}"]),
+        (timed_out, [f"why: {BRACKETED}"]),
+        (queued, [f"why: {QUEUED} - Waiting"]),
+        (_run_with("PENDING", state_message=BRACKETED), [f"why: {BRACKETED}"]),
+        (_run_with("TERMINATED", "FAILED"), []),
+        (_run_with("BLOCKED"), []),
+        (running, []),
+        (_run_with("TERMINATED", "SUCCESS", termination_code="SUCCESS"), []),
+        (_run_with("TERMINATED", "CANCELED", state_message="Run cancelled."), []),
+    ]
+    rows = [
+        (dataclasses.replace(row, run_id=run_id), told)
+        for run_id, (row, told) in enumerate(told_by_run, start=1)
+    ]
+    pane = RunsPane()
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        pane.update_rows([row for row, _ in rows])
+        await _settle(pilot)
+        table = _table(pane)
+        assert _row(pane, "1")[0] == "FAILED RUN_EXECUTION_ERROR"
+        assert _row(pane, "4")[0] == "QUEUED Queued due to reaching ma..."
+        assert _row(pane, "9")[0] == "SUCCESS"
+        assert "FAILED RUN_EXECUTION_ERROR" in _shown(table)
+        assert "PENDING [Errno 61] Connection ref..." in _shown(table)
+
+        for row, told in rows:
+            table.move_cursor(row=table.get_row_index(str(row.run_id)))
+            await _settle(pilot)
+            detail = _detail(pane)
+            assert f"run_id: {row.run_id}" in detail
+            assert _lines_after(detail, "result:") == told

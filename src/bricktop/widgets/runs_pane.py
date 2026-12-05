@@ -5,7 +5,15 @@ from __future__ import annotations
 from rich.text import Text
 
 from bricktop.services.databricks import RunRow
-from bricktop.widgets.formatting import cell, esc, fmt_ago, fmt_duration, fmt_started
+from bricktop.widgets.formatting import (
+    cell,
+    esc,
+    fmt_ago,
+    fmt_duration,
+    fmt_started,
+    join_texts,
+    state_cell,
+)
 from bricktop.widgets.table_pane import TablePane
 
 LIFECYCLE_STYLE = {
@@ -34,10 +42,24 @@ RESULT_STYLE = {
 }
 
 
-def _state_text(lifecycle: str, result: str) -> Text:
+def _state_text(row: RunRow) -> Text:
+    lifecycle, result = row.lifecycle_state, row.result_state
     if lifecycle in {"TERMINATED", "INTERNAL_ERROR"} and result:
-        return cell(result, RESULT_STYLE.get(result, ""))
-    return cell(lifecycle, LIFECYCLE_STYLE.get(lifecycle, ""))
+        return state_cell(result, RESULT_STYLE.get(result, ""), row.reason)
+    return state_cell(lifecycle, LIFECYCLE_STYLE.get(lifecycle, ""), row.reason)
+
+
+def _reason_lines(row: RunRow) -> list[str]:
+    """The detail line on why the run failed or is waiting; none otherwise."""
+    if row.is_failed:
+        why = join_texts(
+            row.termination_code, row.termination_message, row.state_message
+        )
+    elif row.is_waiting:
+        why = join_texts(row.queue_reason, row.state_message)
+    else:
+        why = ""
+    return [f"why: {esc(why)}"] if why else []
 
 
 class RunsPane(TablePane[RunRow]):
@@ -56,7 +78,7 @@ class RunsPane(TablePane[RunRow]):
 
     def cells(self, row: RunRow) -> tuple:
         return (
-            _state_text(row.lifecycle_state, row.result_state),
+            _state_text(row),
             cell(row.run_name or "(unnamed)"),
             fmt_ago(row.start_time_ms),
             fmt_duration(row.duration_seconds),
@@ -76,6 +98,7 @@ class RunsPane(TablePane[RunRow]):
                     f"job_id: {esc(row.job_id or '-')}",
                     f"lifecycle: {esc(row.lifecycle_state)}",
                     f"result: {esc(row.result_state or '-')}",
+                    *_reason_lines(row),
                     f"started: {fmt_started(row.start_time_ms)}",
                     f"duration: {fmt_duration(row.duration_seconds)}",
                     (
