@@ -1,4 +1,9 @@
-"""Dashboard tab: 2x2 grid with cluster summary, run summary, and activity feed."""
+"""Dashboard tab: cluster summary, run summary, and activity feed.
+
+On a wide screen the two summaries are side by side and the feed spans the
+width below them. On a narrow one the three are stacked in one column.
+bricktop.tcss has both layouts.
+"""
 
 from __future__ import annotations
 

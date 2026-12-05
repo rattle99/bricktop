@@ -39,6 +39,7 @@ from bricktop.widgets.formatting import esc
 from bricktop.widgets.header_bar import HeaderBar
 from bricktop.widgets.runs_pane import RunsPane
 from bricktop.widgets.stat_cards import StatCardRow
+from bricktop.widgets.table_pane import TablePane
 
 log = logging.getLogger(__name__)
 
@@ -136,6 +137,9 @@ class BricktopApp(App):
             key=lambda r: str(r.run_id), state=lambda r: r.lifecycle_state
         )
         self._error_toast_seen: set[str] = set()
+        # What the banner says of each source (identity, clusters, runs,
+        # setup) whose last attempt failed, the most recent failure last.
+        self._errors: dict[str, str] = {}
         self.refresh_seconds = max(
             cfg.MIN_REFRESH_SECONDS,
             min(cfg.MAX_REFRESH_SECONDS, config.ui.refresh_seconds),
@@ -281,8 +285,8 @@ class BricktopApp(App):
             if not self._shutting_down():
                 raise
 
-    def _report_error(self, scope: str, exc: BaseException) -> None:
-        self.call_from_thread(self._apply_error, scope, _short_error(exc))
+    def _report_error(self, source: str, exc: BaseException) -> None:
+        self.call_from_thread(self._apply_error, source, _short_error(exc))
 
     @work(exclusive=True, thread=True, group="connect")
     def _build_client(self) -> None:
@@ -305,7 +309,7 @@ class BricktopApp(App):
             return self._client.me()
         except Exception as exc:  # noqa: BLE001
             log.exception("me fetch failed")
-            self._report_error("me", exc)
+            self._report_error("identity", exc)
             return None
 
     @work(exclusive=True, thread=True, group="me")
@@ -380,7 +384,7 @@ class BricktopApp(App):
     def _apply_client(self, client: Client) -> None:
         self._connecting = False
         self._client = client
-        self.last_error = ""
+        self._set_error("setup", None)
         self._show_host(client.host or self._config.workspace.host)
         # The auto client starts on the CLI when the SDK client cannot be built,
         # and says so through active_transport instead of the callback.
@@ -392,20 +396,35 @@ class BricktopApp(App):
         self._reset_timer()
         self.refresh_now()
 
+    def _set_error(self, source: str, text: str | None) -> None:
+        """Keep text as the error of source; None drops it, for a success.
+
+        The banner shows the most recent of the errors kept, so a source that
+        succeeds takes no error off it but its own.
+        """
+        # Dropped first, so that a source failing again is the most recent.
+        self._errors.pop(source, None)
+        if text is not None:
+            self._errors[source] = text
+        self.last_error = next(reversed(self._errors.values()), "")
+
     def _apply_setup_error(self, message: str) -> None:
         self._connecting = False
-        self.last_error = f"setup: {message}"
+        self._set_error("setup", f"setup: {message}")
 
-    def _apply_error(self, scope: str, message: str) -> None:
-        self.last_error = f"{scope}: {message}"
-        key = f"{scope}::{message}"
+    def _apply_error(self, source: str, message: str) -> None:
+        reason = message.rstrip(".")
+        self._set_error(
+            source, f"Could not refresh {source}: {reason}. Showing the last data."
+        )
+        key = f"{source}::{message}"
         if key in self._error_toast_seen:
             return
         self._error_toast_seen.add(key)
         try:
             self.notify(
                 message,
-                title=f"{scope} fetch failed",
+                title=f"{source} fetch failed",
                 severity="error",
                 timeout=10,
                 markup=False,
@@ -414,13 +433,13 @@ class BricktopApp(App):
             pass
 
     def _apply_me(self, user_name: str) -> None:
+        self._set_error("identity", None)
         if not user_name:
             return
         self.query_one(HeaderBar).user_name = user_name
-        if self.last_error:
-            self.last_error = ""
 
     def _apply_clusters(self, rows: list[ClusterRow], me: str) -> None:
+        self._set_error("clusters", None)
         self._scope = dataclasses.replace(self._scope, me=me)
         self._clusters = rows
         self._show_clusters(rows)
@@ -434,7 +453,7 @@ class BricktopApp(App):
         cards.push_clusters(len(alive))
         cards.push_workers(sum(r.workers for r in alive))
 
-        self.query_one(ClustersPane).update_rows(rows)
+        self.query_one(ClustersPane).update_rows(rows, self._scope.name)
         self.query_one(DashboardPane).update_clusters(rows)
 
         now_ms = int(time.time() * 1000)
@@ -450,6 +469,7 @@ class BricktopApp(App):
 
     def _apply_runs(self, result: RunsResult, rows: list[RunRow], scope: Scope) -> None:
         """Take a fetch of the runs: rows are those of result in scope, settled."""
+        self._set_error("runs", None)
         if scope.name != self._scope.name:
             # Fetched for the scope before a change. The refresh that change
             # started brings the rows of this one.
@@ -472,7 +492,7 @@ class BricktopApp(App):
         cards.push_runs(len(active))
         cards.push_failed(len(failed_recent))
 
-        self.query_one(RunsPane).update_rows(rows)
+        self.query_one(RunsPane).update_rows(rows, self._scope.name)
         self.query_one(DashboardPane).update_runs(rows)
 
         labels = run_labels(rows)
@@ -548,6 +568,17 @@ class BricktopApp(App):
             # a kept filter input, and focusing it switches back to its tab.
             self.set_focus(None)
         tabs.active = tab_id
+
+    def on_tabbed_content_tab_activated(
+        self, event: TabbedContent.TabActivated
+    ) -> None:
+        """Give the focus to the table of the tab that came up, if it has one."""
+        # The pane showing now: after two quick switches that is not the pane
+        # of the event, and focusing a hidden table switches back to its tab.
+        showing = event.tabbed_content.active_pane
+        if showing is not None:
+            for pane in showing.query(TablePane):
+                pane.focus_table()
 
     def action_open_selected(self) -> None:
         row = self._selected_row()

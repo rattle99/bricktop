@@ -130,16 +130,22 @@ class ClusterRow:
         return ""
 
     @property
-    def uptime_seconds(self) -> int | None:
+    def started_ms(self) -> int | None:
+        """When an alive cluster last started; None when it is unknown."""
         if not self.is_alive:
             return None
         # start_time is the cluster's creation timestamp, not its current-run
         # start. For long-lived clusters that were restarted recently, the
         # restart time is the right anchor.
         anchor = max(self.start_time_ms or 0, self.last_restarted_ms or 0)
-        if anchor <= 0:
+        return anchor if anchor > 0 else None
+
+    @property
+    def uptime_seconds(self) -> int | None:
+        started = self.started_ms
+        if started is None:
             return None
-        return max(0, int(time.time()) - anchor // 1000)
+        return max(0, int(time.time()) - started // 1000)
 
     @property
     def idle_seconds(self) -> int | None:

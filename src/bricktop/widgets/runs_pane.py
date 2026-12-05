@@ -7,6 +7,7 @@ from textual.app import ComposeResult
 from textual.widgets import Static
 
 from bricktop.services.databricks import RunRow
+from bricktop.services.runs import RUN_WINDOW_MS
 from bricktop.widgets.formatting import (
     cell,
     esc,
@@ -73,6 +74,7 @@ class RunsPane(TablePane[RunRow]):
     detail_id = "runs-detail"
     detail_content_id = "run-detail-content"
     empty_label = "Select a run"
+    rows_label = f"runs in the last {RUN_WINDOW_MS // 3_600_000} hours"
 
     def above_table(self) -> ComposeResult:
         note = Static(f"[dim]{TRUNCATED_NOTE}[/dim]", id="runs-truncated", markup=True)

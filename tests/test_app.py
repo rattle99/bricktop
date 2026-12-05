@@ -157,10 +157,8 @@ async def test_key_3_opens_the_tab_called_runs():
         assert labels == ["Dashboard", "Clusters", "Runs", "Activity"]
         assert app.active_bindings["3"].binding.description == "Runs"
 
-        focused = app.focused
         await pilot.press("3")
         await _eventually(lambda: tabs.active == "tab-runs")
-        assert focused is not None and app.focused is focused
         assert tabs.active_pane.query_one(RunsPane).id == "runs"
     assert "Dashboard / Clusters / Runs / Activity" in HELP_BODY
 
@@ -181,6 +179,9 @@ async def test_slash_focuses_the_filter_of_the_tab_and_keys_are_typed_into_it(
         tabs = app.query_one(TabbedContent)
         await pilot.press(tab_key)
         active = tabs.active
+        # The tab comes up with the focus on its table.
+        table = app.query_one(pane_type).query_one(DataTable)
+        await _eventually(lambda: app.focused is table)
         await pilot.press("slash", "q", "1")
         box = app.query_one(pane_type).query_one(Input)
         assert app.focused is box
@@ -731,9 +732,43 @@ async def test_fetch_error_banner_has_no_retry_hint():
     app = BricktopApp(config=config, client_factory=UnknownUserStubClient)
     async with app.run_test(size=(140, 40)):
         await _eventually(lambda: app.last_error)
+        banner = str(app.query_one("#error-banner", Static).visual)
+        assert "identity: who are you" in banner
+        assert "press r" not in banner
+
+
+class NoClustersStubClient(StubClient):
+    """Fails every clusters fetch until failing is cleared."""
+
+    failing = True
+
+    def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
+        if self.failing:
+            raise RuntimeError("no route")
+        return super().fetch_all_purpose_clusters()
+
+
+@pytest.mark.asyncio
+async def test_error_stays_on_the_banner_until_its_own_source_succeeds():
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    client = NoClustersStubClient()
+    app = BricktopApp(config=config, client_factory=lambda **_: client)
+    async with app.run_test(size=(140, 40)) as pilot:
         banner = app.query_one("#error-banner", Static)
-        assert app.last_error == "me: who are you"
-        assert str(banner.visual).startswith("! me: who are you  see `bricktop doctor`")
+        runs = app.query_one("#runs-table", DataTable)
+        await _eventually(lambda: app.last_error and runs.row_count)
+        # The identity fetch can land before the failure; this one is after it.
+        app._apply_me("me@example.com")
+        assert banner.has_class("visible")
+        assert "clusters: no route" in str(banner.visual)
+
+        client.failing = False
+        await pilot.press("r")
+        await _eventually(lambda: not app.last_error)
+        assert not banner.has_class("visible")
 
 
 class EventsStubClient(StubClient):
@@ -1205,3 +1240,4 @@ async def test_layout_fits_the_size_of_the_terminal(size, classes, detail, stats
             await pilot.press(key)
             await pilot.pause()
             assert _detail_placement(app, name) == detail, name
+            assert app.query_one(f"#{name}-table-wrap").region.right <= size[0]

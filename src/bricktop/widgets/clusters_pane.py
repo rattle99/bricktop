@@ -9,6 +9,7 @@ from bricktop.widgets.formatting import (
     cell,
     esc,
     fmt_duration,
+    fmt_started,
     fmt_workers,
     join_texts,
     state_cell,
@@ -44,6 +45,11 @@ def _reason_lines(row: ClusterRow) -> list[str]:
     return []
 
 
+def _started_lines(row: ClusterRow) -> list[str]:
+    """The detail line on when the cluster started; none unless it is alive."""
+    return [f"started: {fmt_started(row.started_ms)}"] if row.is_alive else []
+
+
 def _auto_stop(row: ClusterRow) -> str:
     """The auto-stop setting in minutes, as the workspace has it, or "off"."""
     limit = row.auto_stop_seconds
@@ -76,6 +82,7 @@ class ClustersPane(TablePane[ClusterRow]):
     detail_id = "clusters-detail"
     detail_content_id = "cluster-detail-content"
     empty_label = "Select a cluster"
+    rows_label = "clusters"
 
     def row_key(self, row: ClusterRow) -> str:
         return row.cluster_id
@@ -110,6 +117,7 @@ class ClustersPane(TablePane[ClusterRow]):
                 f"node: {esc(row.node_type)}",
                 f"creator: {esc(row.creator)}",
                 f"source: {esc(row.source)}",
+                *_started_lines(row),
                 f"uptime: {fmt_duration(row.uptime_seconds)}",
                 *_idle_lines(row),
             ]

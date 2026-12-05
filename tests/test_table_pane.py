@@ -187,21 +187,30 @@ async def test_removing_a_row_above_keeps_the_cursor_on_its_row(cursor_row: int)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cursor_row", [0, 1])
-async def test_new_row_above_keeps_the_cursor_on_its_row(cursor_row: int):
+@pytest.mark.parametrize(
+    ("keys", "selected"),
+    [
+        # Not moved yet: the cursor stays on the first row, whichever it is.
+        ((), ALPHA),
+        (("down",), GAMMA),
+        # Moved, if only back to the first row: the cursor is on that row.
+        (("down", "up"), BETA),
+    ],
+)
+async def test_new_first_row_takes_the_cursor_only_until_the_user_has_moved_it(
+    keys: tuple[str, ...], selected: ClusterRow
+):
     pane = ClustersPane()
-    selected = [BETA, GAMMA][cursor_row]
     async with HostApp(pane).run_test(size=(140, 40)) as pilot:
         pane.update_rows([BETA, GAMMA])
-        await _settle(pilot)
-        _table(pane).move_cursor(row=cursor_row)
+        _table(pane).focus()
+        await pilot.press(*keys)
         await _settle(pilot)
 
         pane.update_rows([BETA, GAMMA, ALPHA])
         await _settle(pilot)
         assert _keys(pane) == ["c-1", "c-2", "c-3"]
         assert _cursor_key(pane) == selected.cluster_id
-        assert _table(pane).cursor_row == cursor_row + 1
         assert _detail(pane)[0] == selected.name
 
 
@@ -211,13 +220,15 @@ async def test_state_change_that_reorders_keeps_the_cursor_on_its_row():
     async with HostApp(pane).run_test(size=(140, 40)) as pilot:
         pane.update_rows([ALPHA, BETA, GAMMA])
         await _settle(pilot)
-        assert _cursor_key(pane) == "c-1"
-
-        terminated = dataclasses.replace(ALPHA, state="TERMINATED")
-        pane.update_rows([terminated, BETA, GAMMA])
+        _table(pane).move_cursor(row=1)
         await _settle(pilot)
-        assert _keys(pane) == ["c-2", "c-3", "c-1"]
-        assert _cursor_key(pane) == "c-1"
+        assert _cursor_key(pane) == "c-2"
+
+        terminated = dataclasses.replace(BETA, state="TERMINATED")
+        pane.update_rows([ALPHA, terminated, GAMMA])
+        await _settle(pilot)
+        assert _keys(pane) == ["c-1", "c-3", "c-2"]
+        assert _cursor_key(pane) == "c-2"
         assert "state: TERMINATED" in _detail(pane)
 
 
@@ -349,6 +360,39 @@ async def test_typed_filter_holds_through_a_refresh_until_esc(escape_from: str):
         assert pilot.app.focused is _table(pane)
         assert not box.display and box.value == ""
         assert _keys(pane) == ["c-1", "c-2", "c-5", "c-3"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("pane_type", "row", "missing"),
+    [
+        (ClustersPane, ALPHA, "clusters"),
+        (RunsPane, _run(1), "runs in the last 24 hours"),
+    ],
+)
+async def test_table_without_rows_says_why_and_which_key_helps(
+    pane_type: type[TablePane], row: ClusterRow | RunRow, missing: str
+):
+    pane = pane_type()
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        line = pane.query_one(".empty-state", Static)
+        assert line.display and "Loading" in str(line.visual)
+
+        # No scope is wider than everyone, so there m is no help.
+        for scope, widens in [("mine", True), ("tagged", True), ("everyone", False)]:
+            pane.update_rows([], scope)
+            said = str(line.visual)
+            assert line.display and missing in said and scope in said
+            assert (" m " in said) is widens
+
+        pane.update_rows([row], "mine")
+        assert not line.display
+
+        pane.open_filter()
+        await pilot.press("z", "z")
+        await _settle(pilot)
+        said = str(line.visual)
+        assert line.display and "zz" in said and "Esc" in said
 
 
 def test_run_search_text_has_the_run_id_and_the_job_id():
@@ -489,6 +533,21 @@ async def test_run_start_is_relative_in_the_table_and_has_the_clock_in_the_panel
             assert f"started: {shown}" in detail
             assert f"run_id: {key}" in detail
             assert "cluster: 0512-abc" in detail
+
+
+def test_cluster_panel_says_when_an_alive_cluster_started(set_zone):
+    set_zone("UTC0")
+    now_ms = int(time.time() * 1000)
+    restarted_ms = now_ms - 12 * MINUTE_MS
+    alive = dataclasses.replace(
+        ALPHA, start_time_ms=now_ms - 2 * DAY_MS, last_restarted_ms=restarted_ms
+    )
+    ended = dataclasses.replace(alive, state="TERMINATED")
+    pane = ClustersPane()
+
+    started = f"started: 12m ago ({_utc(restarted_ms, '%H:%M:%S')})"
+    assert started in pane.render_detail(alive).split("\n")
+    assert "started:" not in pane.render_detail(ended)
 
 
 @pytest.mark.asyncio

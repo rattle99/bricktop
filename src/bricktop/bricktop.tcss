@@ -152,6 +152,19 @@ DataTable > .datatable--header {
     text-style: bold;
 }
 
+/* A table without rows: the header, then the line that says why */
+
+DataTable.empty {
+    height: auto;
+    overflow-x: hidden;
+}
+
+.empty-state {
+    height: 1fr;
+    padding: 0 1;
+    text-style: dim;
+}
+
 /* Dashboard grid */
 
 .dashboard-pane {
@@ -215,6 +228,11 @@ Screen.narrow .stat-card Sparkline {
 Screen.narrow .clusters-pane,
 Screen.narrow .runs-pane {
     layout: vertical;
+}
+
+Screen.narrow #clusters-table-wrap,
+Screen.narrow #runs-table-wrap {
+    width: 1fr;
 }
 
 Screen.narrow #clusters-detail,
