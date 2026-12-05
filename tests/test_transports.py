@@ -367,7 +367,7 @@ AUTO = "bricktop.services.auto"
 
 CLI_ANSWERS = {
     "current-user": {"userName": "me@example.com"},
-    "clusters": CLUSTER_JSON,
+    "api": CLUSTER_JSON,
     "jobs": RUNS_JSON,
 }
 
@@ -439,7 +439,7 @@ def test_auto_permission_denied_on_every_call_switches_to_cli(
 
     assert c.me() == "me@example.com"
     assert sdk.calls == ["fetch_all_purpose_clusters", "me"]
-    assert cli_commands == [["clusters", "list"], ["current-user", "me"]]
+    assert cli_commands == [["api", "get"], ["current-user", "me"]]
     assert notified == ["cli"]
 
 

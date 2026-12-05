@@ -72,7 +72,6 @@ EVENT = {
 
 # The CLI prints either a bare list or a dict with the list under this key.
 WRAPPER_KEYS = {
-    "clusters list": "clusters",
     "jobs list-runs": "runs",
     "clusters events": "events",
 }
@@ -86,12 +85,13 @@ def _cli_client(
 ) -> CliDatabricksClient:
     """A CLI client whose subprocess prints the fixtures."""
     answers: dict[str, Any] = {
-        "clusters list": [CLUSTER] if clusters is None else clusters,
         "jobs list-runs": [RUN] if runs is None else runs,
         "clusters events": [EVENT],
     }
     if wrapped:
         answers = {cmd: {WRAPPER_KEYS[cmd]: rows} for cmd, rows in answers.items()}
+    # `api get` prints the raw API response, which always wraps the list.
+    answers["api get"] = {"clusters": [CLUSTER] if clusters is None else clusters}
     answers["current-user me"] = {"userName": ME}
 
     def run(cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
@@ -132,9 +132,8 @@ def _fields(row: Any) -> dict[str, Any]:
     }
 
 
-@pytest.mark.parametrize("wrapped", [True, False])
-def test_cluster_row_is_the_same_on_both_transports(monkeypatch, wrapped):
-    cli_rows = _cli_client(monkeypatch, wrapped).fetch_all_purpose_clusters()
+def test_cluster_row_is_the_same_on_both_transports(monkeypatch):
+    cli_rows = _cli_client(monkeypatch).fetch_all_purpose_clusters()
     sdk_rows = _sdk_client(monkeypatch).fetch_all_purpose_clusters()
     mapped = cluster_row_from_json(CLUSTER)
 

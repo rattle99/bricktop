@@ -18,12 +18,16 @@ from databricks.sdk.service.compute import (
 
 from bricktop.services import cli as cli_mod
 from bricktop.services import databricks as databricks_mod
-from bricktop.services.cli import CliDatabricksClient
+from bricktop.services.cli import CliCallError, CliDatabricksClient
 from bricktop.services.databricks import ClusterRow, DatabricksClient
 from bricktop.services.protocol import Client
 
 LIST_PATH = "/api/2.1/clusters/list"
 ALL_PURPOSE_QUERY = {"filter_by": {"cluster_sources": ["API", "UI"]}}
+CLI_LIST_PATH = (
+    f"{LIST_PATH}?filter_by.cluster_sources=API&filter_by.cluster_sources=UI"
+    "&page_size=100"
+)
 
 Cluster = dict[str, Any]
 Request = tuple[str, str, dict[str, Any], dict[str, str]]
@@ -67,15 +71,21 @@ def _sdk_client(monkeypatch, api: _FakeApi) -> DatabricksClient:
 
 
 def _cli_client(
-    monkeypatch, clusters: list[Cluster]
+    monkeypatch, *outputs: dict[str, Any] | list[Cluster] | None
 ) -> tuple[CliDatabricksClient, list[list[str]]]:
-    """A CLI client whose subprocess prints the clusters, and its argvs."""
+    """A CLI client whose subprocess prints one output per call, and its argvs.
+
+    None fails the call, and the last output repeats.
+    """
     commands: list[list[str]] = []
+    queue = list(outputs)
 
     def run(cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
         commands.append(cmd)
-        stdout = json.dumps({"clusters": clusters})
-        return SimpleNamespace(stdout=stdout, stderr="", returncode=0)
+        output = queue.pop(0) if len(queue) > 1 else queue[0]
+        if output is None:
+            return SimpleNamespace(stdout="", stderr="unknown command", returncode=1)
+        return SimpleNamespace(stdout=json.dumps(output), stderr="", returncode=0)
 
     monkeypatch.setattr(subprocess, "run", run)
     return CliDatabricksClient(cli_path="databricks"), commands
@@ -90,7 +100,7 @@ def fetch(request, monkeypatch) -> Callable[[list[Cluster]], list[ClusterRow]]:
         if request.param == "sdk":
             client = _sdk_client(monkeypatch, _FakeApi([{"clusters": clusters}]))
         else:
-            client, _ = _cli_client(monkeypatch, clusters)
+            client, _ = _cli_client(monkeypatch, {"clusters": clusters})
         return client.fetch_all_purpose_clusters()
 
     return _fetch
@@ -179,22 +189,53 @@ def test_sdk_follows_next_page_token_until_a_page_has_none(monkeypatch, last_pag
     ]
 
 
-def test_cli_asks_for_the_all_purpose_sources(monkeypatch):
-    client, commands = _cli_client(monkeypatch, [_cluster("0512-a")])
+@pytest.mark.parametrize(
+    ("pages", "calls"),
+    [
+        ([{"next_page_token": "a/b+c="}, {}], 2),
+        ([{"next_page_token": "a/b+c="}, {"next_page_token": ""}], 2),
+        # A server that keeps naming a next page is not followed forever.
+        ([{"next_page_token": "a/b+c="}], 20),
+    ],
+)
+def test_cli_follows_next_page_token_until_a_page_has_none(monkeypatch, pages, calls):
+    listed = [{"clusters": [_cluster(f"0512-{i}")], **p} for i, p in enumerate(pages)]
+    client, commands = _cli_client(monkeypatch, *listed)
 
-    assert [r.cluster_id for r in client.fetch_all_purpose_clusters()] == ["0512-a"]
+    rows = client.fetch_all_purpose_clusters()
 
-    assert commands == [
-        [
-            "databricks",
-            "clusters",
-            "list",
-            "--cluster-sources",
-            "API,UI",
-            "--output",
-            "json",
-        ]
+    assert len(commands) == len(rows) == calls
+    assert [cmd[3] for cmd in commands[1:]] == [
+        f"{CLI_LIST_PATH}&page_token=a%2Fb%2Bc%3D"
+    ] * (calls - 1)
+
+
+# `clusters list` prints either a bare list or a dict with the list under a key.
+@pytest.mark.parametrize(
+    "listed", [[_cluster("0512-a")], {"clusters": [_cluster("0512-a")]}]
+)
+def test_cli_lists_with_clusters_list_for_the_session_once_api_get_fails(
+    monkeypatch, caplog, listed
+):
+    # The first fallback fails too, which leaves api get in use.
+    client, commands = _cli_client(monkeypatch, None, None, None, listed)
+
+    with pytest.raises(CliCallError):
+        client.fetch_all_purpose_clusters()
+    for _ in range(2):
+        assert [r.cluster_id for r in client.fetch_all_purpose_clusters()] == ["0512-a"]
+
+    assert [cmd[1] for cmd in commands] == ["api", "clusters", "api"] + ["clusters"] * 2
+    assert commands[-1] == [
+        "databricks",
+        "clusters",
+        "list",
+        "--cluster-sources",
+        "API,UI",
+        "--output",
+        "json",
     ]
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
 
 
 @pytest.mark.parametrize(
@@ -209,10 +250,10 @@ def test_sources_are_asked_for_in_one_order_however_the_set_iterates(
     monkeypatch.setattr(databricks_mod, "ALL_PURPOSE_SOURCES", sources)
     monkeypatch.setattr(cli_mod, "ALL_PURPOSE_SOURCES", sources)
     api = _FakeApi([{}])
-    cli, commands = _cli_client(monkeypatch, [])
+    cli, commands = _cli_client(monkeypatch, {"next_page_token": ""})
 
     assert _sdk_client(monkeypatch, api).fetch_all_purpose_clusters() == []
     assert cli.fetch_all_purpose_clusters() == []
 
     assert [query for _, _, query, _ in api.requests] == [ALL_PURPOSE_QUERY]
-    assert commands[0][3:5] == ["--cluster-sources", "API,UI"]
+    assert commands == [["databricks", "api", "get", CLI_LIST_PATH, "--output", "json"]]

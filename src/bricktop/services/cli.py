@@ -16,6 +16,7 @@ import subprocess
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 from databricks.sdk.service.compute import ClusterEvent
 from databricks.sdk.service.jobs import BaseRun
@@ -37,6 +38,10 @@ from bricktop.services.runs import (
 )
 
 log = logging.getLogger(__name__)
+
+CLUSTER_PAGE_SIZE = 100
+# A guard against a server that keeps naming a next page.
+MAX_CLUSTER_PAGES = 20
 
 
 class CliNotFoundError(RuntimeError):
@@ -87,6 +92,7 @@ class CliDatabricksClient:
             self._env["DATABRICKS_CONFIG_FILE"] = str(config_file)
         self._me_cache: str | None = None
         self._host_cache: str | None = host
+        self._raw_cluster_list = True
 
     @property
     def host(self) -> str:
@@ -120,13 +126,53 @@ class CliDatabricksClient:
 
     def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
         # Sorted, because a set of enums iterates in a different order per run.
-        sources = ",".join(sorted(s.value for s in ALL_PURPOSE_SOURCES))
-        data = self._run("clusters", "list", "--cluster-sources", sources)
-        items = data if isinstance(data, list) else (data or {}).get("clusters", [])
+        sources = sorted(s.value for s in ALL_PURPOSE_SOURCES)
+        if self._raw_cluster_list:
+            try:
+                items = self._list_cluster_json(sources)
+            except CliCallError as exc:
+                # Only switch once the typed listing answers: when both fail,
+                # the workspace is the likelier cause, not the CLI.
+                items = self._list_typed_cluster_json(sources)
+                self._raw_cluster_list = False
+                log.warning(
+                    "`databricks api get` failed; listing clusters without idle "
+                    "time for this session. reason=%s",
+                    exc,
+                )
+        else:
+            items = self._list_typed_cluster_json(sources)
         rows = [cluster_row_from_json(item) for item in items]
         # The CLI is asked to filter by source already; this only guards
         # against an answer that was not filtered.
         return [r for r in rows if r.raw.cluster_source in ALL_PURPOSE_SOURCES]
+
+    def _list_cluster_json(self, sources: list[str]) -> list[dict[str, Any]]:
+        """Each cluster as the clusters API returns it, through `api get`.
+
+        `clusters list` prints only the fields of the CLI's own model, which
+        has no last_activity_time; the raw response keeps it.
+        """
+        query: list[tuple[str, str | int]] = [
+            ("filter_by.cluster_sources", s) for s in sources
+        ]
+        query.append(("page_size", CLUSTER_PAGE_SIZE))
+        items: list[dict[str, Any]] = []
+        token = ""
+        for _ in range(MAX_CLUSTER_PAGES):
+            params = [*query, ("page_token", token)] if token else query
+            path = f"/api/2.1/clusters/list?{urlencode(params)}"
+            page = self._run("api", "get", path) or {}
+            items.extend(page.get("clusters", []))
+            token = page.get("next_page_token") or ""
+            if not token:
+                break
+        return items
+
+    def _list_typed_cluster_json(self, sources: list[str]) -> list[dict[str, Any]]:
+        """Each cluster as `clusters list` prints it, without last_activity_time."""
+        data = self._run("clusters", "list", "--cluster-sources", ",".join(sources))
+        return data if isinstance(data, list) else (data or {}).get("clusters", [])
 
     def fetch_runs(self) -> RunsResult:
         now_ms = int(time.time() * 1000)
