@@ -12,7 +12,7 @@ HELP_BODY = """[b]bricktop[/b]  keyboard
   [b]?[/b]           Toggle this help
   [b]f[/b]           Freeze / unfreeze polling
   [b]+ / -[/b]       Adjust refresh interval (2 to 60s)
-  [b]r[/b]           Force refresh now
+  [b]r[/b]           Force refresh now / retry a failed setup
   [b]t[/b]           Cycle theme
   [b]1..4[/b]        Jump to Dashboard / Clusters / Jobs / Activity
   [b]q[/b]           Quit

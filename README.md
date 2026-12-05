@@ -53,7 +53,7 @@ Copy the token immediately; the UI will not show it again.
 | `?` | Help overlay |
 | `f` | Freeze / unfreeze polling |
 | `+` / `-` | Adjust refresh interval (2 to 60s) |
-| `r` | Force refresh now |
+| `r` | Force refresh now / retry a failed setup |
 | `t` | Cycle theme |
 | `1` `2` `3` `4` | Jump to Dashboard, Clusters, Jobs, Activity |
 | `q` | Quit |

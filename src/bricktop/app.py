@@ -96,6 +96,8 @@ class BricktopApp(App):
         self._config_path = config_path
         self._client_factory = client_factory
         self._client: Client | None = None
+        self._connecting = False
+        self._early_transport = ""
         self._host = config.workspace.host
         self._timer = None
         self._cluster_rows: list[ClusterRow] = []
@@ -134,8 +136,10 @@ class BricktopApp(App):
         except Exception:  # noqa: BLE001
             return
         if new:
+            # Without a client the error is a failed setup, which r tries again.
+            retry = "press r to retry; " if self._client is None else ""
             banner.update(
-                f"[b red]! {esc(new)}[/]  [dim]see `bricktop doctor` "
+                f"[b red]! {esc(new)}[/]  [dim]{retry}see `bricktop doctor` "
                 f"or {esc(paths.LOG_FILE)} for details[/]"
             )
             banner.add_class("visible")
@@ -159,26 +163,22 @@ class BricktopApp(App):
         header.is_prod = _is_prod_host(host, self._config.ui.prod_host_patterns)
 
     def _connect(self) -> None:
-        """Build the client and start polling; a failure only shows the banner."""
-        try:
-            client = self._client_factory(on_transport_change=self._on_transport_change)
-        except Exception as exc:  # noqa: BLE001
-            log.exception("client setup failed")
-            self.last_error = f"setup: {_short_error(exc)}"
+        """Start building the client, unless an attempt is already in flight."""
+        if self._connecting:
             return
-        self._client = client
-        self.last_error = ""
-        self._show_host(client.host or self._config.workspace.host)
-        # The auto client starts on the CLI when the SDK client cannot be built.
-        if getattr(client, "active_transport", None) == "cli":
-            self._apply_transport_change("cli")
-        self._reset_timer()
-        self.refresh_now()
+        self._connecting = True
+        self._early_transport = ""
+        self._build_client()
 
     def _on_transport_change(self, name: str) -> None:
-        self.call_from_thread(self._apply_transport_change, name)
+        self._call_from_worker(self._apply_transport_change, name)
 
     def _apply_transport_change(self, name: str) -> None:
+        if self._client is None:
+            # Announced while the client is still being built. _apply_client
+            # shows it, once there is a client host to show it next to.
+            self._early_transport = name
+            return
         try:
             self.notify(
                 f"Active transport: {name}",
@@ -226,8 +226,40 @@ class BricktopApp(App):
 
     # worker entry points (run in threads; never touch widgets directly)
 
+    def _shutting_down(self) -> bool:
+        # exit() sets the return code at once; is_running covers a shutdown
+        # that did not go through exit().
+        return self.return_code is not None or not self.is_running
+
+    def _call_from_worker(self, callback: Callable[..., None], *args: Any) -> None:
+        """call_from_thread for a worker that may finish after the app has quit."""
+
+        def apply() -> None:
+            # Checked on the main thread too: the app can quit while this waits.
+            if not self._shutting_down():
+                callback(*args)
+
+        if self._shutting_down():
+            return
+        try:
+            self.call_from_thread(apply)
+        except Exception:  # noqa: BLE001
+            # The event loop can stop between the check above and the call.
+            if not self._shutting_down():
+                raise
+
     def _report_error(self, scope: str, exc: BaseException) -> None:
         self.call_from_thread(self._apply_error, scope, _short_error(exc))
+
+    @work(exclusive=True, thread=True, group="connect")
+    def _build_client(self) -> None:
+        try:
+            client = self._client_factory(on_transport_change=self._on_transport_change)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("client setup failed")
+            self._call_from_worker(self._apply_setup_error, _short_error(exc))
+            return
+        self._call_from_worker(self._apply_client, client)
 
     @work(exclusive=True, thread=True, group="me")
     def _fetch_me(self) -> None:
@@ -284,6 +316,25 @@ class BricktopApp(App):
             self.call_from_thread(self._apply_events, events)
 
     # appliers (main thread)
+
+    def _apply_client(self, client: Client) -> None:
+        self._connecting = False
+        self._client = client
+        self.last_error = ""
+        self._show_host(client.host or self._config.workspace.host)
+        # The auto client starts on the CLI when the SDK client cannot be built,
+        # and says so through active_transport instead of the callback.
+        transport = self._early_transport
+        if getattr(client, "active_transport", None) == "cli":
+            transport = "cli"
+        if transport:
+            self._apply_transport_change(transport)
+        self._reset_timer()
+        self.refresh_now()
+
+    def _apply_setup_error(self, message: str) -> None:
+        self._connecting = False
+        self.last_error = f"setup: {message}"
 
     def _apply_error(self, scope: str, message: str) -> None:
         self.last_error = f"{scope}: {message}"
@@ -368,7 +419,7 @@ class BricktopApp(App):
 
     def action_refresh_now(self) -> None:
         if self._client is None:
-            # _connect starts the first refresh itself.
+            # A successful attempt starts the first refresh itself.
             self._connect()
         else:
             self.refresh_now()
