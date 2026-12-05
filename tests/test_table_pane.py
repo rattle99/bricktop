@@ -1,0 +1,567 @@
+"""TablePane keeps the cursor on a row key through refreshes, order and filter."""
+
+from __future__ import annotations
+
+import dataclasses
+from pathlib import Path
+
+import pytest
+from rich.text import Text
+from textual.app import App, ComposeResult
+from textual.widget import Widget
+from textual.widgets import DataTable, Static, TabbedContent, TabPane
+from textual.widgets.data_table import ColumnKey
+
+import bricktop.app
+from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.widgets.clusters_pane import ClustersPane
+from bricktop.widgets.dashboard import DashboardPane
+from bricktop.widgets.formatting import cell
+from bricktop.widgets.jobs_pane import JobsPane
+from bricktop.widgets.table_pane import TablePane
+
+T0_MS = 1_700_000_000_000
+MINUTE_MS = 60_000
+
+
+def _cluster(cluster_id: str, name: str, state: str = "RUNNING") -> ClusterRow:
+    return ClusterRow(
+        cluster_id=cluster_id,
+        name=name,
+        state=state,
+        workers=2,
+        min_workers=None,
+        max_workers=None,
+        dbr="14.3.x-scala2.12",
+        node_type="i3.xlarge",
+        creator="me@example.com",
+        start_time_ms=None,
+        last_restarted_ms=None,
+        last_activity_ms=None,
+        source="UI",
+        raw=None,
+    )
+
+
+def _run(
+    run_id: int, lifecycle_state: str = "RUNNING", start_time_ms: int | None = T0_MS
+) -> RunRow:
+    active = lifecycle_state != "TERMINATED"
+    return RunRow(
+        run_id=run_id,
+        job_id=42,
+        run_name=f"run-{run_id}",
+        job_name=f"run-{run_id}",
+        lifecycle_state=lifecycle_state,
+        result_state="" if active else "SUCCESS",
+        start_time_ms=start_time_ms,
+        end_time_ms=None if active or start_time_ms is None else start_time_ms + 1000,
+        setup_ms=0,
+        execution_ms=0,
+        cleanup_ms=0,
+        cluster_id="0512-abc",
+        trigger="PERIODIC",
+        run_page_url="https://dbc.example/#job/42/run/1",
+        creator="me@example.com",
+        raw=None,
+    )
+
+
+ALPHA = _cluster("c-1", "alpha")
+BETA = _cluster("c-2", "beta")
+GAMMA = _cluster("c-3", "gamma")
+DELTA = _cluster("c-4", "delta", state="TERMINATED")
+
+
+def _many_clusters(count: int) -> list[ClusterRow]:
+    return [_cluster(f"c-{i:03d}", f"cluster-{i:03d}") for i in range(count)]
+
+
+class PlainPane(TablePane[tuple[str, str]]):
+    """The smallest pane: no order of its own."""
+
+    COLUMNS = ("Key", "Value")
+    table_id = "plain-table"
+    detail_id = "plain-detail"
+    detail_content_id = "plain-detail-content"
+
+    def row_key(self, row: tuple[str, str]) -> str:
+        return row[0]
+
+    def cells(self, row: tuple[str, str]) -> tuple:
+        return (cell(row[0]), cell(row[1]))
+
+    def render_detail(self, row: tuple[str, str] | None) -> str:
+        return "" if row is None else f"{row[0]}={row[1]}"
+
+
+class HostApp(App):
+    """Hosts one widget under the app stylesheet, with no client and no workers."""
+
+    CSS_PATH = Path(bricktop.app.__file__).with_name("bricktop.tcss")
+
+    def __init__(self, widget: Widget) -> None:
+        super().__init__()
+        self._widget = widget
+
+    def compose(self) -> ComposeResult:
+        yield self._widget
+
+
+class TabbedHostApp(HostApp):
+    """Hosts the widget in the second tab, so that it starts out hidden."""
+
+    def compose(self) -> ComposeResult:
+        with TabbedContent(initial="tab-other"):
+            with TabPane("Other", id="tab-other"):
+                yield Static("")
+            with TabPane("Pane", id="tab-pane"):
+                yield self._widget
+
+
+async def _settle(pilot) -> None:  # noqa: ANN001
+    """Let the table measure its rows, then run what it deferred to a refresh."""
+    await pilot.pause()
+    await pilot.pause()
+
+
+def _table(pane: TablePane) -> DataTable:
+    return pane.query_one(DataTable)
+
+
+def _keys(pane: TablePane) -> list[str | None]:
+    return [row.key.value for row in _table(pane).ordered_rows]
+
+
+def _cursor_key(pane: TablePane) -> str | None:
+    table = _table(pane)
+    if not table.row_count:
+        return None
+    return table.ordered_rows[table.cursor_row].key.value
+
+
+def _detail(pane: TablePane) -> list[str]:
+    content = pane.query_one(f"#{pane.detail_content_id}", Static)
+    return str(content.visual).split("\n")
+
+
+def _shown(table: DataTable) -> str:
+    return "\n".join(table.render_line(y).text for y in range(table.size.height))
+
+
+def _last_visible_row(table: DataTable) -> int:
+    header = table.header_height
+    return table.scroll_offset.y + table.scrollable_content_region.height - header - 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cursor_row", [1, 2])
+async def test_removing_a_row_above_keeps_the_cursor_on_its_row(cursor_row: int):
+    pane = ClustersPane()
+    selected = [ALPHA, BETA, GAMMA][cursor_row]
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        pane.update_rows([ALPHA, BETA, GAMMA])
+        await _settle(pilot)
+        _table(pane).move_cursor(row=cursor_row)
+        await _settle(pilot)
+        assert _cursor_key(pane) == selected.cluster_id
+        assert _detail(pane)[0] == selected.name
+
+        pane.update_rows([BETA, GAMMA])
+        await _settle(pilot)
+        assert _keys(pane) == ["c-2", "c-3"]
+        assert _cursor_key(pane) == selected.cluster_id
+        assert _table(pane).cursor_row == cursor_row - 1
+        assert _detail(pane)[0] == selected.name
+        assert pane.selected_row() == selected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cursor_row", [0, 1])
+async def test_new_row_above_keeps_the_cursor_on_its_row(cursor_row: int):
+    pane = ClustersPane()
+    selected = [BETA, GAMMA][cursor_row]
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        pane.update_rows([BETA, GAMMA])
+        await _settle(pilot)
+        _table(pane).move_cursor(row=cursor_row)
+        await _settle(pilot)
+
+        pane.update_rows([BETA, GAMMA, ALPHA])
+        await _settle(pilot)
+        assert _keys(pane) == ["c-1", "c-2", "c-3"]
+        assert _cursor_key(pane) == selected.cluster_id
+        assert _table(pane).cursor_row == cursor_row + 1
+        assert _detail(pane)[0] == selected.name
+
+
+@pytest.mark.asyncio
+async def test_state_change_that_reorders_keeps_the_cursor_on_its_row():
+    pane = ClustersPane()
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        pane.update_rows([ALPHA, BETA, GAMMA])
+        await _settle(pilot)
+        assert _cursor_key(pane) == "c-1"
+
+        terminated = dataclasses.replace(ALPHA, state="TERMINATED")
+        pane.update_rows([terminated, BETA, GAMMA])
+        await _settle(pilot)
+        assert _keys(pane) == ["c-2", "c-3", "c-1"]
+        assert _cursor_key(pane) == "c-1"
+        assert "state: TERMINATED" in _detail(pane)
+
+
+@pytest.mark.asyncio
+async def test_update_in_place_refreshes_cells_and_detail():
+    pane = ClustersPane()
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        pane.update_rows([ALPHA, BETA, GAMMA])
+        await _settle(pilot)
+        _table(pane).move_cursor(row=1)
+        await _settle(pilot)
+
+        resizing = dataclasses.replace(BETA, state="RESIZING")
+        pane.update_rows([ALPHA, resizing, GAMMA])
+        await _settle(pilot)
+        assert _keys(pane) == ["c-1", "c-2", "c-3"]
+        assert _table(pane).get_cell("c-2", "State").plain == "RESIZING"
+        assert _cursor_key(pane) == "c-2"
+        assert "state: RESIZING" in _detail(pane)
+        assert pane.selected_row() == resizing
+
+
+@pytest.mark.asyncio
+async def test_cursor_keeps_its_index_when_its_row_disappears():
+    pane = ClustersPane()
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        pane.update_rows([ALPHA, BETA, GAMMA])
+        await _settle(pilot)
+        _table(pane).move_cursor(row=1)
+        await _settle(pilot)
+        assert _cursor_key(pane) == "c-2"
+
+        pane.update_rows([ALPHA, GAMMA])
+        await _settle(pilot)
+        assert _table(pane).cursor_row == 1
+        assert _cursor_key(pane) == "c-3"
+        assert _detail(pane)[0] == "gamma"
+
+        # The last row goes: the index is clamped to the shorter table.
+        pane.update_rows([ALPHA])
+        await _settle(pilot)
+        assert _table(pane).cursor_row == 0
+        assert _cursor_key(pane) == "c-1"
+        assert _detail(pane)[0] == "alpha"
+
+        pane.update_rows([])
+        await _settle(pilot)
+        assert _table(pane).row_count == 0
+        assert pane.selected_row() is None
+        assert _detail(pane) == ["Select a cluster"]
+
+
+@pytest.mark.asyncio
+async def test_filter_hides_rows_and_keeps_the_cursor_on_its_row():
+    pane = ClustersPane()
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        pane.update_rows([DELTA, GAMMA, BETA, ALPHA])
+        await _settle(pilot)
+        assert _keys(pane) == ["c-1", "c-2", "c-3", "c-4"]
+        _table(pane).move_cursor(row=2)
+        await _settle(pilot)
+        assert _cursor_key(pane) == "c-3"
+
+        pane.set_filter(lambda row: row.name != "beta")
+        await _settle(pilot)
+        assert _keys(pane) == ["c-1", "c-3", "c-4"]
+        assert _cursor_key(pane) == "c-3"
+        assert _detail(pane)[0] == "gamma"
+
+        # The filter stays in force for the rows of the next refresh.
+        pane.update_rows([DELTA, GAMMA, BETA, ALPHA, _cluster("c-5", "beta-2")])
+        await _settle(pilot)
+        assert _keys(pane) == ["c-1", "c-5", "c-3", "c-4"]
+        assert _cursor_key(pane) == "c-3"
+
+        # The row under the cursor is filtered out: same index, clamped.
+        pane.set_filter(lambda row: row.state == "TERMINATED")
+        await _settle(pilot)
+        assert _keys(pane) == ["c-4"]
+        assert _cursor_key(pane) == "c-4"
+        assert _detail(pane)[0] == "delta"
+
+        pane.set_filter(None)
+        await _settle(pilot)
+        assert _keys(pane) == ["c-1", "c-2", "c-5", "c-3", "c-4"]
+        assert _cursor_key(pane) == "c-4"
+
+        pane.set_filter(lambda row: False)
+        await _settle(pilot)
+        assert _keys(pane) == []
+        assert pane.selected_row() is None
+        assert _detail(pane) == ["Select a cluster"]
+
+
+@pytest.mark.asyncio
+async def test_selected_row_follows_the_cursor():
+    pane = ClustersPane()
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        await _settle(pilot)
+        assert pane.selected_row() is None
+        assert _detail(pane) == ["Select a cluster"]
+
+        pane.update_rows([ALPHA, BETA, GAMMA])
+        await _settle(pilot)
+        assert pane.selected_row() == ALPHA
+        assert _detail(pane)[0] == "alpha"
+
+        _table(pane).focus()
+        await pilot.press("down")
+        await _settle(pilot)
+        assert pane.selected_row() == BETA
+        assert _detail(pane)[0] == "beta"
+
+
+@pytest.mark.asyncio
+async def test_clusters_show_alive_first_then_by_name_then_by_id():
+    pane = ClustersPane()
+    rows = [
+        _cluster("c-5", "Zeta"),
+        _cluster("c-4", "alpha", state="TERMINATED"),
+        _cluster("c-3", "beta", state="RESIZING"),
+        _cluster("c-2", "Beta"),
+        _cluster("c-1", "gamma", state="PENDING"),
+        _cluster("c-6", "eta", state="RESTARTING"),
+    ]
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        pane.update_rows(rows)
+        await _settle(pilot)
+        assert _keys(pane) == ["c-2", "c-3", "c-6", "c-5", "c-4", "c-1"]
+
+
+@pytest.mark.asyncio
+async def test_runs_show_active_first_then_newest_start_then_by_run_id():
+    pane = JobsPane()
+    rows = [
+        _run(1, "TERMINATED", T0_MS - 10 * MINUTE_MS),
+        _run(2, "RUNNING", T0_MS - 30 * MINUTE_MS),
+        _run(5, "RUNNING", T0_MS - 5 * MINUTE_MS),
+        _run(4, "QUEUED", None),
+        _run(3, "PENDING", T0_MS - 5 * MINUTE_MS),
+        _run(6, "TERMINATED", T0_MS - MINUTE_MS),
+    ]
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        pane.update_rows(rows)
+        await _settle(pilot)
+        assert _keys(pane) == ["3", "5", "2", "4", "6", "1"]
+        assert pane.selected_row() == rows[4]
+        assert _detail(pane)[0] == "run-3"
+
+
+@pytest.mark.asyncio
+async def test_pane_without_a_sort_key_keeps_arrival_order():
+    pane = PlainPane()
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        pane.update_rows([("b", "1"), ("a", "2"), ("c", "3")])
+        await _settle(pilot)
+        assert _keys(pane) == ["b", "a", "c"]
+        _table(pane).move_cursor(row=1)
+        await _settle(pilot)
+
+        pane.update_rows([("c", "3"), ("d", "4"), ("a", "5")])
+        await _settle(pilot)
+        assert _keys(pane) == ["c", "d", "a"]
+        assert _cursor_key(pane) == "a"
+        assert pane.selected_row() == ("a", "5")
+        assert _detail(pane) == ["a=5"]
+
+
+@pytest.mark.asyncio
+async def test_rebuild_keeps_the_scroll_offset():
+    pane = ClustersPane()
+    rows = _many_clusters(60)
+    async with HostApp(pane).run_test(size=(120, 24)) as pilot:
+        table = _table(pane)
+        pane.update_rows(rows)
+        await _settle(pilot)
+        table.move_cursor(row=40)
+        await _settle(pilot)
+        offset = table.scroll_offset
+        assert offset.y > 0
+        assert _last_visible_row(table) == 40
+
+        # The cursor row moves up one line and stays inside the viewport.
+        pane.update_rows(rows[1:])
+        await _settle(pilot)
+        assert _cursor_key(pane) == "c-040"
+        assert table.cursor_row == 39
+        assert table.scroll_offset == offset
+
+        # The cursor row moves below the viewport: the table follows it.
+        table.move_cursor(row=_last_visible_row(table))
+        await _settle(pilot)
+        assert table.scroll_offset == offset
+        pane.update_rows([_cluster("c-0", "a-new-cluster"), *rows[1:]])
+        await _settle(pilot)
+        assert _cursor_key(pane) == "c-041"
+        assert table.scroll_offset == offset + (0, 1)
+        assert _last_visible_row(table) == table.cursor_row
+
+
+@pytest.mark.asyncio
+async def test_rebuild_does_not_scroll_back_to_a_cursor_left_out_of_view():
+    pane = ClustersPane()
+    rows = _many_clusters(60)
+    async with HostApp(pane).run_test(size=(120, 24)) as pilot:
+        table = _table(pane)
+        pane.update_rows(rows)
+        await _settle(pilot)
+        table.move_cursor(row=2)
+        await _settle(pilot)
+        table.scroll_to(y=30, animate=False)
+        await _settle(pilot)
+        assert table.scroll_offset.y == 30
+
+        pane.update_rows(rows[1:])
+        await _settle(pilot)
+        assert _cursor_key(pane) == "c-002"
+        assert table.cursor_row == 1
+        assert table.scroll_offset.y == 30
+
+
+@pytest.mark.asyncio
+async def test_rebuild_in_a_hidden_tab_keeps_cursor_and_scroll_offset():
+    pane = ClustersPane()
+    rows = _many_clusters(60)
+    app = TabbedHostApp(pane)
+    async with app.run_test(size=(120, 24)) as pilot:
+        table = _table(pane)
+        tabs = app.query_one(TabbedContent)
+        pane.update_rows(rows)
+        await _settle(pilot)
+        tabs.active = "tab-pane"
+        await _settle(pilot)
+        assert _cursor_key(pane) == "c-000"
+        table.move_cursor(row=40)
+        await _settle(pilot)
+        offset = table.scroll_offset
+        assert offset.y > 0
+
+        tabs.active = "tab-other"
+        await _settle(pilot)
+        pane.update_rows(rows[1:])
+        await _settle(pilot)
+        tabs.active = "tab-pane"
+        await _settle(pilot)
+        assert _cursor_key(pane) == "c-040"
+        assert table.cursor_row == 39
+        assert table.scroll_offset == offset
+
+
+@pytest.mark.asyncio
+async def test_scroll_offset_is_clamped_when_the_table_gets_shorter():
+    pane = ClustersPane()
+    rows = _many_clusters(60)
+    async with HostApp(pane).run_test(size=(120, 24)) as pilot:
+        table = _table(pane)
+        pane.update_rows(rows)
+        await _settle(pilot)
+        table.move_cursor(row=50)
+        await _settle(pilot)
+        assert table.scroll_offset.y > 0
+
+        pane.update_rows(rows[:10])
+        await _settle(pilot)
+        assert table.scroll_offset.y == 0
+        assert table.cursor_row == 9
+        assert _cursor_key(pane) == "c-009"
+
+
+@pytest.mark.asyncio
+async def test_longer_value_widens_its_column_in_place():
+    pane = ClustersPane()
+    long_name = "beta with a much longer name than any other cluster"
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        table = _table(pane)
+        pane.update_rows([ALPHA, BETA, GAMMA])
+        await _settle(pilot)
+        assert long_name not in _shown(table)
+
+        renamed = dataclasses.replace(BETA, name=long_name)
+        pane.update_rows([ALPHA, renamed, GAMMA])
+        await _settle(pilot)
+        assert _keys(pane) == ["c-1", "c-2", "c-3"]
+        assert long_name in _shown(table)
+        assert "RUNNING" in _shown(table)
+
+
+@pytest.mark.asyncio
+async def test_in_place_update_asks_for_a_width_update_only_when_needed(monkeypatch):
+    pane = ClustersPane()
+    long_name = "beta with a much longer name than any other cluster"
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        table = _table(pane)
+        update_cell = table.update_cell
+        widened: list[tuple[str, str]] = []
+
+        def spy(
+            row_key: str, column_key: ColumnKey, value: object, *, update_width: bool
+        ) -> None:
+            if update_width:
+                widened.append((row_key, str(column_key.value)))
+            update_cell(row_key, column_key, value, update_width=update_width)
+
+        monkeypatch.setattr(table, "update_cell", spy)
+
+        # The second call updates in place before the table measured the rows.
+        pane.update_rows([ALPHA, BETA, GAMMA])
+        pane.update_rows([ALPHA, BETA, GAMMA])
+        await _settle(pilot)
+        pane.update_rows([ALPHA, BETA, GAMMA])
+        await _settle(pilot)
+        assert widened == []
+
+        renamed = dataclasses.replace(BETA, name=long_name)
+        pane.update_rows([ALPHA, renamed, GAMMA])
+        await _settle(pilot)
+        assert widened == [("c-2", "Name")]
+
+        # Longer than before, but the column is already wide enough.
+        widened.clear()
+        pane.update_rows([dataclasses.replace(ALPHA, name="alpha-2"), renamed, GAMMA])
+        await _settle(pilot)
+        assert table.get_cell("c-1", "Name").plain == "alpha-2"
+        assert widened == []
+
+
+def test_cell_is_literal_text_that_never_wraps():
+    made = cell("[b]etl [/prod]", "bold green")
+    assert isinstance(made, Text)
+    assert made.plain == "[b]etl [/prod]"
+    assert made.style == "bold green"
+    assert made.no_wrap is True
+    assert cell("x").style == ""
+
+
+@pytest.mark.asyncio
+async def test_workspace_text_cells_do_not_wrap():
+    cluster = ALPHA
+    run = _run(7)
+    for pane in (ClustersPane(), JobsPane()):
+        async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+            pane.update_rows([cluster] if isinstance(pane, ClustersPane) else [run])
+            await _settle(pilot)
+            texts = [c for c in _table(pane).get_row_at(0) if isinstance(c, Text)]
+            assert len(texts) == 5
+            assert all(text.no_wrap for text in texts)
+
+    dashboard = DashboardPane()
+    async with HostApp(dashboard).run_test(size=(140, 40)) as pilot:
+        dashboard.update_clusters([cluster])
+        dashboard.update_runs([run])
+        await _settle(pilot)
+        for table_id in ("#dash-clusters-table", "#dash-runs-table"):
+            row = dashboard.query_one(table_id, DataTable).get_row_at(0)
+            texts = [c for c in row if isinstance(c, Text)]
+            assert len(texts) == 2
+            assert all(text.no_wrap for text in texts)

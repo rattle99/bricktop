@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from rich.text import Text
+
 from bricktop.services.databricks import ClusterRow
 
 
@@ -19,6 +21,11 @@ def esc(value: object) -> str:
         # keeps the two apart.
         text += "\u200b"
     return text
+
+
+def cell(text: str, style: str = "") -> Text:
+    """Return text as a table cell: shown literally, cropped instead of wrapped."""
+    return Text(text, style=style, no_wrap=True)
 
 
 def fmt_duration(seconds: int | None) -> str:

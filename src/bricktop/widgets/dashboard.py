@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Grid, Vertical
 from textual.widgets import DataTable, Static
@@ -12,7 +11,7 @@ from textual.widgets import DataTable, Static
 from bricktop.activity import ActivityEvent
 from bricktop.services.databricks import ClusterRow, RunRow
 from bricktop.widgets.activity_pane import ActivityPane
-from bricktop.widgets.formatting import fmt_duration
+from bricktop.widgets.formatting import cell, fmt_duration
 
 
 class DashboardPane(Grid):
@@ -51,8 +50,8 @@ class DashboardPane(Grid):
         for r in alive[: self.TOP_CLUSTER_LIMIT]:
             style = "bold green" if r.state == "RUNNING" else "yellow"
             table.add_row(
-                Text(r.name),
-                Text(r.state, style=style),
+                cell(r.name),
+                cell(r.state, style),
                 fmt_duration(r.uptime_seconds),
                 str(r.workers),
             )
@@ -68,8 +67,8 @@ class DashboardPane(Grid):
         for r in active[: self.TOP_RUN_LIMIT]:
             table.add_row(
                 str(r.run_id),
-                Text((r.run_name or "(unnamed)")[:32]),
-                Text(r.lifecycle_state, style="bold green"),
+                cell((r.run_name or "(unnamed)")[:32]),
+                cell(r.lifecycle_state, "bold green"),
                 fmt_duration(r.duration_seconds),
             )
 
