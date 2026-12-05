@@ -117,6 +117,16 @@ def test_idle_level(state, idle, auto_stop, level):
     assert _cluster(state, idle, auto_stop).idle_level == level
 
 
+def test_idle_time_is_never_longer_than_uptime():
+    # Restarted ten minutes ago, still carrying the activity time of before.
+    row = dataclasses.replace(
+        _cluster("RUNNING", 2 * HOUR, 60), last_restarted_ms=NOW_MS - 10 * MINUTE * 1000
+    )
+
+    assert row.idle_seconds == row.uptime_seconds == 10 * MINUTE
+    assert row.idle_level == ""
+
+
 @pytest.mark.parametrize(
     ("row", "shown", "style"),
     [
@@ -188,8 +198,9 @@ def _style(line: Content) -> str:
         ),
         (_cluster("RUNNING", None, None), "idle: -", "yellow", "auto-stop: off"),
         (_cluster("RUNNING", None, 0), "idle: -", "yellow", "auto-stop: off"),
-        # A cluster that is not alive keeps both lines, in no colour.
-        (_cluster("TERMINATED", 2 * HOUR, 60), "idle: 2h00m", "", "auto-stop: 60m"),
+        # A cluster that is not alive keeps both lines, in no colour, and has
+        # no idle time, as in the cell.
+        (_cluster("TERMINATED", 2 * HOUR, 60), "idle: -", "", "auto-stop: 60m"),
         (_cluster("TERMINATED", None, 0), "idle: -", "", "auto-stop: off"),
     ],
 )

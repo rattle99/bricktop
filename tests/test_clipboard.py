@@ -18,6 +18,7 @@ import pytest
 
 from bricktop import clipboard
 
+WL_COPY = ["/usr/bin/wl-copy"]
 XCLIP = ["/usr/bin/xclip", "-selection", "clipboard"]
 
 
@@ -25,38 +26,46 @@ def _on_path(*names: str) -> Callable[[str], str | None]:
     return lambda name: f"/usr/bin/{name}" if name in names else None
 
 
-def _native_command(platform: str, *installed: str) -> list[str] | None:
-    """What native_command picks on platform with the installed programs on PATH."""
-    # Undone before the test goes on: both names belong to the whole process.
+def _native_commands(platform: str, wayland: bool, *installed: str) -> list[list[str]]:
+    """What native_commands picks on platform with the installed programs on PATH."""
+    # Undone before the test goes on: these belong to the whole process.
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(clipboard.sys, "platform", platform)
         patch.setattr(clipboard.shutil, "which", _on_path(*installed))
-        return clipboard.native_command()
+        if wayland:
+            patch.setenv("WAYLAND_DISPLAY", "wayland-0")
+        else:
+            patch.delenv("WAYLAND_DISPLAY", raising=False)
+        return clipboard.native_commands()
 
 
 @pytest.mark.parametrize(
-    ("platform", "installed", "command"),
+    ("platform", "wayland", "installed", "commands"),
     [
-        ("darwin", ["pbcopy"], ["/usr/bin/pbcopy"]),
-        ("linux", ["wl-copy"], ["/usr/bin/wl-copy"]),
-        ("linux", ["xclip"], XCLIP),
-        ("linux", ["xclip", "wl-copy"], ["/usr/bin/wl-copy"]),
-        ("darwin", [], None),
-        ("linux", [], None),
+        ("darwin", False, ["pbcopy"], [["/usr/bin/pbcopy"]]),
+        # wl-copy goes first only in a Wayland session; the other is the fallback.
+        ("linux", True, ["xclip", "wl-copy"], [WL_COPY, XCLIP]),
+        ("linux", False, ["xclip", "wl-copy"], [XCLIP, WL_COPY]),
+        ("linux", True, ["wl-copy"], [WL_COPY]),
+        ("linux", False, ["wl-copy"], [WL_COPY]),
+        ("linux", True, ["xclip"], [XCLIP]),
+        ("linux", False, ["xclip"], [XCLIP]),
+        ("darwin", False, [], []),
+        ("linux", True, [], []),
         # The helper of another platform is left alone.
-        ("darwin", ["wl-copy", "xclip"], None),
-        ("linux", ["pbcopy"], None),
-        ("win32", ["pbcopy", "wl-copy", "xclip"], None),
+        ("darwin", True, ["wl-copy", "xclip"], []),
+        ("linux", False, ["pbcopy"], []),
+        ("win32", False, ["pbcopy", "wl-copy", "xclip"], []),
     ],
 )
-def test_native_command_is_the_first_helper_of_the_platform_on_path(
-    platform, installed, command
+def test_native_commands_are_the_helpers_of_the_platform_on_path(
+    platform, wayland, installed, commands
 ):
-    assert _native_command(platform, *installed) == command
+    assert _native_commands(platform, wayland, *installed) == commands
 
 
-def _use(monkeypatch, command: list[str] | None) -> None:
-    monkeypatch.setattr(clipboard, "native_command", lambda: command)
+def _use(monkeypatch, *commands: list[str]) -> None:
+    monkeypatch.setattr(clipboard, "native_commands", lambda: list(commands))
 
 
 def test_copy_hands_the_text_to_the_helper_on_stdin_without_a_shell(monkeypatch):
@@ -84,7 +93,7 @@ def test_copy_without_a_helper_runs_nothing(monkeypatch):
     def run(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("no helper, so nothing to run")
 
-    _use(monkeypatch, None)
+    _use(monkeypatch)
     monkeypatch.setattr(subprocess, "run", run)
 
     assert clipboard.copy("0512-abc") is False
@@ -110,6 +119,23 @@ def test_helper_that_cannot_be_run_raises_nothing(monkeypatch, caplog, failure):
         assert clipboard.copy("0512-abc") is False
     assert [r.levelno for r in caplog.records] == [logging.DEBUG]
     assert "/usr/bin/xclip" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("codes", "copied"), [([0], True), ([1, 0], True), ([1, 1], False)]
+)
+def test_copy_tries_the_next_helper_once_when_one_fails(monkeypatch, codes, copied):
+    ran: list[Any] = []
+
+    def run(command: Any, **kwargs: Any) -> subprocess.CompletedProcess:
+        ran.append(command)
+        return subprocess.CompletedProcess(command, codes[len(ran) - 1])
+
+    _use(monkeypatch, WL_COPY, XCLIP)
+    monkeypatch.setattr(subprocess, "run", run)
+
+    assert clipboard.copy("0512-abc") is copied
+    assert ran == [WL_COPY, XCLIP][: len(codes)]
 
 
 def _python(code: str, *args: object) -> list[str]:

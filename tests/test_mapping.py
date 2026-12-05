@@ -192,6 +192,12 @@ def test_run_row_is_the_same_on_both_transports(monkeypatch, wrapped):
     }
 
 
+def test_run_time_of_zero_is_unknown():
+    row = to_run_row(BaseRun.from_dict({**RUN, "start_time": 0, "end_time": 0}))
+
+    assert (row.start_time_ms, row.end_time_ms, row.duration_seconds) == (None,) * 3
+
+
 LAUNCH_FAILURE = "Cluster terminated. Reason: Cloud provider launch failure"
 
 

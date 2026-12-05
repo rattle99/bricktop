@@ -151,7 +151,10 @@ class ClusterRow:
     def idle_seconds(self) -> int | None:
         if self.last_activity_ms is None:
             return None
-        return max(0, int(time.time()) - self.last_activity_ms // 1000)
+        idle = max(0, int(time.time()) - self.last_activity_ms // 1000)
+        # The API may not reset the activity time when the cluster restarts.
+        uptime = self.uptime_seconds
+        return idle if uptime is None else min(idle, uptime)
 
     @property
     def auto_stop_seconds(self) -> int | None:
@@ -440,8 +443,9 @@ def to_run_row(r: BaseRun | Run) -> RunRow:
         job_name=r.run_name or "",
         lifecycle_state=_lifecycle_str(state.life_cycle_state) if state else "",
         result_state=_result_str(state.result_state) if state else "",
-        start_time_ms=r.start_time,
-        end_time_ms=r.end_time,
+        # The API reports a time it does not have as 0.
+        start_time_ms=r.start_time or None,
+        end_time_ms=r.end_time or None,
         setup_ms=int(r.setup_duration or 0),
         execution_ms=int(r.execution_duration or 0),
         cleanup_ms=int(r.cleanup_duration or 0),

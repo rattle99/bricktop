@@ -68,7 +68,7 @@ def _idle_cell(row: ClusterRow) -> Text:
 
 def _idle_lines(row: ClusterRow) -> list[str]:
     """The detail lines on idle time and auto-stop; the first coloured as the cell."""
-    idle = f"idle: {fmt_duration(row.idle_seconds)}"
+    idle = f"idle: {fmt_duration(row.idle_seconds if row.is_alive else None)}"
     style = IDLE_STYLE.get(row.idle_level)
     if style:
         idle = f"[{style}]{idle}[/]"

@@ -39,8 +39,9 @@ def state_cell(state: str, style: str, reason: str) -> Text:
     """Return state as a table cell, with the reason after it in dim style.
 
     A reason longer than REASON_WIDTH is cut to that width, "..." included.
+    A reason that only repeats the state is left out.
     """
-    if not reason:
+    if not reason or reason == state:
         return cell(state, style)
     if len(reason) > REASON_WIDTH:
         reason = reason[: REASON_WIDTH - 3] + "..."

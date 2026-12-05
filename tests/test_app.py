@@ -268,15 +268,7 @@ async def test_quit_saves_ui_only_and_never_credentials(tmp_path):
     await _press_then_quit(app, "plus", "m")
 
     text = path.read_text(encoding="utf-8")
-    assert tomllib.loads(text) == {
-        "ui": {
-            "refresh_seconds": 11,
-            "prod_host_patterns": [],
-            "scope": "everyone",
-            "tag_prefix": "",
-            "tag_user": "",
-        }
-    }
+    assert tomllib.loads(text) == {"ui": {"refresh_seconds": 11, "scope": "everyone"}}
     assert "dbc.example" not in text
     assert "token-from-env" not in text
     assert not paths.CONFIG_FILE.exists()
@@ -306,9 +298,6 @@ async def test_quit_keeps_stored_workspace_and_unknown_sections(tmp_path):
             "refresh_seconds": 12,
             "prod_host_patterns": ["prod"],
             "theme": "nord",
-            "scope": "mine",
-            "tag_prefix": "",
-            "tag_user": "",
         },
         "plugins": {"enabled": True, "colors": {"accent": "red"}},
     }

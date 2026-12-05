@@ -36,6 +36,13 @@ def cluster_url(row: ClusterRow, host: str) -> str | None:
     """The page of the cluster in the workspace at host; None without a host."""
     if not host:
         return None
+    try:
+        scheme = urlsplit(host).scheme
+    except ValueError:
+        return None
+    if not scheme:
+        # The SDK takes a host without a scheme to be an https one.
+        host = f"https://{host}"
     # Quoted, so that an id cannot name anything beyond its own path segment.
     cluster_id = quote(row.cluster_id, safe="")
     return _web_url(f"{host.rstrip('/')}/compute/clusters/{cluster_id}")

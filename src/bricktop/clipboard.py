@@ -7,6 +7,7 @@ app hands the text to a native helper as well when one is installed.
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
 import sys
@@ -24,23 +25,31 @@ HELPERS: dict[str, tuple[tuple[str, ...], ...]] = {
 }
 
 
-def native_command() -> list[str] | None:
-    """The command of this platform's first helper on PATH; None without one."""
-    for name, *args in HELPERS.get(sys.platform, ()):
+def native_commands() -> list[list[str]]:
+    """The commands of this platform's helpers on PATH, in the order to try them."""
+    helpers = HELPERS.get(sys.platform, ())
+    if sys.platform == "linux" and not os.environ.get("WAYLAND_DISPLAY"):
+        # wl-copy needs a Wayland session; outside one, xclip goes first.
+        helpers = helpers[::-1]
+    commands: list[list[str]] = []
+    for name, *args in helpers:
         path = shutil.which(name)
         if path:
-            return [path, *args]
-    return None
+            commands.append([path, *args])
+    return commands
 
 
 def copy(text: str) -> bool:
-    """Pass text to the native helper on stdin; False unless it took the text.
+    """Pass text to a native helper on stdin; False unless one took the text.
 
-    A missing or failing helper is not an error: this never raises.
+    When a helper fails, the next one on PATH gets one try. A missing or
+    failing helper is not an error: this never raises.
     """
-    command = native_command()
-    if command is None:
-        return False
+    return any(_run_helper(command, text) for command in native_commands())
+
+
+def _run_helper(command: list[str], text: str) -> bool:
+    """Pass text to one helper on stdin; False unless it took the text."""
     try:
         result = subprocess.run(  # noqa: S603
             command,

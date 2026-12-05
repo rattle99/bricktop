@@ -206,7 +206,13 @@ def save_ui(ui: UiCfg, path: Path | None = None) -> None:
         return
     data = dict(existing or {})
     stored_ui = data.get("ui")
-    data["ui"] = {**(stored_ui if isinstance(stored_ui, dict) else {}), **asdict(ui)}
+    stored = stored_ui if isinstance(stored_ui, dict) else {}
+    defaults = asdict(UiCfg())
+    # A key the file lacks reads as its default, so it is only added once it
+    # differs: a file an older version wrote stays as it is.
+    values = {k: v for k, v in asdict(ui).items() if k in stored or v != defaults[k]}
+    if values or "ui" in data:
+        data["ui"] = {**stored, **values}
     if data == existing:
         return
     _write(p, data)

@@ -63,7 +63,16 @@ def test_run_url_refuses_what_is_not_a_plain_web_url(url):
     assert run_url(_run(url)) is None
 
 
-@pytest.mark.parametrize("host", [HOST, f"{HOST}/", f"{HOST}//"])
+@pytest.mark.parametrize(
+    "host",
+    [
+        HOST,
+        f"{HOST}/",
+        f"{HOST}//",
+        # The SDK takes a host without a scheme to be an https one.
+        "dbc.example",
+    ],
+)
 def test_cluster_url_is_the_compute_page_on_the_host(host):
     expected = "https://dbc.example/compute/clusters/0512-abc"
     assert cluster_url(_cluster(), host) == expected
@@ -74,9 +83,7 @@ def test_cluster_without_a_host_has_no_url(host):
     assert cluster_url(_cluster(), host) is None
 
 
-@pytest.mark.parametrize(
-    "host", ["ftp://dbc.example", "file:///tmp", "javascript:", "dbc.example"]
-)
+@pytest.mark.parametrize("host", ["ftp://dbc.example", "file:///tmp", "javascript:"])
 def test_cluster_url_refuses_a_host_that_is_not_http_or_https(host):
     assert cluster_url(_cluster(), host) is None
 

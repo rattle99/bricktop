@@ -5,8 +5,10 @@ from __future__ import annotations
 import dataclasses
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
+from rich.text import Text
 
 from bricktop.activity import (
     ActivityEvent,
@@ -19,6 +21,7 @@ from bricktop.activity import (
     run_labels,
 )
 from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.widgets.activity_pane import ActivityPane, _entity_color
 
 NOW_MS = 1_700_000_000_000
 
@@ -359,6 +362,29 @@ def test_run_line_carries_the_label_it_is_given():
     assert event is not None
     assert event.entity == "run 884213"
     assert event.key == "884213"
+
+
+def test_feed_line_keeps_its_colour_when_its_label_changes(monkeypatch):
+    pane = ActivityPane()
+    lines: list[Text] = []
+    log = SimpleNamespace(write=lines.append)
+    monkeypatch.setattr(pane, "query_one", lambda *_: log)
+    labels = ("eng-shared", "eng-shared #1111")
+    # The label gains a suffix once another cluster takes the same name.
+    pane.merge(
+        [
+            ActivityEvent(NOW_MS + i, "0512-aaaa1111", label, "CLUSTER", "RESIZING")
+            for i, label in enumerate(labels)
+        ]
+    )
+
+    colours = [
+        str(span.style)
+        for line, label in zip(lines, labels, strict=True)
+        for span in line.spans
+        if line.plain[span.start : span.end] == label
+    ]
+    assert colours == [_entity_color("0512-aaaa1111")] * 2
 
 
 def test_module_imports_neither_the_widgets_nor_textual():

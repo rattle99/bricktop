@@ -232,16 +232,21 @@ def test_save_keeps_unknown_sections(tmp_path):
 def test_save_ui_creates_ui_only_file_with_mode_0600(tmp_path):
     p = tmp_path / "nested" / "config.toml"
     cfg.save_ui(cfg.UiCfg(refresh_seconds=5), p)
+    # The other keys hold their defaults, and a missing key reads as that.
     assert tomllib.loads(p.read_text(encoding="utf-8")) == {
-        "ui": {
-            "refresh_seconds": 5,
-            "prod_host_patterns": [],
-            "scope": "mine",
-            "tag_prefix": "",
-            "tag_user": "",
-        }
+        "ui": {"refresh_seconds": 5}
     }
     assert stat.S_IMODE(p.stat().st_mode) == 0o600
+
+
+def test_save_ui_leaves_a_file_without_the_newer_keys_alone(tmp_path):
+    p = tmp_path / "config.toml"
+    original = "[ui]\nprod_host_patterns = []\nrefresh_seconds = 10\n"
+    p.write_text(original, encoding="utf-8")
+
+    cfg.save_ui(cfg.UiCfg(), p)
+
+    assert p.read_text(encoding="utf-8") == original
 
 
 def test_resolve_env_credentials_keep_ui_from_config(monkeypatch, tmp_path):

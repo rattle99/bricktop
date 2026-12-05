@@ -72,7 +72,8 @@ class ActivityPane(VerticalScroll):
             line = Text.assemble(
                 (f"{_fmt_time(e.timestamp_ms)} ", "dim"),
                 (f"[{e.kind}] ", "dim"),
-                (e.entity, _entity_color(e.entity)),
+                # By key, so a line keeps its lane when its label changes.
+                (e.entity, _entity_color(e.key)),
                 "  ",
                 e.summary,
             )

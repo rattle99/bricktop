@@ -860,6 +860,12 @@ def _run_with(lifecycle_state: str, result_state: str = "", **fields: str) -> Ru
         ),
         (_run_with("TERMINATED", "FAILED"), "FAILED", "bold red"),
         (_run_with("QUEUED"), "QUEUED", "yellow"),
+        # A reason that only repeats the state is not shown twice.
+        (
+            _run_with("INTERNAL_ERROR", termination_code="INTERNAL_ERROR"),
+            "INTERNAL_ERROR",
+            "bold red",
+        ),
     ],
 )
 def test_run_state_cell_without_a_reason_is_the_state_alone(row, shown, style):
@@ -1029,7 +1035,7 @@ async def test_cluster_idle_cell_and_panel_line_take_the_colour_of_the_idle_leve
         (forgotten, "45m / off", "bold red", "idle: 45m", "auto-stop: off"),
         (timed, "12m / 60m", "", "idle: 12m", "auto-stop: 60m"),
         (unknown, "- / off", "yellow", "idle: -", "auto-stop: off"),
-        (ended, "-", "", "idle: 45m", "auto-stop: off"),
+        (ended, "-", "", "idle: -", "auto-stop: off"),
     ]
     pane = ClustersPane()
     async with HostApp(pane).run_test(size=(140, 40)) as pilot:
