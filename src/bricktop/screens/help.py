@@ -15,6 +15,7 @@ HELP_BODY = """[b]bricktop[/b]  keyboard
   [b]r[/b]           Force refresh now / retry a failed setup
   [b]o[/b]           Open selected cluster or run in browser
   [b]y[/b]           Copy id of selected cluster or run
+  [b]/[/b]           Filter clusters or runs; Esc clears
   [b]t[/b]           Cycle theme
   [b]1..4[/b]        Jump to Dashboard / Clusters / Runs / Activity
   [b]q[/b]           Quit

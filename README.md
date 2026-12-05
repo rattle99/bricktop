@@ -56,6 +56,7 @@ Copy the token immediately; the UI will not show it again.
 | `r` | Force refresh now / retry a failed setup |
 | `o` | Open the selected cluster or run in the browser |
 | `y` | Copy the id of the selected cluster or run |
+| `/` | Filter the Clusters or Runs table by text or id; Enter keeps the filter, Esc clears it |
 | `t` | Cycle theme |
 | `1` `2` `3` `4` | Jump to Dashboard, Clusters, Runs, Activity |
 | `q` | Quit |

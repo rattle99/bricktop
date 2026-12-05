@@ -10,7 +10,7 @@ import pytest
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.widget import Widget
-from textual.widgets import DataTable, Static, TabbedContent, TabPane
+from textual.widgets import DataTable, Input, Static, TabbedContent, TabPane
 from textual.widgets.data_table import ColumnKey
 
 import bricktop.app
@@ -310,6 +310,50 @@ async def test_filter_hides_rows_and_keeps_the_cursor_on_its_row():
         assert _keys(pane) == []
         assert pane.selected_row() is None
         assert _detail(pane) == ["Select a cluster"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("escape_from", ["input", "table"])
+async def test_typed_filter_holds_through_a_refresh_until_esc(escape_from: str):
+    pane = ClustersPane()
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        box = pane.query_one(Input)
+        pane.update_rows([ALPHA, BETA, GAMMA])
+        pane.open_filter()
+        await pilot.press("E", "t")
+        await _settle(pilot)
+        assert pilot.app.focused is box
+        assert _keys(pane) == ["c-2"]
+
+        pane.update_rows([ALPHA, BETA, GAMMA, _cluster("c-5", "beta-2")])
+        await _settle(pilot)
+        assert _keys(pane) == ["c-2", "c-5"]
+
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert pilot.app.focused is _table(pane)
+        assert box.display and box.value == "Et"
+        assert _keys(pane) == ["c-2", "c-5"]
+
+        # The id is in no column.
+        pane.open_filter()
+        await pilot.press("backspace", "backspace", "c", "-", "3")
+        await _settle(pilot)
+        assert pilot.app.focused is box
+        assert _keys(pane) == ["c-3"]
+
+        if escape_from == "table":
+            await pilot.press("enter")
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert pilot.app.focused is _table(pane)
+        assert not box.display and box.value == ""
+        assert _keys(pane) == ["c-1", "c-2", "c-5", "c-3"]
+
+
+def test_run_search_text_has_the_run_id_and_the_job_id():
+    run = dataclasses.replace(_run(884213), job_id=5150, run_name="nightly")
+    assert {"884213", "5150"} <= set(RunsPane().search_text(run).split())
 
 
 @pytest.mark.asyncio

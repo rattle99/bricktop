@@ -93,6 +93,9 @@ class ClustersPane(TablePane[ClusterRow]):
             cell(row.creator),
         )
 
+    def search_text(self, row: ClusterRow) -> str:
+        return f"{super().search_text(row)} {row.cluster_id}"
+
     def render_detail(self, row: ClusterRow | None) -> str:
         if row is None:
             return f"[dim]{self.empty_label}[/dim]"

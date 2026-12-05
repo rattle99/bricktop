@@ -10,6 +10,10 @@ otherwise the table rows are rebuilt in the new order.
 The DataTable cursor is a row index, so after a rebuild the pane puts it back
 on the key it was on. When that row is no longer shown the cursor keeps its
 index, clamped to the table. A rebuild also keeps the scroll offset.
+
+Under the table sits a hidden one-line input. Text typed there filters the
+rows at once: a row stays when the text is a case-insensitive substring of
+its ``search_text``. Enter keeps the filter, Esc clears it.
 """
 
 from __future__ import annotations
@@ -20,10 +24,13 @@ from typing import Any, Generic, TypeVar
 from rich.cells import cell_len
 from rich.text import Text
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import DataTable, Static
+from textual.widgets import DataTable, Input, Static
 
 R = TypeVar("R")
+
+FILTER_PLACEHOLDER = "Filter: type text, Enter to keep, Esc to clear"
 
 
 def _cell_width(value: object) -> int:
@@ -52,8 +59,12 @@ class TablePane(Horizontal, Generic[R]):
 
     Subclasses must set ``COLUMNS``, ``css_class``, ``table_id``, ``detail_id``,
     and ``empty_label``; and override ``row_key``, ``cells``, and ``render_detail``.
-    They may override ``sort_key`` to order the rows.
+    They may override ``sort_key`` to order the rows and ``search_text`` to let
+    the filter find more than the cells show.
     """
+
+    # Also in force while the filter input has the focus: the pane is its ancestor.
+    BINDINGS = [Binding("escape", "clear_filter", "Clear filter", show=False)]
 
     COLUMNS: tuple[str, ...] = ()
     css_class: str = ""
@@ -75,6 +86,16 @@ class TablePane(Horizontal, Generic[R]):
             for label in self.COLUMNS:
                 table.add_column(label, key=label)
             yield table
+            # Without select_on_focus, / again goes on editing the text
+            # instead of replacing it with the next key typed.
+            box = Input(
+                placeholder=FILTER_PLACEHOLDER,
+                id=f"{self.table_id}-filter",
+                compact=True,
+                select_on_focus=False,
+            )
+            box.display = False
+            yield box
         with VerticalScroll(id=self.detail_id):
             yield Static(self.empty_label, id=self.detail_content_id, markup=True)
 
@@ -96,6 +117,12 @@ class TablePane(Horizontal, Generic[R]):
         """Return the key rows are ordered by; equal keys keep arrival order."""
         return 0
 
+    def search_text(self, row: R) -> str:
+        """Return the text the filter looks in: the plain text of the cells."""
+        return " ".join(
+            v.plain if isinstance(v, Text) else str(v) for v in self.cells(row)
+        )
+
     # ---- rows, filter and selection ----
 
     def update_rows(self, rows: list[R]) -> None:
@@ -112,6 +139,39 @@ class TablePane(Horizontal, Generic[R]):
         """Return the row under the cursor, or None when the table is empty."""
         key = _cursor_key(self.query_one(f"#{self.table_id}", DataTable))
         return self._rows.get(key) if key is not None else None
+
+    # ---- filter input ----
+
+    def open_filter(self) -> None:
+        """Show the filter input and move the focus into it."""
+        box = self.query_one(Input)
+        box.display = True
+        box.focus()
+
+    def action_clear_filter(self) -> None:
+        """Empty and hide the filter input, show every row, focus the table."""
+        box = self.query_one(Input)
+        if not box.display:
+            return
+        # The filter is removed right here, so the Changed message would only
+        # remove it a second time.
+        with self.prevent(Input.Changed):
+            box.value = ""
+        box.display = False
+        self.set_filter(None)
+        self.query_one(f"#{self.table_id}", DataTable).focus()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        event.stop()
+        needle = event.value.casefold()
+        if not needle:
+            self.set_filter(None)
+            return
+        self.set_filter(lambda row: needle in self.search_text(row).casefold())
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self.query_one(f"#{self.table_id}", DataTable).focus()
 
     # ---- view ----
 

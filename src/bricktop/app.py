@@ -80,6 +80,7 @@ class BricktopApp(App):
         ("r", "refresh_now", "Refresh"),
         ("o", "open_selected", "Open"),
         ("y", "copy_id", "Copy id"),
+        ("slash", "filter", "Filter"),
         ("plus,equals_sign", "bump_rate(1)", "Slower"),
         ("minus", "bump_rate(-1)", "Faster"),
         ("t", "cycle_theme", "Theme"),
@@ -457,7 +458,17 @@ class BricktopApp(App):
         self.theme = THEMES[(i + 1) % len(THEMES)]
 
     def action_show_tab(self, tab_id: str) -> None:
-        self.query_one(TabbedContent).active = tab_id
+        tabs = self.query_one(TabbedContent)
+        focused = self.focused
+        if (
+            tabs.active != tab_id
+            and focused is not None
+            and tabs.active_pane in focused.ancestors
+        ):
+            # Hiding the focused table would hand the focus to a shown sibling,
+            # a kept filter input, and focusing it switches back to its tab.
+            self.set_focus(None)
+        tabs.active = tab_id
 
     def action_open_selected(self) -> None:
         row = self._selected_row()
@@ -490,6 +501,18 @@ class BricktopApp(App):
         self.copy_to_clipboard(row_id)
         clipboard.copy(row_id)
         self._toast(f"Copied {row_id}")
+
+    def action_filter(self) -> None:
+        # While the filter input has the focus, Textual keeps /, + and - in the
+        # binding chain (they have no character it would drop them for), but
+        # no single-key binding fires: they are not priority bindings, so they
+        # are only checked when the Key event bubbles up to the App, and the
+        # input stops every printable Key event and types it instead.
+        tab = self._active_tab()
+        if tab == "tab-clusters":
+            self.query_one(ClustersPane).open_filter()
+        elif tab == "tab-runs":
+            self.query_one(RunsPane).open_filter()
 
     def _selected_row(self) -> ClusterRow | RunRow | None:
         """The row under the cursor of the Clusters or Runs tab, if it is showing.

@@ -11,13 +11,14 @@ from collections.abc import Callable
 
 import pytest
 import pytest_asyncio
-from textual.widgets import DataTable, RichLog, Static, Tab, TabbedContent
+from textual.widgets import DataTable, Input, RichLog, Static, Tab, TabbedContent
 
 from bricktop import config as cfg
 from bricktop import paths
 from bricktop.app import BricktopApp
 from bricktop.screens.help import HELP_BODY
 from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
+from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.header_bar import HeaderBar
 from bricktop.widgets.runs_pane import RunsPane
 from bricktop.widgets.stat_cards import StatCard
@@ -152,10 +153,59 @@ async def test_key_3_opens_the_tab_called_runs():
         assert labels == ["Dashboard", "Clusters", "Runs", "Activity"]
         assert app.active_bindings["3"].binding.description == "Runs"
 
+        focused = app.focused
         await pilot.press("3")
         await _eventually(lambda: tabs.active == "tab-runs")
+        assert focused is not None and app.focused is focused
         assert tabs.active_pane.query_one(RunsPane).id == "runs"
     assert "Dashboard / Clusters / Runs / Activity" in HELP_BODY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tab_key", "pane_type"), [("2", ClustersPane), ("3", RunsPane)]
+)
+async def test_slash_focuses_the_filter_of_the_tab_and_keys_are_typed_into_it(
+    tab_key: str, pane_type: type[ClustersPane | RunsPane]
+):
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    app = BricktopApp(config=config, client_factory=StubClient)
+    async with app.run_test(size=(140, 40)) as pilot:
+        tabs = app.query_one(TabbedContent)
+        await pilot.press(tab_key)
+        active = tabs.active
+        await pilot.press("slash", "q", "1")
+        box = app.query_one(pane_type).query_one(Input)
+        assert app.focused is box
+        assert box.value == "q1"
+        assert tabs.active == active
+        assert app.return_code is None
+        await pilot.press("enter", "4")
+        assert tabs.active == "tab-activity"
+        await pilot.press(tab_key)
+        assert tabs.active == active
+        assert box.display
+        assert box.value == "q1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tab_key", ["1", "4"])
+async def test_slash_does_nothing_on_a_tab_without_a_table(tab_key: str):
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    app = BricktopApp(config=config, client_factory=StubClient)
+    async with app.run_test(size=(140, 40)) as pilot:
+        assert app.active_bindings["slash"].binding.description == "Filter"
+        await pilot.press(tab_key)
+        focused = app.focused
+        await pilot.press("slash")
+        assert app.focused is focused
+        assert not any(box.display for box in app.query(Input))
 
 
 @pytest.mark.asyncio

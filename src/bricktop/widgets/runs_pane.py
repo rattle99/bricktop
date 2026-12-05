@@ -86,6 +86,9 @@ class RunsPane(TablePane[RunRow]):
             cell(row.creator.split("@")[0] if row.creator else ""),
         )
 
+    def search_text(self, row: RunRow) -> str:
+        return f"{super().search_text(row)} {row.run_id} {row.job_id or ''}".rstrip()
+
     def render_detail(self, row: RunRow | None) -> str:
         if row is None:
             return f"[dim]{self.empty_label}[/dim]"
