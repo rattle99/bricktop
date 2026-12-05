@@ -157,6 +157,7 @@ def test_cluster_row_is_the_same_on_both_transports(monkeypatch, wrapped):
         "state_message": "",
         "termination_code": "",
         "termination_type": "",
+        "autotermination_minutes": None,
     }
 
 
@@ -251,6 +252,30 @@ def test_cluster_state_message_and_termination_reason_reach_the_row(
     assert mapped.state_message == state_message
     assert mapped.termination_code == termination_code
     assert mapped.termination_type == termination_type
+
+
+@pytest.mark.parametrize(
+    ("fields", "minutes", "auto_stop_seconds"),
+    [
+        ({"autotermination_minutes": 60}, 60, 3600),
+        # Zero is how a cluster says that auto-stop is off; it is not "unset".
+        ({"autotermination_minutes": 0}, 0, None),
+        ({}, None, None),
+    ],
+)
+def test_cluster_autotermination_minutes_reach_the_row(
+    monkeypatch, fields, minutes, auto_stop_seconds
+):
+    cluster = {**CLUSTER, **fields}
+
+    cli_rows = _cli_client(monkeypatch, clusters=[cluster]).fetch_all_purpose_clusters()
+    sdk_rows = _sdk_client(monkeypatch, clusters=[cluster]).fetch_all_purpose_clusters()
+    mapped = cluster_row_from_json(cluster)
+
+    assert [_fields(r) for r in cli_rows] == [_fields(mapped)]
+    assert [_fields(r) for r in sdk_rows] == [_fields(mapped)]
+    assert mapped.autotermination_minutes == minutes
+    assert mapped.auto_stop_seconds == auto_stop_seconds
 
 
 WORKLOAD_FAILED = "Workload failed, see run output for details"

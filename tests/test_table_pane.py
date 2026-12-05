@@ -408,7 +408,7 @@ async def test_cluster_runtime_and_node_type_are_shown_in_the_panel_only():
         pane.update_rows([ALPHA])
         await _settle(pilot)
         cells = _row(pane, "c-1")
-        assert cells == ["alpha", "RUNNING", "2", "-", "-", "me@example.com"]
+        assert cells == ["alpha", "RUNNING", "2", "-", "- / off", "me@example.com"]
         assert "DBR: 14.3.x-scala2.12" in _detail(pane)
         assert "node: i3.xlarge" in _detail(pane)
 
@@ -636,8 +636,9 @@ def test_cell_is_literal_text_that_never_wraps():
 async def test_workspace_text_cells_do_not_wrap():
     cluster = ALPHA
     run = _run(7)
-    # Name, state and creator of a cluster; state, name, trigger and creator of a run.
-    for pane, row, text_cells in ((ClustersPane(), cluster, 3), (RunsPane(), run, 4)):
+    # Name, state, idle and creator of a cluster; state, name, trigger and
+    # creator of a run.
+    for pane, row, text_cells in ((ClustersPane(), cluster, 4), (RunsPane(), run, 4)):
         async with HostApp(pane).run_test(size=(140, 40)) as pilot:
             pane.update_rows([row])
             await _settle(pilot)
@@ -902,6 +903,50 @@ async def test_cluster_panel_says_why_and_a_normal_end_is_not_a_problem():
             detail = _detail(pane)
             assert detail[0] == row.name
             assert _lines_after(detail, "state:") == told
+
+
+@pytest.mark.asyncio
+async def test_cluster_idle_cell_and_panel_line_take_the_colour_of_the_idle_level():
+    now_ms = int(time.time() * 1000)
+    forgotten = dataclasses.replace(
+        _cluster("c-forgotten", "forgotten"), last_activity_ms=now_ms - 45 * MINUTE_MS
+    )
+    timed = dataclasses.replace(
+        _cluster("c-timed", "timed"),
+        last_activity_ms=now_ms - 12 * MINUTE_MS,
+        autotermination_minutes=60,
+    )
+    ended = dataclasses.replace(
+        _cluster("c-ended", "ended", "TERMINATED"),
+        last_activity_ms=now_ms - 45 * MINUTE_MS,
+    )
+    unknown = _cluster("c-unknown", "unknown")
+    # Each with its cell, the style of cell and idle line, and both panel lines.
+    rows = [
+        (forgotten, "45m / off", "bold red", "idle: 45m", "auto-stop: off"),
+        (timed, "12m / 60m", "", "idle: 12m", "auto-stop: 60m"),
+        (unknown, "- / off", "yellow", "idle: -", "auto-stop: off"),
+        (ended, "-", "", "idle: 45m", "auto-stop: off"),
+    ]
+    pane = ClustersPane()
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        pane.update_rows([row for row, *_ in rows])
+        await _settle(pilot)
+        table = _table(pane)
+        panel = pane.query_one(f"#{pane.detail_content_id}", Static)
+
+        for row, shown, style, idle, auto_stop in rows:
+            made = table.get_cell(row.cluster_id, "Idle")
+            assert (made.plain, made.style) == (shown, style)
+            assert f" {shown} " in _shown(table)
+
+            table.move_cursor(row=table.get_row_index(row.cluster_id))
+            await _settle(pilot)
+            idle_line, auto_stop_line = panel.visual.split("\n")[-2:]
+            assert idle_line.plain.startswith(idle)
+            styles = [str(span.style) for span in idle_line.spans]
+            assert styles == ([style] if style else [])
+            assert (auto_stop_line.plain, auto_stop_line.spans) == (auto_stop, [])
 
 
 @pytest.mark.asyncio

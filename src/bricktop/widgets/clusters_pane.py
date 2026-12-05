@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from rich.text import Text
+
 from bricktop.services.databricks import TERMINATED_CLUSTER_STATES, ClusterRow
 from bricktop.widgets.formatting import (
     cell,
@@ -24,6 +26,8 @@ STATE_STYLE = {
     "UNKNOWN": "dim",
 }
 
+IDLE_STYLE = {"warn": "yellow", "alert": "bold red"}
+
 
 def _reason_lines(row: ClusterRow) -> list[str]:
     """The detail line on why the cluster is in its state; none for most."""
@@ -38,6 +42,31 @@ def _reason_lines(row: ClusterRow) -> list[str]:
         # A normal end, such as INACTIVITY, is worth a line but is no problem.
         return [f"terminated: {esc(row.termination_code)}"]
     return []
+
+
+def _auto_stop(row: ClusterRow) -> str:
+    """The auto-stop setting in minutes, as the workspace has it, or "off"."""
+    limit = row.auto_stop_seconds
+    return "off" if limit is None else f"{limit // 60}m"
+
+
+def _idle_cell(row: ClusterRow) -> Text:
+    """Idle time against the auto-stop setting; "-" for a cluster not alive."""
+    if not row.is_alive:
+        return cell("-")
+    idle = row.idle_seconds
+    # Whole minutes below an hour: the setting next to it is in minutes too.
+    shown = fmt_duration(idle) if idle is None or idle >= 3600 else f"{idle // 60}m"
+    return cell(f"{shown} / {_auto_stop(row)}", IDLE_STYLE.get(row.idle_level, ""))
+
+
+def _idle_lines(row: ClusterRow) -> list[str]:
+    """The detail lines on idle time and auto-stop; the first coloured as the cell."""
+    idle = f"idle: {fmt_duration(row.idle_seconds)}"
+    style = IDLE_STYLE.get(row.idle_level)
+    if style:
+        idle = f"[{style}]{idle}[/]"
+    return [idle, f"auto-stop: {_auto_stop(row)}"]
 
 
 class ClustersPane(TablePane[ClusterRow]):
@@ -60,7 +89,7 @@ class ClustersPane(TablePane[ClusterRow]):
             state_cell(row.state, STATE_STYLE.get(row.state, ""), row.reason),
             fmt_workers(row),
             fmt_duration(row.uptime_seconds),
-            fmt_duration(row.idle_seconds),
+            _idle_cell(row),
             cell(row.creator),
         )
 
@@ -79,6 +108,6 @@ class ClustersPane(TablePane[ClusterRow]):
                 f"creator: {esc(row.creator)}",
                 f"source: {esc(row.source)}",
                 f"uptime: {fmt_duration(row.uptime_seconds)}",
-                f"idle: {fmt_duration(row.idle_seconds)}",
+                *_idle_lines(row),
             ]
         )

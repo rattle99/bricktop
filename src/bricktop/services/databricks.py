@@ -79,6 +79,11 @@ def _first_text(*candidates: str) -> str:
     return ""
 
 
+# How long a cluster with auto-stop off may sit idle before it is flagged:
+# nothing ends it but a person.
+IDLE_ALERT_SECONDS = 30 * 60
+
+
 @dataclass(frozen=True)
 class ClusterRow:
     cluster_id: str
@@ -98,6 +103,7 @@ class ClusterRow:
     state_message: str = ""
     termination_code: str = ""
     termination_type: str = ""
+    autotermination_minutes: int | None = None
 
     @property
     def is_alive(self) -> bool:
@@ -139,6 +145,27 @@ class ClusterRow:
         if self.last_activity_ms is None:
             return None
         return max(0, int(time.time()) - self.last_activity_ms // 1000)
+
+    @property
+    def auto_stop_seconds(self) -> int | None:
+        """The idle time after which the cluster stops itself; None for never."""
+        minutes = self.autotermination_minutes or 0
+        return minutes * 60 if minutes > 0 else None
+
+    @property
+    def idle_level(self) -> str:
+        """How much the idle time of an alive cluster matters: "", warn or alert."""
+        if not self.is_alive:
+            return ""
+        idle, limit = self.idle_seconds, self.auto_stop_seconds
+        if limit is None:
+            # The API reports activity on a best-effort basis, so an unknown
+            # idle time may be a long one, and here nothing would end it.
+            if idle is None:
+                return "warn"
+            return "alert" if idle >= IDLE_ALERT_SECONDS else ""
+        # Idle past its own limit: auto-stop should have ended it by now.
+        return "alert" if idle is not None and idle > limit else ""
 
 
 @dataclass(frozen=True)
@@ -359,6 +386,7 @@ def to_cluster_row(
         state_message=c.state_message or "",
         termination_code=_enum_str(termination.code) if termination else "",
         termination_type=_enum_str(termination.type) if termination else "",
+        autotermination_minutes=c.autotermination_minutes,
     )
 
 
