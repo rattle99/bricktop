@@ -56,7 +56,7 @@ Copy the token immediately; the UI will not show it again.
 | `+` / `-` | Adjust refresh interval (2 to 60s) |
 | `r` | Force refresh now / retry a failed setup |
 | `o` | Open the selected cluster or run in the browser |
-| `y` | Copy the id of the selected cluster or run |
+| `y` | Copy link to the page of the selected cluster or run |
 | `/` | Filter the Clusters or Runs table by text or id; Enter keeps the filter, Esc clears it |
 | `m` | Cycle the scope: mine, tagged, everyone |
 | `t` | Cycle theme |

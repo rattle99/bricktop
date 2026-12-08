@@ -92,7 +92,7 @@ class BricktopApp(App):
         ("f", "freeze", "Freeze"),
         ("r", "refresh_now", "Refresh"),
         ("o", "open_selected", "Open"),
-        ("y", "copy_id", "Copy id"),
+        ("y", "copy_link", "Copy link"),
         ("slash", "filter", "Filter"),
         ("m", "cycle_scope", "Scope"),
         ("plus,equals_sign", "bump_rate(1)", "Slower"),
@@ -587,10 +587,7 @@ class BricktopApp(App):
         row = self._selected_row()
         if row is None:
             return
-        if isinstance(row, ClusterRow):
-            what, url = f"cluster {row.cluster_id}", links.cluster_url(row, self._host)
-        else:
-            what, url = f"run {row.run_id}", links.run_url(row)
+        what, url = self._page_of(row)
         if url is None:
             self._toast(f"No page to open for {what}", "warning")
             return
@@ -604,16 +601,19 @@ class BricktopApp(App):
         # open_url does not say whether a browser came up, so neither does this.
         self._toast(f"Opening {what} in the browser")
 
-    def action_copy_id(self) -> None:
+    def action_copy_link(self) -> None:
         row = self._selected_row()
         if row is None:
             return
-        row_id = row.cluster_id if isinstance(row, ClusterRow) else str(row.run_id)
+        what, url = self._page_of(row)
+        if url is None:
+            self._toast(f"No page to copy for {what}", "warning")
+            return
         # Some terminals ignore the escape sequence Textual copies with, so the
         # native helper is given the text as well.
-        self.copy_to_clipboard(row_id)
-        clipboard.copy(row_id)
-        self._toast(f"Copied {row_id}")
+        self.copy_to_clipboard(url)
+        clipboard.copy(url)
+        self._toast(f"Copied the link of {what}")
 
     def action_filter(self) -> None:
         # While the filter input has the focus, Textual keeps /, + and - in the
@@ -645,6 +645,12 @@ class BricktopApp(App):
         if row is None:
             self._toast("No row is selected", "warning")
         return row
+
+    def _page_of(self, row: ClusterRow | RunRow) -> tuple[str, str | None]:
+        """How a toast names the row, and the URL of its page or None."""
+        if isinstance(row, ClusterRow):
+            return f"cluster {row.cluster_id}", links.cluster_url(row, self._host)
+        return f"run {row.run_id}", links.run_url(row)
 
     def _toast(self, message: str, severity: SeverityLevel = "information") -> None:
         # Never as markup: most of these messages carry workspace text.

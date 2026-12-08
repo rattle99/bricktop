@@ -1,4 +1,4 @@
-"""The o and y keys: open the selected row in the browser, copy its id.
+"""The o and y keys: open the page of the selected row, copy its link.
 
 The outside fixture stands in for the browser and for both ways to the
 clipboard in every test of this module, so none of them reaches the real ones.
@@ -72,7 +72,8 @@ async def test_o_opens_and_y_copies_the_selected_row_of_either_tab(outside):
             f"{HOST}/compute/clusters/0512-def",
             f"{HOST}/#job/42/run/884213",
         ]
-        assert outside.terminal == outside.native == ["0512-def", "884213"]
+        # y copies the page o opens.
+        assert outside.terminal == outside.native == outside.opened[1:]
         # Each says what it did, and to which row.
         ids = ["0512-abc", "0512-def", "0512-def", "884213", "884213"]
         for row_id, toast in zip(ids, toasts(app)[4:], strict=True):
@@ -87,17 +88,18 @@ async def test_o_and_y_without_a_web_page_or_a_row_only_say_so(outside):
     app = make_app(StubClient([cluster], [run], host=""), host="")
     async with app.run_test(size=(140, 40), notifications=True) as pilot:
         await settled(app)
-        await pilot.press("2", "y", "o", "3", "o")
+        await pilot.press("2", "y", "o", "3", "y", "o")
         # A filter that hides every row leaves none selected.
         await pilot.press("slash", "z", "z", "enter", "o", "y")
         await pilot.pause()
         # The toasts show the id as it is.
-        copied, no_cluster_page, no_run_page, *no_row = toasts(app)
-        assert "0512-[/id]" in copied and "0512-[/id]" in no_cluster_page
-        assert "884213" in no_run_page
+        no_cluster_link, no_cluster_page, no_run_link, no_run_page, *no_row = toasts(
+            app
+        )
+        assert "0512-[/id]" in no_cluster_link and "0512-[/id]" in no_cluster_page
+        assert "884213" in no_run_link and "884213" in no_run_page
         assert len(no_row) == 2
-    assert outside.opened == []
-    assert outside.terminal == outside.native == ["0512-[/id]"]
+    assert outside.untouched
 
 
 @pytest.mark.asyncio

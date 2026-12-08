@@ -14,7 +14,7 @@ HELP_BODY = """[b]bricktop[/b]  keyboard
   [b]+ / -[/b]       Adjust refresh interval (2 to 60s)
   [b]r[/b]           Force refresh now / retry a failed setup
   [b]o[/b]           Open selected cluster or run in browser
-  [b]y[/b]           Copy id of selected cluster or run
+  [b]y[/b]           Copy link to selected cluster or run
   [b]/[/b]           Filter clusters or runs; Esc clears
   [b]m[/b]           Cycle scope: mine / tagged / everyone
   [b]t[/b]           Cycle theme
