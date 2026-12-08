@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
+import threading
 import time
+import tomllib
+from collections.abc import Callable
 
 import pytest
+import pytest_asyncio
+from textual.widgets import DataTable, RichLog, Static
 
 from bricktop import config as cfg
+from bricktop import paths
 from bricktop.app import BricktopApp
-from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
+from bricktop.widgets.header_bar import HeaderBar
 
 
 def _sample_clusters() -> list[ClusterRow]:
@@ -87,11 +96,21 @@ class StubClient:
     def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
         return _sample_clusters()
 
-    def fetch_my_runs(self, limit: int = 50) -> list[RunRow]:  # noqa: ARG002
+    def fetch_my_runs(self) -> list[RunRow]:
         return _sample_runs()
 
-    def fetch_cluster_events(self, cluster_id, limit: int = 20):  # noqa: ANN001, ARG002
+    def fetch_cluster_events(  # noqa: ARG002
+        self, cluster_id: str, limit: int = 20
+    ) -> list[ClusterEventRow]:
         return []
+
+
+async def _eventually(condition: Callable[[], object], timeout: float = 5.0) -> None:
+    """Let the app run until condition holds; fail if it never does."""
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out waiting for the app"
+        await asyncio.sleep(0.01)
 
 
 @pytest.mark.asyncio
@@ -149,3 +168,643 @@ async def test_freeze_toggle_pauses_ticks():
         await pilot.press("f")
         await pilot.pause(0.1)
         assert app.paused is False
+
+
+async def _press_then_quit(app: BricktopApp, *keys: str) -> None:
+    async with app.run_test(size=(140, 40)) as pilot:
+        await pilot.pause(0.2)
+        for key in keys:
+            await pilot.press(key)
+            await pilot.pause(0.1)
+        await pilot.press("q")
+
+
+@pytest.mark.asyncio
+async def test_quit_saves_ui_only_and_never_credentials(tmp_path):
+    path = tmp_path / "alt" / "config.toml"
+    # Credentials as resolved from env vars: nothing on disk holds them yet.
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="token-from-env"),
+        ui=cfg.UiCfg(refresh_seconds=10),
+    )
+    app = BricktopApp(config=config, client_factory=StubClient, config_path=path)
+    await _press_then_quit(app, "plus")
+
+    text = path.read_text(encoding="utf-8")
+    assert tomllib.loads(text) == {
+        "ui": {"refresh_seconds": 11, "prod_host_patterns": []}
+    }
+    assert "dbc.example" not in text
+    assert "token-from-env" not in text
+    assert not paths.CONFIG_FILE.exists()
+
+
+@pytest.mark.asyncio
+async def test_quit_keeps_stored_workspace_and_unknown_sections(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[workspace]\nhost = "https://dbc-a.example"\ntoken = "token-a"\n\n'
+        '[ui]\nrefresh_seconds = 10\nprod_host_patterns = ["prod"]\n'
+        'theme = "nord"\n\n'
+        '[plugins]\nenabled = true\n\n[plugins.colors]\naccent = "red"\n',
+        encoding="utf-8",
+    )
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc-b.example", token="token-b"),
+        ui=cfg.UiCfg(refresh_seconds=10, prod_host_patterns=["prod"]),
+    )
+    app = BricktopApp(config=config, client_factory=StubClient, config_path=path)
+    await _press_then_quit(app, "plus", "plus")
+
+    text = path.read_text(encoding="utf-8")
+    assert tomllib.loads(text) == {
+        "workspace": {"host": "https://dbc-a.example", "token": "token-a"},
+        "ui": {"refresh_seconds": 12, "prod_host_patterns": ["prod"], "theme": "nord"},
+        "plugins": {"enabled": True, "colors": {"accent": "red"}},
+    }
+    assert "dbc-b.example" not in text
+    assert "token-b" not in text
+
+
+@pytest.mark.asyncio
+async def test_quit_without_changes_leaves_file_untouched(tmp_path):
+    path = tmp_path / "config.toml"
+    # A rewrite would drop the comment and reorder the keys.
+    original = (
+        "# edited by hand\n"
+        '[workspace]\ntoken = "token-a"\nhost = "https://dbc-a.example"\n\n'
+        "[ui]\nprod_host_patterns = []\nrefresh_seconds = 10\n"
+    )
+    path.write_text(original, encoding="utf-8")
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc-b.example", token="token-b"),
+        ui=cfg.UiCfg(refresh_seconds=10),
+    )
+    app = BricktopApp(config=config, client_factory=StubClient, config_path=path)
+    await _press_then_quit(app)
+
+    assert path.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.asyncio
+async def test_quit_with_default_ui_creates_no_file(tmp_path):
+    path = tmp_path / "config.toml"
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="token-from-env")
+    )
+    app = BricktopApp(config=config, client_factory=StubClient, config_path=path)
+    await _press_then_quit(app)
+
+    assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_quit_does_not_overwrite_invalid_toml(tmp_path, caplog):
+    path = tmp_path / "config.toml"
+    original = '[workspace\nhost = "https://dbc-a.example"\n'
+    path.write_text(original, encoding="utf-8")
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="token-from-env"),
+        ui=cfg.UiCfg(refresh_seconds=10),
+    )
+    app = BricktopApp(config=config, client_factory=StubClient, config_path=path)
+    await _press_then_quit(app, "plus")
+
+    assert path.read_text(encoding="utf-8") == original
+    assert "not valid TOML" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_setup_failure_shows_banner_and_r_retries(caplog):
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    attempts: list[object] = []
+
+    def factory(on_transport_change=None):
+        attempts.append(on_transport_change)
+        if len(attempts) == 1:
+            raise ValueError("default auth: cannot configure default credentials")
+        return StubClient()
+
+    app = BricktopApp(config=config, client_factory=factory)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await _eventually(lambda: app.last_error)
+        banner = app.query_one("#error-banner", Static)
+        table = app.query_one("#clusters-table", DataTable)
+        assert app.is_running and app.return_code is None
+        assert app.last_error == (
+            "setup: default auth: cannot configure default credentials"
+        )
+        assert banner.has_class("visible")
+        assert str(banner.visual).startswith(
+            "! setup: default auth: cannot configure default credentials"
+            "  press r to retry; see `bricktop doctor`"
+        )
+        assert app.query_one(HeaderBar).workspace_host == "https://dbc.example"
+        assert table.row_count == 0
+        failures = [
+            r for r in caplog.records if r.getMessage() == "client setup failed"
+        ]
+        assert len(failures) == 1 and failures[0].exc_info is not None
+
+        # Only the r key retries; the refresh tick leaves a failed setup alone.
+        app._tick()
+        await pilot.pause(0.2)
+        assert len(attempts) == 1
+
+        await pilot.press("r")
+        await _eventually(lambda: table.row_count)
+        assert len(attempts) == 2
+        assert all(callable(cb) for cb in attempts)
+        assert table.row_count == 2
+        assert app.last_error == ""
+        assert not banner.has_class("visible")
+
+
+@pytest.mark.asyncio
+async def test_setup_failure_again_on_retry_keeps_the_app_up():
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    attempts: list[int] = []
+
+    def factory(on_transport_change=None):  # noqa: ARG001
+        attempts.append(len(attempts) + 1)
+        raise RuntimeError(f"attempt {attempts[-1]} failed")
+
+    app = BricktopApp(config=config, client_factory=factory)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await _eventually(lambda: app.last_error)
+        assert app.last_error == "setup: attempt 1 failed"
+        await pilot.press("r")
+        await _eventually(lambda: app.last_error == "setup: attempt 2 failed")
+        assert attempts == [1, 2]
+        assert app.is_running and app.return_code is None
+
+
+class HostStubClient(StubClient):
+    def __init__(self, host: str) -> None:
+        super().__init__()
+        self._host = host
+
+    @property
+    def host(self) -> str:
+        return self._host
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("client_host", "shown", "is_prod"),
+    [
+        ("https://dbc-b.example", "https://dbc-b.example", True),
+        # A client that reports no host leaves the configured one in place.
+        ("", "https://dbc-a.example", False),
+    ],
+)
+async def test_header_host_comes_from_the_client(client_host, shown, is_prod):
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc-a.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60, prod_host_patterns=["dbc-b"]),
+    )
+    app = BricktopApp(
+        config=config, client_factory=lambda **_: HostStubClient(client_host)
+    )
+    async with app.run_test(size=(140, 40)):
+        table = app.query_one("#clusters-table", DataTable)
+        # Rows mean the client is in place: only then does the app fetch.
+        await _eventually(lambda: table.row_count)
+        header = app.query_one(HeaderBar)
+        assert header.workspace_host == shown
+        assert header.is_prod is is_prod
+        assert app.sub_title == shown
+        app._apply_transport_change("cli")
+        assert app.sub_title == f"{shown} (cli)"
+
+
+class TransportStubClient(StubClient):
+    def __init__(self, active_transport: str) -> None:
+        super().__init__()
+        self.active_transport = active_transport
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("transport", "sub_title", "toast_shown"),
+    [
+        ("cli", "https://dbc.example (cli)", True),
+        ("sdk", "https://dbc.example", False),
+    ],
+)
+async def test_client_that_starts_on_cli_shows_the_transport(
+    transport, sub_title, toast_shown
+):
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    app = BricktopApp(
+        config=config, client_factory=lambda **_: TransportStubClient(transport)
+    )
+    # run_test leaves the toast rack out unless notifications are requested.
+    async with app.run_test(size=(140, 40), notifications=True) as pilot:
+        table = app.query_one("#clusters-table", DataTable)
+        await _eventually(lambda: table.row_count)
+        await pilot.pause()
+        toasts = [str(toast.render()) for toast in app.query("Toast")]
+        assert app.sub_title == sub_title
+        assert any("Active transport: cli" in t for t in toasts) is toast_shown
+
+
+class SwitchingStubClient(TransportStubClient):
+    """Moves to the CLI during its first runs fetch, as the auto client can."""
+
+    def __init__(self, on_transport_change: Callable[[str], None]) -> None:
+        super().__init__("sdk")
+        self._announce = on_transport_change
+
+    def fetch_my_runs(self) -> list[RunRow]:
+        if self.active_transport == "sdk":
+            self.active_transport = "cli"
+            self._announce("cli")
+        return _sample_runs()
+
+
+def _announce_then_build(on_transport_change: Callable[[str], None]) -> StubClient:
+    on_transport_change("cli")
+    return StubClient()
+
+
+def _announce_then_build_on_cli(
+    on_transport_change: Callable[[str], None],
+) -> StubClient:
+    on_transport_change("cli")
+    return TransportStubClient("cli")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "factory",
+    [_announce_then_build, _announce_then_build_on_cli, SwitchingStubClient],
+)
+async def test_transport_change_announced_from_a_worker_thread_is_shown_once(factory):
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    app = BricktopApp(config=config, client_factory=factory)
+    async with app.run_test(size=(140, 40), notifications=True) as pilot:
+        table = app.query_one("#jobs-table", DataTable)
+        await _eventually(lambda: table.row_count)
+        await pilot.pause()
+        toasts = [str(toast.render()) for toast in app.query("Toast")]
+        assert app.sub_title == "https://dbc.example (cli)"
+        assert sum("Active transport: cli" in t for t in toasts) == 1
+
+
+class BlockedFactory:
+    """Client factory that stays in the worker thread until release is set."""
+
+    def __init__(self) -> None:
+        self.client = StubClient()
+        self.announce = ""
+        self.calls = 0
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self, on_transport_change: Callable[[str], None]) -> StubClient:
+        self.calls += 1
+        self.started.set()
+        # Bounded, so a factory nobody releases cannot hang the test run.
+        self.release.wait(10)
+        if self.announce:
+            on_transport_change(self.announce)
+        return self.client
+
+
+@pytest_asyncio.fixture
+async def blocked_factory():
+    factory = BlockedFactory()
+    yield factory
+    # Closing the event loop waits for the worker thread, and only an async
+    # fixture is finalized before that, so a failed test is released here.
+    factory.release.set()
+
+
+@pytest.mark.asyncio
+async def test_interface_responds_while_the_client_is_being_built(blocked_factory):
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc-a.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    blocked_factory.client = HostStubClient("https://dbc-b.example")
+    app = BricktopApp(config=config, client_factory=blocked_factory)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await _eventually(blocked_factory.started.is_set)
+        header = app.query_one(HeaderBar)
+        clusters = app.query_one("#clusters-table", DataTable)
+        jobs = app.query_one("#jobs-table", DataTable)
+        await pilot.press("f")
+        await _eventually(lambda: app.paused)
+        await pilot.press("f")
+        await _eventually(lambda: not app.paused)
+        assert header.workspace_host == "https://dbc-a.example"
+        assert app.sub_title == "https://dbc-a.example"
+        assert (clusters.row_count, jobs.row_count) == (0, 0)
+
+        blocked_factory.release.set()
+        await _eventually(lambda: clusters.row_count and jobs.row_count)
+        assert header.workspace_host == "https://dbc-b.example"
+        assert app.sub_title == "https://dbc-b.example"
+        assert (clusters.row_count, jobs.row_count) == (2, 1)
+
+
+@pytest.mark.asyncio
+async def test_r_during_a_connection_attempt_does_not_start_another(blocked_factory):
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    app = BricktopApp(config=config, client_factory=blocked_factory)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await _eventually(blocked_factory.started.is_set)
+        table = app.query_one("#clusters-table", DataTable)
+        await pilot.press("r")
+        await pilot.press("r")
+        # Long enough for a second worker to have reached the factory.
+        await pilot.pause(0.2)
+        assert blocked_factory.calls == 1
+
+        blocked_factory.release.set()
+        await _eventually(lambda: table.row_count)
+        assert blocked_factory.calls == 1
+
+
+def _worker_outcomes(app: BricktopApp) -> list[BaseException | None]:
+    """Record how each worker function of app ends: None, or what it raised."""
+    outcomes: list[BaseException | None] = []
+    run_worker = app.run_worker
+
+    def recording_run_worker(work, *args, **kwargs):
+        def recorded():
+            try:
+                result = work()
+            except BaseException as exc:
+                outcomes.append(exc)
+                raise
+            outcomes.append(None)
+            return result
+
+        return run_worker(recorded, *args, **kwargs)
+
+    app.run_worker = recording_run_worker
+    return outcomes
+
+
+def _hand_over_reached(app: BricktopApp) -> threading.Event:
+    """An event set once a worker thread of app gets to call_from_thread."""
+    reached = threading.Event()
+    call_from_thread = app.call_from_thread
+
+    def watched_call_from_thread(*args, **kwargs):
+        reached.set()
+        return call_from_thread(*args, **kwargs)
+
+    app.call_from_thread = watched_call_from_thread
+    return reached
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "q while the factory is blocked",
+        "q while the client is handed over",
+        "closed without q",
+    ],
+)
+async def test_connection_attempt_that_outlives_the_app_is_dropped(
+    ending, blocked_factory, caplog
+):
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    # The transport callback must be as harmless after the app as the client.
+    # One case goes without, so that the client is the first thing handed over.
+    if ending != "q while the client is handed over":
+        blocked_factory.announce = "cli"
+    app = BricktopApp(config=config, client_factory=blocked_factory)
+    outcomes = _worker_outcomes(app)
+    hand_over_reached = _hand_over_reached(app)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await _eventually(blocked_factory.started.is_set)
+        if ending == "q while the factory is blocked":
+            await pilot.press("q")
+            await _eventually(lambda: not app.is_running)
+            assert app.return_code == 0
+        elif ending == "q while the client is handed over":
+            blocked_factory.release.set()
+            # Waiting without a yield keeps the event loop from running the
+            # queued call until the app has been told to quit.
+            assert hand_over_reached.wait(5)
+            app.action_quit()
+            # Quitting counts from the request on, not from the loop's end.
+            assert app.is_running and app._shutting_down()
+        assert outcomes == []
+
+    blocked_factory.release.set()
+    await _eventually(lambda: outcomes)
+    assert outcomes == [None]
+    # Once the app has stopped, a worker does not even try to reach it.
+    handed_over = ending == "q while the client is handed over"
+    assert hand_over_reached.is_set() is handed_over
+    assert blocked_factory.calls == 1
+    assert app._client is None
+    assert app.sub_title == "https://dbc.example"
+    assert not [r for r in caplog.records if r.name.startswith("bricktop")]
+
+
+class UnknownUserStubClient(StubClient):
+    def me(self) -> str:
+        raise RuntimeError("who are you")
+
+
+@pytest.mark.asyncio
+async def test_fetch_error_banner_has_no_retry_hint():
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    app = BricktopApp(config=config, client_factory=UnknownUserStubClient)
+    async with app.run_test(size=(140, 40)):
+        await _eventually(lambda: app.last_error)
+        banner = app.query_one("#error-banner", Static)
+        assert app.last_error == "me: who are you"
+        assert str(banner.visual).startswith("! me: who are you  see `bricktop doctor`")
+
+
+class EventsStubClient(StubClient):
+    def fetch_cluster_events(  # noqa: ARG002
+        self, cluster_id: str, limit: int = 20
+    ) -> list[ClusterEventRow]:
+        return [
+            ClusterEventRow(
+                timestamp_ms=1_700_000_000_000,
+                type="RESIZING",
+                details="AUTOSCALE, workers 2->4",
+                cluster_id=cluster_id,
+            ),
+            ClusterEventRow(
+                timestamp_ms=1_700_000_100_000,
+                type="RUNNING",
+                details="",
+                cluster_id=cluster_id,
+            ),
+        ]
+
+
+@pytest.mark.asyncio
+async def test_activity_line_for_a_cluster_event_is_type_then_details():
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    app = BricktopApp(config=config, client_factory=EventsStubClient)
+    async with app.run_test(size=(140, 40)) as pilot:
+        table = app.query_one("#clusters-table", DataTable)
+        for _ in range(50):
+            await pilot.pause(0.1)
+            if table.row_count:
+                break
+        # Events are fetched only while the Activity tab is showing, and only
+        # for clusters already known to be running.
+        await pilot.press("4")
+        await pilot.press("r")
+        log = app.query_one("#activity-log", RichLog)
+        marker = "[CLUSTER] 0512-abc  "
+        summaries: list[str] = []
+        for _ in range(50):
+            await pilot.pause(0.1)
+            summaries = [
+                line.text.split(marker, 1)[1]
+                for line in log.lines
+                if marker in line.text
+            ]
+            if len(summaries) >= 3:
+                break
+        # The first line is the app's own note from the cluster fetch.
+        assert summaries == [
+            "first seen as RUNNING",
+            "RESIZING AUTOSCALE, workers 2->4",
+            "RUNNING",
+        ]
+
+
+class StateChangeStubClient(StubClient):
+    """Reports the running sample cluster and the run in whatever state is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.cluster_state = "RUNNING"
+        self.run_state = "RUNNING"
+
+    def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
+        running, terminated = _sample_clusters()
+        return [dataclasses.replace(running, state=self.cluster_state), terminated]
+
+    def fetch_my_runs(self) -> list[RunRow]:
+        (run,) = _sample_runs()
+        return [dataclasses.replace(run, lifecycle_state=self.run_state)]
+
+
+@pytest.mark.asyncio
+async def test_activity_lines_for_state_changes_between_two_refreshes():
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    client = StateChangeStubClient()
+    app = BricktopApp(config=config, client_factory=lambda **_: client)
+    async with app.run_test(size=(140, 40)) as pilot:
+        clusters = app.query_one("#clusters-table", DataTable)
+        jobs = app.query_one("#jobs-table", DataTable)
+        # Both first fetches must land before the stub changes its states.
+        for _ in range(50):
+            await pilot.pause(0.1)
+            if clusters.row_count and jobs.row_count:
+                break
+        # The log on the Activity tab holds its lines back until it is shown.
+        await pilot.press("4")
+        client.cluster_state = "TERMINATING"
+        client.run_state = "TERMINATED"
+        await pilot.press("r")
+        log = app.query_one("#activity #activity-log", RichLog)
+        lines: list[str] = []
+        for _ in range(50):
+            await pilot.pause(0.1)
+            # Drop the leading "HH:MM:SS " stamp.
+            lines = [line.text[9:] for line in log.lines]
+            if len(lines) >= 4:
+                break
+        # The terminated cluster is new as well, but not worth a line.
+        assert len(lines) == 4
+        assert [line for line in lines if line.startswith("[CLUSTER]")] == [
+            "[CLUSTER] 0512-abc  first seen as RUNNING",
+            "[CLUSTER] 0512-abc  RUNNING -> TERMINATING",
+        ]
+        assert [line for line in lines if line.startswith("[RUN]")] == [
+            "[RUN] run 884213  first seen as RUNNING",
+            "[RUN] run 884213  RUNNING -> TERMINATED",
+        ]
+
+
+class ManyClustersStubClient(StubClient):
+    """A terminated cluster, then twelve running ones; records event requests."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.event_requests: list[str] = []
+
+    def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
+        running, terminated = _sample_clusters()
+        return [terminated] + [
+            dataclasses.replace(
+                running, cluster_id=f"0512-{n:02d}", name=f"eng-{n:02d}"
+            )
+            for n in range(12)
+        ]
+
+    def fetch_cluster_events(  # noqa: ARG002
+        self, cluster_id: str, limit: int = 20
+    ) -> list[ClusterEventRow]:
+        self.event_requests.append(cluster_id)
+        return []
+
+
+@pytest.mark.asyncio
+async def test_events_are_fetched_for_the_first_ten_running_clusters():
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host="https://dbc.example", token="t"),
+        ui=cfg.UiCfg(refresh_seconds=60),
+    )
+    client = ManyClustersStubClient()
+    app = BricktopApp(config=config, client_factory=lambda **_: client)
+    async with app.run_test(size=(140, 40)) as pilot:
+        table = app.query_one("#clusters-table", DataTable)
+        for _ in range(50):
+            await pilot.pause(0.1)
+            if table.row_count:
+                break
+        assert client.event_requests == []
+        await pilot.press("4")
+        await pilot.press("r")
+        for _ in range(50):
+            await pilot.pause(0.1)
+            if len(client.event_requests) >= 10:
+                break
+        # One more pause, so a request past the cap would have landed too.
+        await pilot.pause(0.2)
+        assert client.event_requests == [f"0512-{n:02d}" for n in range(10)]

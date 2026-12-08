@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -15,12 +16,15 @@ from textual.widgets import Footer, Static, TabbedContent, TabPane
 
 from bricktop import config as cfg
 from bricktop import paths
+from bricktop.activity import ActivityEvent, StateDiffer, cluster_activity, run_activity
 from bricktop.screens.config import ConfigScreen
 from bricktop.screens.help import HelpScreen
-from bricktop.services.databricks import ClusterRow, DatabricksClient, RunRow
-from bricktop.widgets.activity_pane import ActivityEvent, ActivityPane
+from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.services.protocol import Client
+from bricktop.widgets.activity_pane import ActivityPane
 from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.dashboard import DashboardPane
+from bricktop.widgets.formatting import esc
 from bricktop.widgets.header_bar import HeaderBar
 from bricktop.widgets.jobs_pane import JobsPane
 from bricktop.widgets.stat_cards import StatCardRow
@@ -84,17 +88,25 @@ class BricktopApp(App):
     def __init__(
         self,
         config: cfg.Config,
-        client_factory=DatabricksClient,
-        client_kwargs: dict[str, Any] | None = None,
+        client_factory: Callable[..., Client],
+        config_path: Path | None = None,
     ) -> None:
         super().__init__()
         self._config = config
+        self._config_path = config_path
         self._client_factory = client_factory
-        self._client_kwargs = client_kwargs or {}
-        self._client: DatabricksClient | None = None
+        self._client: Client | None = None
+        self._connecting = False
+        self._early_transport = ""
+        self._host = config.workspace.host
         self._timer = None
-        self._prev_cluster_states: dict[str, str] = {}
-        self._prev_run_states: dict[int, str] = {}
+        self._cluster_rows: list[ClusterRow] = []
+        self._cluster_differ: StateDiffer[ClusterRow] = StateDiffer(
+            key=lambda r: r.cluster_id, state=lambda r: r.state
+        )
+        self._run_differ: StateDiffer[RunRow] = StateDiffer(
+            key=lambda r: str(r.run_id), state=lambda r: r.lifecycle_state
+        )
         self._error_toast_seen: set[str] = set()
         self.refresh_seconds = max(
             cfg.MIN_REFRESH_SECONDS,
@@ -124,9 +136,11 @@ class BricktopApp(App):
         except Exception:  # noqa: BLE001
             return
         if new:
+            # Without a client the error is a failed setup, which r tries again.
+            retry = "press r to retry; " if self._client is None else ""
             banner.update(
-                f"[b red]! {new}[/]  [dim]see `bricktop doctor` "
-                f"or {paths.LOG_FILE} for details[/]"
+                f"[b red]! {esc(new)}[/]  [dim]{retry}see `bricktop doctor` "
+                f"or {esc(paths.LOG_FILE)} for details[/]"
             )
             banner.add_class("visible")
         else:
@@ -135,43 +149,47 @@ class BricktopApp(App):
 
     def on_mount(self) -> None:
         self.title = "bricktop"
-        self.sub_title = self._config.workspace.host
         header = self.query_one(HeaderBar)
-        header.workspace_host = self._config.workspace.host or "(no host)"
         header.user_name = "..."
-        header.is_prod = _is_prod_host(
-            self._config.workspace.host, self._config.ui.prod_host_patterns
-        )
         header.refresh_seconds = self.refresh_seconds
+        self._show_host(self._config.workspace.host)
+        self._connect()
 
-        kwargs = {
-            **self._client_kwargs,
-            "host": self._config.workspace.host or None,
-            "token": self._config.workspace.token or None,
-            "on_transport_change": self._on_transport_change,
-        }
-        try:
-            self._client = self._client_factory(**kwargs)
-        except TypeError:
-            kwargs.pop("on_transport_change", None)
-            self._client = self._client_factory(**kwargs)
-        self._reset_timer()
-        self.refresh_now()
+    def _show_host(self, host: str) -> None:
+        self._host = host
+        self.sub_title = host
+        header = self.query_one(HeaderBar)
+        header.workspace_host = host or "(no host)"
+        header.is_prod = _is_prod_host(host, self._config.ui.prod_host_patterns)
+
+    def _connect(self) -> None:
+        """Start building the client, unless an attempt is already in flight."""
+        if self._connecting:
+            return
+        self._connecting = True
+        self._early_transport = ""
+        self._build_client()
 
     def _on_transport_change(self, name: str) -> None:
-        self.call_from_thread(self._apply_transport_change, name)
+        self._call_from_worker(self._apply_transport_change, name)
 
     def _apply_transport_change(self, name: str) -> None:
+        if self._client is None:
+            # Announced while the client is still being built. _apply_client
+            # shows it, once there is a client host to show it next to.
+            self._early_transport = name
+            return
         try:
             self.notify(
                 f"Active transport: {name}",
                 title="bricktop",
                 severity="information",
                 timeout=6,
+                markup=False,
             )
         except Exception:  # noqa: BLE001
             pass
-        self.sub_title = f"{self._config.workspace.host} ({name})"
+        self.sub_title = f"{self._host} ({name})"
 
     # timer and tick
 
@@ -194,7 +212,11 @@ class BricktopApp(App):
         self._fetch_clusters()
         self._fetch_runs()
         if self._active_tab() == "tab-activity":
-            self._fetch_events_for_running_clusters()
+            # Chosen here because a worker thread must not read app state.
+            running_ids = [
+                r.cluster_id for r in self._cluster_rows if r.state == "RUNNING"
+            ][:10]
+            self._fetch_events_for_running_clusters(running_ids)
 
     def _active_tab(self) -> str:
         try:
@@ -204,8 +226,40 @@ class BricktopApp(App):
 
     # worker entry points (run in threads; never touch widgets directly)
 
+    def _shutting_down(self) -> bool:
+        # exit() sets the return code at once; is_running covers a shutdown
+        # that did not go through exit().
+        return self.return_code is not None or not self.is_running
+
+    def _call_from_worker(self, callback: Callable[..., None], *args: Any) -> None:
+        """call_from_thread for a worker that may finish after the app has quit."""
+
+        def apply() -> None:
+            # Checked on the main thread too: the app can quit while this waits.
+            if not self._shutting_down():
+                callback(*args)
+
+        if self._shutting_down():
+            return
+        try:
+            self.call_from_thread(apply)
+        except Exception:  # noqa: BLE001
+            # The event loop can stop between the check above and the call.
+            if not self._shutting_down():
+                raise
+
     def _report_error(self, scope: str, exc: BaseException) -> None:
         self.call_from_thread(self._apply_error, scope, _short_error(exc))
+
+    @work(exclusive=True, thread=True, group="connect")
+    def _build_client(self) -> None:
+        try:
+            client = self._client_factory(on_transport_change=self._on_transport_change)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("client setup failed")
+            self._call_from_worker(self._apply_setup_error, _short_error(exc))
+            return
+        self._call_from_worker(self._apply_client, client)
 
     @work(exclusive=True, thread=True, group="me")
     def _fetch_me(self) -> None:
@@ -241,11 +295,8 @@ class BricktopApp(App):
         self.call_from_thread(self._apply_runs, rows)
 
     @work(exclusive=True, thread=True, group="events")
-    def _fetch_events_for_running_clusters(self) -> None:
+    def _fetch_events_for_running_clusters(self, running_ids: list[str]) -> None:
         assert self._client is not None
-        running_ids = [
-            cid for cid, st in self._prev_cluster_states.items() if st == "RUNNING"
-        ][:10]
         events: list[ActivityEvent] = []
         for cid in running_ids:
             try:
@@ -255,16 +306,35 @@ class BricktopApp(App):
             for r in raw:
                 events.append(
                     ActivityEvent(
-                        timestamp_ms=int(r.get("timestamp_ms") or 0),
+                        timestamp_ms=r.timestamp_ms,
                         entity=cid[-12:],
                         kind="CLUSTER",
-                        summary=f"{r.get('type', '')} {r.get('details', '')}".strip(),
+                        summary=f"{r.type} {r.details}".strip(),
                     )
                 )
         if events:
             self.call_from_thread(self._apply_events, events)
 
     # appliers (main thread)
+
+    def _apply_client(self, client: Client) -> None:
+        self._connecting = False
+        self._client = client
+        self.last_error = ""
+        self._show_host(client.host or self._config.workspace.host)
+        # The auto client starts on the CLI when the SDK client cannot be built,
+        # and says so through active_transport instead of the callback.
+        transport = self._early_transport
+        if getattr(client, "active_transport", None) == "cli":
+            transport = "cli"
+        if transport:
+            self._apply_transport_change(transport)
+        self._reset_timer()
+        self.refresh_now()
+
+    def _apply_setup_error(self, message: str) -> None:
+        self._connecting = False
+        self.last_error = f"setup: {message}"
 
     def _apply_error(self, scope: str, message: str) -> None:
         self.last_error = f"{scope}: {message}"
@@ -274,7 +344,11 @@ class BricktopApp(App):
         self._error_toast_seen.add(key)
         try:
             self.notify(
-                message, title=f"{scope} fetch failed", severity="error", timeout=10
+                message,
+                title=f"{scope} fetch failed",
+                severity="error",
+                timeout=10,
+                markup=False,
             )
         except Exception:  # noqa: BLE001
             pass
@@ -287,6 +361,7 @@ class BricktopApp(App):
             self.last_error = ""
 
     def _apply_clusters(self, rows: list[ClusterRow]) -> None:
+        self._cluster_rows = rows
         alive = [r for r in rows if r.is_alive]
         cards = self.query_one(StatCardRow)
         cards.push_clusters(len(alive))
@@ -295,7 +370,11 @@ class BricktopApp(App):
         self.query_one(ClustersPane).update_rows(rows)
         self.query_one(DashboardPane).update_clusters(rows)
 
-        events = self._diff_cluster_states(rows)
+        now_ms = int(time.time() * 1000)
+        transitions = self._cluster_differ.diff(rows)
+        events = [
+            e for t in transitions if (e := cluster_activity(t, now_ms)) is not None
+        ]
         if events:
             self._apply_events(events)
 
@@ -316,73 +395,14 @@ class BricktopApp(App):
         self.query_one(JobsPane).update_rows(rows)
         self.query_one(DashboardPane).update_runs(rows)
 
-        events = self._diff_run_states(rows)
+        transitions = self._run_differ.diff(rows)
+        events = [e for t in transitions if (e := run_activity(t, now_ms)) is not None]
         if events:
             self._apply_events(events)
 
     def _apply_events(self, events: list[ActivityEvent]) -> None:
         self.query_one("#activity", ActivityPane).merge(events)
         self.query_one(DashboardPane).merge_activity(events)
-
-    # diffing for the activity feed
-
-    def _diff_cluster_states(self, rows: list[ClusterRow]) -> list[ActivityEvent]:
-        out: list[ActivityEvent] = []
-        new_states = {r.cluster_id: r.state for r in rows}
-        now_ms = int(time.time() * 1000)
-        for cid, state in new_states.items():
-            prev = self._prev_cluster_states.get(cid)
-            if prev is None:
-                # First-seen events are only interesting for transient states.
-                if state in {"PENDING", "RUNNING", "RESTARTING"}:
-                    out.append(
-                        ActivityEvent(
-                            timestamp_ms=now_ms,
-                            entity=cid[-12:],
-                            kind="CLUSTER",
-                            summary=f"first seen as {state}",
-                        )
-                    )
-            elif prev != state:
-                out.append(
-                    ActivityEvent(
-                        timestamp_ms=now_ms,
-                        entity=cid[-12:],
-                        kind="CLUSTER",
-                        summary=f"{prev} -> {state}",
-                    )
-                )
-        self._prev_cluster_states = new_states
-        return out
-
-    def _diff_run_states(self, rows: list[RunRow]) -> list[ActivityEvent]:
-        out: list[ActivityEvent] = []
-        new_states = {r.run_id: r.lifecycle_state for r in rows}
-        now_ms = int(time.time() * 1000)
-        for rid, state in new_states.items():
-            prev = self._prev_run_states.get(rid)
-            label = f"run {rid}"
-            if prev is None:
-                if state in {"PENDING", "RUNNING", "QUEUED"}:
-                    out.append(
-                        ActivityEvent(
-                            timestamp_ms=now_ms,
-                            entity=label,
-                            kind="RUN",
-                            summary=f"first seen as {state}",
-                        )
-                    )
-            elif prev != state:
-                out.append(
-                    ActivityEvent(
-                        timestamp_ms=now_ms,
-                        entity=label,
-                        kind="RUN",
-                        summary=f"{prev} -> {state}",
-                    )
-                )
-        self._prev_run_states = new_states
-        return out
 
     # actions
 
@@ -398,7 +418,11 @@ class BricktopApp(App):
         self.query_one(HeaderBar).paused = self.paused
 
     def action_refresh_now(self) -> None:
-        self.refresh_now()
+        if self._client is None:
+            # A successful attempt starts the first refresh itself.
+            self._connect()
+        else:
+            self.refresh_now()
 
     def action_bump_rate(self, delta: int) -> None:
         self.query_one(HeaderBar).bump(delta)
@@ -429,18 +453,20 @@ class BricktopApp(App):
     def _persist_ui_state(self) -> None:
         try:
             self._config.ui.refresh_seconds = int(self.refresh_seconds)
-            cfg.save(self._config)
+            cfg.save_ui(self._config.ui, self._config_path)
         except Exception:  # noqa: BLE001
             log.exception("persisting ui state failed")
 
 
 def run(
     config: cfg.Config,
-    client_factory=DatabricksClient,
-    client_kwargs: dict[str, Any] | None = None,
+    client_factory: Callable[..., Client],
+    config_path: Path | None = None,
 ) -> None:
     BricktopApp(
-        config=config, client_factory=client_factory, client_kwargs=client_kwargs
+        config=config,
+        client_factory=client_factory,
+        config_path=config_path,
     ).run()
 
 

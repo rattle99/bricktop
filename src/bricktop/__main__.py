@@ -3,20 +3,50 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import sys
+import tomllib
 from pathlib import Path
 
 from bricktop import __version__
 from bricktop import config as cfg
 from bricktop import logging_setup, paths
 from bricktop.app import prompt_for_config, run
-from bricktop.services.auto import AutoFallbackClient
-from bricktop.services.cli import CliDatabricksClient
-from bricktop.services.databricks import DatabricksClient
+from bricktop.services.factory import ClientSpec, build_client
+
+_INVALID_TOML = (tomllib.TOMLDecodeError, UnicodeDecodeError)
 
 
 def _cfg_path(arg: str | None) -> Path | None:
     return Path(arg).expanduser() if arg else None
+
+
+def _resolve(args: argparse.Namespace) -> tuple[cfg.Config | None, str]:
+    return cfg.resolve(
+        cli_config=_cfg_path(args.config),
+        cli_databricks_cfg=_cfg_path(args.databricks_cfg),
+        profile=args.profile,
+    )
+
+
+def _client_spec(args: argparse.Namespace, resolved: cfg.Config) -> ClientSpec:
+    return ClientSpec(
+        transport=args.transport,
+        host=resolved.workspace.host or None,
+        token=resolved.workspace.token or None,
+        config_file=_cfg_path(args.databricks_cfg),
+        profile=args.profile,
+    )
+
+
+def _invalid_config(args: argparse.Namespace, exc: Exception) -> int:
+    path = _cfg_path(args.config) or paths.CONFIG_FILE
+    print(
+        f"bricktop: {path} is not valid TOML ({exc}); "
+        "fix the file or delete it with --reset-config",
+        file=sys.stderr,
+    )
+    return 1
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -43,8 +73,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--profile",
         metavar="NAME",
-        default="DEFAULT",
-        help="Profile inside the databricks cfg (default: DEFAULT)",
+        default=None,
+        help="Take host and token from this profile of the databricks cfg; "
+        "when given it wins over DATABRICKS_HOST/DATABRICKS_TOKEN and config.toml",
     )
     parser.add_argument(
         "--transport",
@@ -84,37 +115,29 @@ def _run_doctor(args: argparse.Namespace) -> int:
     print(f"  config.toml: {paths.CONFIG_FILE}  (exists={paths.CONFIG_FILE.exists()})")
     print(f"  log file   : {paths.LOG_FILE}")
 
-    resolved, source = cfg.resolve(
-        cli_config=_cfg_path(args.config),
-        cli_databricks_cfg=_cfg_path(args.databricks_cfg),
-        profile=args.profile,
-    )
+    try:
+        resolved, source = _resolve(args)
+    except _INVALID_TOML as exc:
+        return _invalid_config(args, exc)
     print(f"  credentials: {source}")
     if not resolved:
-        print("  status     : no usable credentials, run `bricktop configure`")
+        # `bricktop configure` writes config.toml, which --profile ignores.
+        hint = "" if args.profile is not None else ", run `bricktop configure`"
+        print(f"  status     : no usable credentials{hint}")
         return 1
-    print(f"  host       : {resolved.workspace.host}")
 
-    transport = getattr(args, "transport", None)
-    factories = {
-        "sdk": DatabricksClient,
-        "cli": CliDatabricksClient,
-    }
-    factory = factories.get(transport or "", AutoFallbackClient)
-    print(f"  transport  : {transport or 'auto (default)'}")
+    spec = _client_spec(args, resolved)
+    print(f"  transport  : {spec.transport or 'auto (default)'}")
     try:
-        client_kwargs: dict = {}
-        if args.databricks_cfg:
-            client_kwargs["config_file"] = _cfg_path(args.databricks_cfg)
-        if args.profile and args.profile != "DEFAULT":
-            client_kwargs["profile"] = args.profile
-        client = factory(
-            host=resolved.workspace.host or None,
-            token=resolved.workspace.token or None,
-            **client_kwargs,
-        )
+        client = build_client(spec)
+    except Exception as exc:  # noqa: BLE001
+        print(f"  host       : {resolved.workspace.host}")
+        print(f"  status     : client setup failed: {exc}")
+        return 2
+    print(f"  host       : {client.host or resolved.workspace.host}")
+    try:
         me = client.me()
-        active = getattr(client, "active_transport", transport)
+        active = getattr(client, "active_transport", spec.transport)
         print(f"  user       : {me}")
         print(f"  status     : ok (active transport: {active})")
         return 0
@@ -129,7 +152,6 @@ def main(argv: list[str] | None = None) -> int:
     paths.ensure_dirs()
 
     cli_config = _cfg_path(args.config)
-    cli_dbx = _cfg_path(args.databricks_cfg)
 
     if args.cmd == "configure":
         return _run_configure(cli_config)
@@ -139,42 +161,38 @@ def main(argv: list[str] | None = None) -> int:
     if args.reset_config:
         cfg.reset(cli_config)
 
-    resolved, source = cfg.resolve(
-        cli_config=cli_config, cli_databricks_cfg=cli_dbx, profile=args.profile
-    )
+    try:
+        resolved, source = _resolve(args)
+    except _INVALID_TOML as exc:
+        return _invalid_config(args, exc)
 
     if not resolved:
+        if args.profile is not None:
+            # The setup dialog writes config.toml, which --profile ignores.
+            print(f"bricktop: {source}", file=sys.stderr)
+            return 1
         # Interactive prompt then re-resolve.
         result = prompt_for_config()
         if not result:
             print("bricktop: no credentials provided; exiting", file=sys.stderr)
             return 1
-        new_cfg = cfg.Config()
+        new_cfg = cfg.load(cli_config) or cfg.Config()
         new_cfg.workspace.host = result["host"]
         new_cfg.workspace.token = result["token"]
         cfg.save(new_cfg, cli_config)
         resolved = new_cfg
         source = "first-run prompt"
 
-    client_kwargs: dict = {}
-    if cli_dbx is not None:
-        client_kwargs["config_file"] = cli_dbx
-    if args.profile and args.profile != "DEFAULT":
-        client_kwargs["profile"] = args.profile
-
-    if args.transport == "sdk":
-        factory = DatabricksClient
-    elif args.transport == "cli":
-        factory = CliDatabricksClient
-    else:
-        factory = AutoFallbackClient
-
     import logging
 
     logging.getLogger(__name__).info(
         "credentials source: %s, transport: %s", source, args.transport or "auto"
     )
-    run(resolved, client_factory=factory, client_kwargs=client_kwargs)
+    run(
+        resolved,
+        client_factory=functools.partial(build_client, _client_spec(args, resolved)),
+        config_path=cli_config,
+    )
     return 0
 
 

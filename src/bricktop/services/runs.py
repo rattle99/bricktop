@@ -1,0 +1,125 @@
+"""The runs fetch shared by the SDK and CLI transports.
+
+The Jobs API cannot filter runs by user, so a refresh reads two bounded
+lists, the active runs and the runs started inside a time window, and keeps
+the current user's rows from each. merge_runs joins the two.
+
+A run that started before the window is in neither list once it finishes.
+RunTracker asks for such a run by id, so a result contains:
+
+- the user's active runs,
+- the user's runs started inside the window,
+- the runs an earlier result had as active that finished since and were
+  not listed again, until RUN_WINDOW_MS after their end.
+
+Each list stops at MAX_RUNS_SCANNED. A run past that cap is in a result only
+while the tracker follows it, which starts when a list shows it as active.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from collections.abc import Callable, Iterable
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from bricktop.services.databricks import RunRow
+
+log = logging.getLogger(__name__)
+
+RUN_WINDOW_MS = 24 * 60 * 60 * 1000
+
+# Per query. A busy workspace can start more runs than this inside the window,
+# and reading them all on every refresh tick is what the cap is there to stop.
+MAX_RUNS_SCANNED = 500
+
+# Per settle. Each lookup is a request of its own on the refresh tick.
+MAX_RUN_LOOKUPS = 20
+
+
+def merge_runs(window: Iterable[RunRow], active: Iterable[RunRow]) -> list[RunRow]:
+    """One row per run_id, the active copy winning, newest start first.
+
+    Runs without a start time come last. Equal start times go by run_id,
+    highest first.
+    """
+    by_id = {r.run_id: r for r in window}
+    by_id.update((r.run_id, r) for r in active)
+    return sorted(
+        by_id.values(),
+        key=lambda r: (r.start_time_ms is not None, r.start_time_ms or 0, r.run_id),
+        reverse=True,
+    )
+
+
+class RunTracker:
+    """Follows the runs that drop out of the lists.
+
+    One tracker lives as long as its client. Between calls it carries the
+    active runs of the previous result and the finished rows it looked up.
+    """
+
+    def __init__(self) -> None:
+        # Thread workers cannot be cancelled, so an old fetch can still be
+        # running when the next one starts.
+        self._lock = threading.Lock()
+        # In lookup order: a run that had to wait is asked for first.
+        self._active: dict[int, None] = {}
+        # Each finished row with the time after which it is dropped.
+        self._finished: dict[int, tuple[RunRow, int]] = {}
+
+    def settle(
+        self,
+        rows: Iterable[RunRow],
+        fetch_one: Callable[[int], RunRow | None],
+        now_ms: int,
+    ) -> list[RunRow]:
+        """rows, plus the runs the previous result had as active that rows lack.
+
+        fetch_one is asked for each of those, MAX_RUN_LOOKUPS at most per
+        call. A run it returns finished is kept and returned until
+        RUN_WINDOW_MS after its end, or after now_ms when it has no end time.
+        A run it returns still active is returned and asked for again next
+        time, and None forgets the run. A lookup that raises, or that did not
+        fit in this call, is made on the next one.
+        """
+        rows = list(rows)
+        seen = {r.run_id for r in rows}
+        with self._lock:
+            missing = [run_id for run_id in self._active if run_id not in seen]
+        asked = missing[:MAX_RUN_LOOKUPS]
+        found: list[RunRow] = []
+        failed: list[int] = []
+        # Outside the lock, so a slow lookup does not hold up another worker.
+        for run_id in asked:
+            try:
+                row = fetch_one(run_id)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("lookup of run %d failed: %s", run_id, exc)
+                failed.append(run_id)
+                continue
+            if row is not None:
+                found.append(row)
+        with self._lock:
+            for run_id in seen:
+                self._finished.pop(run_id, None)
+            for row in found:
+                if not row.is_active:
+                    ended_ms = row.end_time_ms or now_ms
+                    self._finished[row.run_id] = (row, ended_ms + RUN_WINDOW_MS)
+            self._finished = {
+                run_id: kept
+                for run_id, kept in self._finished.items()
+                if now_ms <= kept[1]
+            }
+            kept_rows = [row for row, _ in self._finished.values()]
+            # found goes in too: a run that ended longer ago than the window
+            # is not kept, but this result still reports how it ended.
+            result = merge_runs([*found, *kept_rows], rows)
+            for run_id in (*seen, *asked):
+                self._active.pop(run_id, None)
+            # Re-added at the end, behind the runs that are still waiting.
+            for run_id in (*failed, *(r.run_id for r in result if r.is_active)):
+                self._active[run_id] = None
+        return result

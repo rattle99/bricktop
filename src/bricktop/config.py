@@ -4,19 +4,30 @@ Resolution order on read:
     1. DATABRICKS_HOST / DATABRICKS_TOKEN env vars
     2. bricktop's own config.toml (path from --config or default)
     3. ~/.databrickscfg (path from --databricks-cfg or default), DEFAULT profile
-       unless overridden by --profile (delegated to the Databricks SDK)
     4. None: caller should open the first-run modal
+
+An explicit --profile replaces that order: credentials come from that profile
+of the databricks cfg file and from nowhere else.
+
+UI preferences always come from bricktop's own config.toml, whichever source
+supplies the credentials.
 """
 
 from __future__ import annotations
 
 import configparser
+import logging
 import os
+import re
 import tomllib
 from dataclasses import asdict, dataclass, field
+from datetime import date, time
 from pathlib import Path
+from typing import Any
 
 from bricktop import paths
+
+log = logging.getLogger(__name__)
 
 DEFAULT_REFRESH_SECONDS = 10
 MIN_REFRESH_SECONDS = 2
@@ -45,25 +56,69 @@ class Config:
         return bool(self.workspace.host and self.workspace.token)
 
 
-def _toml_dumps(cfg: Config) -> str:
-    d = asdict(cfg)
+_BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
+_ESCAPES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\t": "\\t", "\r": "\\r"}
+
+
+def _toml_str(value: str) -> str:
     out: list[str] = []
-    for section, body in d.items():
-        out.append(f"[{section}]")
-        for k, v in body.items():
-            if isinstance(v, str):
-                out.append(f'{k} = "{v}"')
-            elif isinstance(v, bool):
-                out.append(f"{k} = {'true' if v else 'false'}")
-            elif isinstance(v, int):
-                out.append(f"{k} = {v}")
-            elif isinstance(v, list):
-                inner = ", ".join(f'"{x}"' for x in v)
-                out.append(f"{k} = [{inner}]")
-            else:
-                out.append(f'{k} = "{v}"')
-        out.append("")
-    return "\n".join(out)
+    for ch in value:
+        if ch in _ESCAPES:
+            out.append(_ESCAPES[ch])
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(f"\\u{ord(ch):04X}")
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
+
+
+def _toml_key(key: str) -> str:
+    return key if _BARE_KEY.fullmatch(key) else _toml_str(key)
+
+
+def _toml_value(value: Any) -> str:
+    if isinstance(value, str):
+        return _toml_str(value)
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, (date, time)):
+        return value.isoformat()
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(v) for v in value) + "]"
+    if isinstance(value, dict):
+        # Only reached for a table inside an array, which has to be inline.
+        items = (f"{_toml_key(k)} = {_toml_value(v)}" for k, v in value.items())
+        return "{" + ", ".join(items) + "}"
+    raise TypeError(f"cannot write {type(value).__name__} as TOML")
+
+
+def _toml_dumps(data: dict) -> str:
+    """Serialise a dict to TOML that tomllib loads back equal.
+
+    Plain values of a table are written before its sub-tables, since a key
+    after a sub-table header would belong to that sub-table.
+    """
+    blocks: list[str] = []
+
+    def emit(table: dict, header: tuple[str, ...]) -> None:
+        subtables = {k: v for k, v in table.items() if isinstance(v, dict)}
+        lines = [
+            f"{_toml_key(k)} = {_toml_value(v)}"
+            for k, v in table.items()
+            if k not in subtables
+        ]
+        # A table that only holds sub-tables is implied by their headers.
+        if header and (lines or not subtables):
+            lines.insert(0, "[" + ".".join(_toml_key(k) for k in header) + "]")
+        if lines:
+            blocks.append("\n".join(lines))
+        for k, v in subtables.items():
+            emit(v, (*header, k))
+
+    emit(data, ())
+    return "\n\n".join(blocks) + "\n" if blocks else ""
 
 
 def load(path: Path | None = None) -> Config | None:
@@ -89,18 +144,59 @@ def load(path: Path | None = None) -> Config | None:
     )
 
 
-def save(cfg: Config, path: Path | None = None) -> Path:
-    """Write config TOML with mode 0600. Returns the path written."""
-    p = path or paths.CONFIG_FILE
+def _read_raw(p: Path) -> dict | None:
+    """Parse the file as a plain dict, unknown sections included. None if missing."""
+    if not p.exists():
+        return None
+    with p.open("rb") as f:
+        return tomllib.load(f)
+
+
+def _write(p: Path, data: dict) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     prev_umask = os.umask(0o077)
     try:
-        text = _toml_dumps(cfg)
+        text = _toml_dumps(data)
         p.write_text(text, encoding="utf-8")
         os.chmod(p, 0o600)
     finally:
         os.umask(prev_umask)
+
+
+def save(cfg: Config, path: Path | None = None) -> Path:
+    """Write [workspace] and [ui] with mode 0600. Returns the path written.
+
+    Only for credentials the user entered in the setup dialog. Any other
+    section already in the file is kept.
+    """
+    p = path or paths.CONFIG_FILE
+    data = _read_raw(p) or {}
+    data["workspace"] = asdict(cfg.workspace)
+    data["ui"] = asdict(cfg.ui)
+    _write(p, data)
     return p
+
+
+def save_ui(ui: UiCfg, path: Path | None = None) -> None:
+    """Merge UI preferences into the file, leaving everything else as loaded.
+
+    Takes no credentials on purpose: the session's may have been resolved from
+    the environment or ~/.databrickscfg and must not be copied here.
+    """
+    p = path or paths.CONFIG_FILE
+    try:
+        existing = _read_raw(p)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        log.warning("not saving ui preferences, %s is not valid TOML: %s", p, exc)
+        return
+    if existing is None and ui == UiCfg():
+        return
+    data = dict(existing or {})
+    stored_ui = data.get("ui")
+    data["ui"] = {**(stored_ui if isinstance(stored_ui, dict) else {}), **asdict(ui)}
+    if data == existing:
+        return
+    _write(p, data)
 
 
 def reset(path: Path | None = None) -> None:
@@ -117,6 +213,33 @@ def env_credentials() -> WorkspaceCfg | None:
     return None
 
 
+# A section name no cfg file uses. The SDK reads a profile without the keys of
+# [DEFAULT]; configparser would merge them into every profile.
+_NO_DEFAULT_SECTION = "bricktop:no-default-section"
+
+
+def _read_profile(path: Path | None, profile: str) -> tuple[WorkspaceCfg | None, str]:
+    """Read host and token of one profile. Returns (None, reason) if unusable."""
+    p = path or Path.home() / ".databrickscfg"
+    if not p.exists():
+        return None, "file not found"
+    parser = configparser.ConfigParser(default_section=_NO_DEFAULT_SECTION)
+    try:
+        parser.read(p)
+    # A file in another encoding fails to decode before configparser parses it.
+    except (configparser.Error, UnicodeDecodeError):
+        return None, "file could not be parsed"
+    if not parser.has_section(profile):
+        return None, "no such profile"
+    section = parser[profile]
+    host = section.get("host", "").strip()
+    token = section.get("token", "").strip()
+    if host and token:
+        return WorkspaceCfg(host=host, token=token), ""
+    missing = " or ".join(k for k, v in (("host", host), ("token", token)) if not v)
+    return None, f"profile has no {missing}"
+
+
 def databrickscfg_credentials(
     path: Path | None = None, profile: str = "DEFAULT"
 ) -> WorkspaceCfg | None:
@@ -127,57 +250,48 @@ def databrickscfg_credentials(
     actually fires a request. If the file exists but lacks host/token for the
     requested profile, returns None.
     """
-    p = path or Path.home() / ".databrickscfg"
-    if not p.exists():
-        return None
-    parser = configparser.ConfigParser()
-    try:
-        parser.read(p)
-    except configparser.Error:
-        return None
-    if profile not in parser:
-        return None
-    section = parser[profile]
-    host = section.get("host", "").strip()
-    token = section.get("token", "").strip()
-    if host and token:
-        return WorkspaceCfg(host=host, token=token)
-    return None
+    return _read_profile(path, profile)[0]
 
 
 def resolve(
     cli_config: Path | None = None,
     cli_databricks_cfg: Path | None = None,
-    profile: str = "DEFAULT",
+    profile: str | None = None,
 ) -> tuple[Config | None, str]:
     """Resolve credentials from env, then bricktop's TOML, then ~/.databrickscfg.
 
+    With a profile, only that profile of the databricks cfg file is consulted;
+    if it cannot be used the label says which profile, which file and why.
+
     Returns (config_or_none, source_label). The source label is suitable for
-    showing in the doctor command and in startup logs.
+    showing in the doctor command and in startup logs. The ui settings come
+    from bricktop's TOML when it exists, whichever source wins.
     """
+    cfg = load(cli_config)
+    ui = cfg.ui if cfg else UiCfg()
+    dbx_file = (
+        "~/.databrickscfg" if cli_databricks_cfg is None else str(cli_databricks_cfg)
+    )
+
+    if profile is not None:
+        dbx, reason = _read_profile(cli_databricks_cfg, profile)
+        if dbx is None:
+            return None, f"cannot use profile {profile!r} from {dbx_file}: {reason}"
+        return Config(workspace=dbx, ui=ui), f"{dbx_file} [{profile}]"
+
     env = env_credentials()
     if env:
         return (
-            Config(
-                workspace=env,
-                ui=UiCfg(),
-            ),
+            Config(workspace=env, ui=ui),
             "env (DATABRICKS_HOST/DATABRICKS_TOKEN)",
         )
 
-    cfg = load(cli_config)
     if cfg and cfg.is_complete:
         label = "config.toml" if cli_config is None else f"config.toml ({cli_config})"
         return cfg, label
 
-    dbx = databrickscfg_credentials(cli_databricks_cfg, profile=profile)
+    dbx = databrickscfg_credentials(cli_databricks_cfg)
     if dbx:
-        label = f"~/.databrickscfg [{profile}]"
-        if cli_databricks_cfg is not None:
-            label = f"{cli_databricks_cfg} [{profile}]"
-        return (
-            Config(workspace=dbx, ui=cfg.ui if cfg else UiCfg()),
-            label,
-        )
+        return Config(workspace=dbx, ui=ui), f"{dbx_file} [DEFAULT]"
 
     return None, "none, first-run setup required"

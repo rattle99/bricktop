@@ -5,7 +5,7 @@ from __future__ import annotations
 from rich.text import Text
 
 from bricktop.services.databricks import RunRow
-from bricktop.widgets.formatting import fmt_duration
+from bricktop.widgets.formatting import cell, esc, fmt_duration
 from bricktop.widgets.table_pane import TablePane
 
 LIFECYCLE_STYLE = {
@@ -36,8 +36,8 @@ RESULT_STYLE = {
 
 def _state_text(lifecycle: str, result: str) -> Text:
     if lifecycle in {"TERMINATED", "INTERNAL_ERROR"} and result:
-        return Text(result, style=RESULT_STYLE.get(result, ""))
-    return Text(lifecycle, style=LIFECYCLE_STYLE.get(lifecycle, ""))
+        return cell(result, RESULT_STYLE.get(result, ""))
+    return cell(lifecycle, LIFECYCLE_STYLE.get(lifecycle, ""))
 
 
 class JobsPane(TablePane[RunRow]):
@@ -59,38 +59,41 @@ class JobsPane(TablePane[RunRow]):
     def row_key(self, row: RunRow) -> str:
         return str(row.run_id)
 
+    def sort_key(self, row: RunRow) -> tuple[bool, int, int]:
+        return (not row.is_active, -(row.start_time_ms or 0), row.run_id)
+
     def cells(self, row: RunRow) -> tuple:
         return (
             _state_text(row.lifecycle_state, row.result_state),
-            row.run_name or "(unnamed)",
+            cell(row.run_name or "(unnamed)"),
             str(row.run_id),
             fmt_duration(row.duration_seconds),
-            (row.cluster_id or "")[-12:],
-            row.trigger,
-            row.creator.split("@")[0] if row.creator else "",
+            cell((row.cluster_id or "")[-12:]),
+            cell(row.trigger),
+            cell(row.creator.split("@")[0] if row.creator else ""),
         )
 
     def render_detail(self, row: RunRow | None) -> str:
         if row is None:
             return f"[dim]{self.empty_label}[/dim]"
-        url_line = f"\n[dim]{row.run_page_url}[/dim]" if row.run_page_url else ""
+        url_line = f"\n[dim]{esc(row.run_page_url)}[/dim]" if row.run_page_url else ""
         return (
             "\n".join(
                 [
-                    f"[b]{row.run_name or '(unnamed)'}[/b]",
-                    f"run_id: [b]{row.run_id}[/b]",
-                    f"job_id: {row.job_id or '-'}",
-                    f"lifecycle: {row.lifecycle_state}",
-                    f"result: {row.result_state or '-'}",
+                    f"[b]{esc(row.run_name or '(unnamed)')}[/b]",
+                    f"run_id: [b]{esc(row.run_id)}[/b]",
+                    f"job_id: {esc(row.job_id or '-')}",
+                    f"lifecycle: {esc(row.lifecycle_state)}",
+                    f"result: {esc(row.result_state or '-')}",
                     f"duration: {fmt_duration(row.duration_seconds)}",
                     (
                         f"setup: {row.setup_ms // 1000}s, "
                         f"exec: {row.execution_ms // 1000}s, "
                         f"cleanup: {row.cleanup_ms // 1000}s"
                     ),
-                    f"cluster: {row.cluster_id or '-'}",
-                    f"trigger: {row.trigger or '-'}",
-                    f"creator: {row.creator or '-'}",
+                    f"cluster: {esc(row.cluster_id or '-')}",
+                    f"trigger: {esc(row.trigger or '-')}",
+                    f"creator: {esc(row.creator or '-')}",
                 ]
             )
             + url_line

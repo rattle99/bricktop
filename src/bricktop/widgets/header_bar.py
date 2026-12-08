@@ -17,6 +17,8 @@ from textual.message import Message
 from textual.reactive import reactive
 from textual.widgets import Button, Static
 
+from bricktop.widgets.formatting import esc
+
 PROD_COLOR = "bold red"
 NONPROD_COLOR = "yellow"
 
@@ -60,8 +62,8 @@ class HeaderBar(Static):
             else f"[{NONPROD_COLOR}]non-prod[/]"
         )
         return (
-            f"[b]bricktop[/b]  ws: [b]{self.workspace_host}[/b]"
-            f"  {self.user_name}  {env}"
+            f"[b]bricktop[/b]  ws: [b]{esc(self.workspace_host)}[/b]"
+            f"  {esc(self.user_name)}  {env}"
         )
 
     def on_mount(self) -> None:

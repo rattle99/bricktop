@@ -53,7 +53,7 @@ Copy the token immediately; the UI will not show it again.
 | `?` | Help overlay |
 | `f` | Freeze / unfreeze polling |
 | `+` / `-` | Adjust refresh interval (2 to 60s) |
-| `r` | Force refresh now |
+| `r` | Force refresh now / retry a failed setup |
 | `t` | Cycle theme |
 | `1` `2` `3` `4` | Jump to Dashboard, Clusters, Jobs, Activity |
 | `q` | Quit |
@@ -62,7 +62,7 @@ Copy the token immediately; the UI will not show it again.
 
 | Path | Purpose |
 |---|---|
-| `~/.config/bricktop/config.toml` | Workspace URL, PAT, and UI preferences. chmod 600. |
+| `~/.config/bricktop/config.toml` | UI preferences, plus the workspace URL and token only if they were entered in the setup dialog. chmod 600. |
 | `~/.local/state/bricktop/bricktop.log` | Rotating log file (2 MB, 3 backups). |
 | `~/.databrickscfg` | Read transparently if present; never written. |
 
@@ -80,11 +80,15 @@ It prints the resolved paths, the credential source, and runs a
 `current-user me` call to verify connectivity. Detailed traces of every
 refresh tick land in `~/.local/state/bricktop/bricktop.log`.
 
-If the Python SDK cannot reach your workspace (e.g. corporate network
-policy routes by binary identity), bricktop falls back to the
-`databricks` CLI automatically. A one-time toast notifies you and the
-active transport appears in the header subtitle. To force a specific
-transport, pass `--transport sdk` or `--transport cli`.
+bricktop falls back to the `databricks` CLI automatically when the
+Python SDK gets no response from your workspace (connection, TLS or
+timeout errors), or when the workspace refuses even to identify you, for
+example because an IP access list rejects the SDK's requests. A
+permission error on a single resource does not switch transports. A
+one-time toast notifies you and the active transport appears in the
+header subtitle. To force a specific transport, pass `--transport sdk` or
+`--transport cli`. The fallback is developed against Databricks CLI 1.28;
+older versions may lack flags it uses.
 
 The fallback requires the official Databricks CLI on `PATH`:
 
@@ -106,10 +110,13 @@ bricktop --debug                        # enables debug logging
 bricktop --reset-config                 # deletes config.toml and relaunches
 bricktop --config /path/to/cfg.toml     # alternate bricktop config file
 bricktop --databricks-cfg /path/to/cfg  # alternate ~/.databrickscfg path
-bricktop --profile staging              # pick a non-DEFAULT profile
+bricktop --profile staging              # use this profile of the databricks cfg
 bricktop --transport sdk                # force the Python SDK transport
 bricktop --transport cli                # force the databricks CLI transport
 ```
+
+An explicit `--profile` wins over `DATABRICKS_HOST` and `DATABRICKS_TOKEN`, and
+over credentials saved in `config.toml`.
 
 ## Development
 
