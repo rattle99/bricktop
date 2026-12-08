@@ -210,6 +210,22 @@ async def test_setup_dialog_takes_a_host_without_a_token(host, answer):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("build", "keys", "card"),
+    [(make_app, ["?"], "#help-card"), (_PromptApp, [], "#config-card")],
+)
+async def test_dialogs_sit_in_the_middle_of_the_screen(build, keys, card):
+    app = build()
+    async with app.run_test(size=(140, 40)) as pilot:
+        await pilot.press(*keys)
+        await pilot.pause()
+        region = app.screen.query_one(card).region
+        screen = app.screen.size
+        assert abs(region.x - (screen.width - region.right)) <= 1
+        assert abs(region.y - (screen.height - region.bottom)) <= 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("client_host", "shown", "is_prod"),
     [
         ("https://dbc-b.example", "https://dbc-b.example", True),

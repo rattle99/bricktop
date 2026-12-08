@@ -260,6 +260,13 @@ Screen.short #runs-detail {
     display: none;
 }
 
+/* Modal screens: Textual leaves their content in the top left corner */
+
+HelpScreen,
+ConfigScreen {
+    align: center middle;
+}
+
 /* Config modal */
 
 #config-card {
