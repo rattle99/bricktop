@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+import os
 import tomllib
 from types import SimpleNamespace
 
@@ -18,15 +20,34 @@ DATABRICKS_CFG = (
     "[DEFAULT]\nhost = https://dbc-default.example\ntoken = token-default\n\n"
     "[staging]\nhost = https://dbc-staging.example\ntoken = token-staging\n"
 )
+# The same workspaces, for someone who signed in without a token.
+NO_TOKEN_CFG = (
+    "[DEFAULT]\nhost = https://dbc-default.example\n\n"
+    "[staging]\nhost = https://dbc-staging.example\n"
+)
+
+ENV_CREDENTIALS = {
+    "DATABRICKS_HOST": "https://dbc-env.example",
+    "DATABRICKS_TOKEN": "token-env",
+}
+# No source of credentials without a host, yet the SDK would read it.
+STRAY_TOKEN = {"DATABRICKS_TOKEN": "token-env"}
+CLI_PATH = {"DATABRICKS_CLI_PATH": "databricks"}
+
+
+def _databricks_vars() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k.startswith("DATABRICKS_")}
 
 
 @pytest.fixture
 def started(monkeypatch):
     """Record what main() starts instead of opening the app or the setup dialog."""
-    record = SimpleNamespace(runs=[], prompts=[], answer=None)
+    record = SimpleNamespace(runs=[], prompts=[], answer=None, environ=None)
 
     def fake_run(config, **kwargs):
         record.runs.append((config, kwargs))
+        # What the workers of the app would find.
+        record.environ = _databricks_vars()
 
     def fake_prompt(**kwargs):
         record.prompts.append(kwargs)
@@ -36,7 +57,9 @@ def started(monkeypatch):
     monkeypatch.setattr(main_mod, "prompt_for_config", fake_prompt)
     # The real one swaps the root logger's handlers, which would outlive the test.
     monkeypatch.setattr(main_mod.logging_setup, "configure", lambda debug=False: None)
-    return record
+    yield record
+    # main() sets this one itself, where monkeypatch cannot see it to undo it.
+    os.environ.pop("DATABRICKS_CONFIG_FILE", None)
 
 
 @pytest.fixture
@@ -47,13 +70,60 @@ def databricks_cfg(tmp_path):
 
 
 def _env_credentials(monkeypatch) -> None:
-    monkeypatch.setenv("DATABRICKS_HOST", "https://dbc-env.example")
-    monkeypatch.setenv("DATABRICKS_TOKEN", "token-env")
+    for name, value in ENV_CREDENTIALS.items():
+        monkeypatch.setenv(name, value)
 
 
-@pytest.mark.parametrize("with_profile", [True, False])
+@pytest.mark.parametrize(
+    ("cfg_text", "env", "argv", "spec", "kept"),
+    [
+        (
+            DATABRICKS_CFG,
+            ENV_CREDENTIALS,
+            ["--profile", "staging"],
+            ClientSpec(
+                host="https://dbc-staging.example",
+                token="token-staging",
+                profile="staging",
+            ),
+            {},
+        ),
+        # Without a token the profile is how the SDK knows the way to sign in.
+        (
+            NO_TOKEN_CFG,
+            ENV_CREDENTIALS,
+            ["--profile", "staging"],
+            ClientSpec(host="https://dbc-staging.example", profile="staging"),
+            {},
+        ),
+        (
+            DATABRICKS_CFG,
+            STRAY_TOKEN,
+            [],
+            ClientSpec(host="https://dbc-default.example", token="token-default"),
+            {},
+        ),
+        (
+            NO_TOKEN_CFG,
+            STRAY_TOKEN,
+            [],
+            ClientSpec(host="https://dbc-default.example", profile="DEFAULT"),
+            {},
+        ),
+        # Credentials from the environment leave it as it is.
+        (
+            None,
+            ENV_CREDENTIALS,
+            ["--transport", "sdk"],
+            ClientSpec(
+                transport="sdk", host="https://dbc-env.example", token="token-env"
+            ),
+            ENV_CREDENTIALS,
+        ),
+    ],
+)
 def test_main_hands_the_app_a_factory_bound_to_the_spec(
-    monkeypatch, started, databricks_cfg, tmp_path, with_profile
+    monkeypatch, started, databricks_cfg, tmp_path, cfg_text, env, argv, spec, kept
 ):
     built: list[tuple] = []
     monkeypatch.setattr(
@@ -63,26 +133,15 @@ def test_main_hands_the_app_a_factory_bound_to_the_spec(
             (spec, on_transport_change)
         ),
     )
-    _env_credentials(monkeypatch)
+    for name, value in {**env, **CLI_PATH}.items():
+        monkeypatch.setenv(name, value)
     path = tmp_path / "alt" / "config.toml"
-    if with_profile:
-        argv = ["--databricks-cfg", str(databricks_cfg), "--profile", "staging"]
-        expected = ClientSpec(
-            transport=None,
-            host="https://dbc-staging.example",
-            token="token-staging",
-            config_file=databricks_cfg,
-            profile="staging",
-        )
-    else:
-        argv = ["--transport", "sdk"]
-        expected = ClientSpec(
-            transport="sdk",
-            host="https://dbc-env.example",
-            token="token-env",
-            config_file=None,
-            profile=None,
-        )
+    expected, cfg_file = spec, {}
+    if cfg_text is not None:
+        databricks_cfg.write_text(cfg_text, encoding="utf-8")
+        argv = ["--databricks-cfg", str(databricks_cfg), *argv]
+        expected = dataclasses.replace(spec, config_file=databricks_cfg)
+        cfg_file = {"DATABRICKS_CONFIG_FILE": str(databricks_cfg)}
 
     assert main_mod.main([*argv, "--config", str(path)]) == 0
 
@@ -97,6 +156,9 @@ def test_main_hands_the_app_a_factory_bound_to_the_spec(
 
     kwargs["client_factory"](on_transport_change=on_change)
     assert built == [(expected, on_change)]
+    # The SDK reads the environment first, so by the time the app starts it
+    # holds nothing that the source of the credentials did not put there.
+    assert started.environ == {**kept, **CLI_PATH, **cfg_file}
 
 
 @pytest.mark.parametrize(
@@ -207,6 +269,7 @@ def test_first_run_keeps_existing_ui_section(started, tmp_path):
 class _DoctorClient:
     host = "https://dbc-reported.example"
     active_transport = "cli"
+    auth_type = "pat"
 
     def me(self) -> str:
         return "me@example.com"
@@ -216,9 +279,11 @@ def test_doctor_builds_its_client_through_the_factory(
     monkeypatch, started, databricks_cfg, capsys
 ):
     specs: list[ClientSpec] = []
+    environs: list[dict[str, str]] = []
 
     def fake_build(spec, on_transport_change=None):  # noqa: ARG001
         specs.append(spec)
+        environs.append(_databricks_vars())
         return _DoctorClient()
 
     monkeypatch.setattr(main_mod, "build_client", fake_build)
@@ -236,9 +301,13 @@ def test_doctor_builds_its_client_through_the_factory(
             profile="staging",
         )
     ]
+    # The variables of the shell are gone before the client is built.
+    assert environs == [{"DATABRICKS_CONFIG_FILE": str(databricks_cfg)}]
     out = capsys.readouterr().out
     assert f"  credentials: {databricks_cfg} [staging]\n" in out
+    assert "  token      : yes\n" in out
     assert "  host       : https://dbc-reported.example\n" in out
+    assert "  auth       : pat\n" in out
     assert "  user       : me@example.com\n" in out
     assert "  status     : ok (active transport: cli)\n" in out
     assert "token-staging" not in out

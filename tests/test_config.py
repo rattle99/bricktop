@@ -85,12 +85,13 @@ def test_load_takes_a_value_that_cannot_be_used_as_the_nearest_that_can(
     assert config.ui == cfg.UiCfg(**loaded)
 
 
-def test_env_credentials_need_both_host_and_token(monkeypatch):
-    monkeypatch.setenv("DATABRICKS_HOST", "https://h.example")
+def test_env_credentials_need_only_the_host(monkeypatch):
     monkeypatch.setenv("DATABRICKS_TOKEN", "dapi-xyz")
-    assert cfg.env_credentials() == cfg.WorkspaceCfg("https://h.example", "dapi-xyz")
-    monkeypatch.delenv("DATABRICKS_TOKEN")
     assert cfg.env_credentials() is None
+    monkeypatch.setenv("DATABRICKS_HOST", "https://h.example")
+    assert cfg.env_credentials() == cfg.WorkspaceCfg("https://h.example", "dapi-xyz")
+    monkeypatch.setenv("DATABRICKS_TOKEN", "")
+    assert cfg.env_credentials() == cfg.WorkspaceCfg("https://h.example", "")
 
 
 def test_toml_writer_round_trips_through_tomllib():
@@ -224,27 +225,36 @@ def _every_other_source(monkeypatch, tmp_path):
     return toml, dbx
 
 
-@pytest.mark.parametrize("profile", ["staging", "DEFAULT"])
-def test_resolve_profile_wins_over_env_and_config(monkeypatch, tmp_path, profile):
+@pytest.mark.parametrize(
+    ("profile", "token"),
+    [
+        ("staging", "token-staging"),
+        ("DEFAULT", "token-default"),
+        # configparser would lend it the token of [DEFAULT]; the SDK does not.
+        ("hostonly", ""),
+    ],
+)
+def test_resolve_profile_wins_over_env_and_config(
+    monkeypatch, tmp_path, profile, token
+):
     toml, dbx = _every_other_source(monkeypatch, tmp_path)
-    resolved, source = cfg.resolve(
-        cli_config=toml, cli_databricks_cfg=dbx, profile=profile
+    resolved = cfg.resolve(cli_config=toml, cli_databricks_cfg=dbx, profile=profile)
+    assert resolved == cfg.Resolved(
+        config=cfg.Config(
+            workspace=cfg.WorkspaceCfg(f"https://dbc-{profile.lower()}.example", token),
+            ui=cfg.UiCfg(refresh_seconds=7, prod_host_patterns=["prod"]),
+        ),
+        source=f"{dbx} [{profile}]",
+        profile=profile,
+        from_env=False,
     )
-    name = profile.lower()
-    assert resolved == cfg.Config(
-        workspace=cfg.WorkspaceCfg(f"https://dbc-{name}.example", f"token-{name}"),
-        ui=cfg.UiCfg(refresh_seconds=7, prod_host_patterns=["prod"]),
-    )
-    assert source == f"{dbx} [{profile}]"
 
 
 @pytest.mark.parametrize(
     ("content", "profile", "reason"),
     [
         (DATABRICKS_CFG, "nope", "no such profile"),
-        # configparser would lend it the token of [DEFAULT]; the SDK does not.
-        (DATABRICKS_CFG, "hostonly", "profile has no token"),
-        (DATABRICKS_CFG, "empty", "profile has no host or token"),
+        (DATABRICKS_CFG, "empty", "profile has no host"),
         (NOT_UTF8, "staging", "file could not be parsed"),
         (
             b"[staging]\nhost = https://dbc-staging.example\n",
@@ -262,37 +272,83 @@ def test_resolve_unusable_profile_explains_and_falls_back_to_nothing(
         dbx.unlink()
     else:
         dbx.write_bytes(content)
-    resolved, source = cfg.resolve(
-        cli_config=toml, cli_databricks_cfg=dbx, profile=profile
+    resolved = cfg.resolve(cli_config=toml, cli_databricks_cfg=dbx, profile=profile)
+    assert resolved == cfg.Resolved(
+        None, f"cannot use profile {profile!r} from {dbx}: {reason}"
     )
-    assert resolved is None
-    assert source == f"cannot use profile {profile!r} from {dbx}: {reason}"
 
 
 def test_resolve_without_profile_keeps_the_usual_order(monkeypatch, tmp_path):
     toml, dbx = _every_other_source(monkeypatch, tmp_path)
-    resolved, source = cfg.resolve(cli_config=toml, cli_databricks_cfg=dbx)
-    assert resolved is not None
-    assert resolved.workspace.host == "https://dbc-env.example"
-    assert "env" in source
+    resolved = cfg.resolve(cli_config=toml, cli_databricks_cfg=dbx)
+    assert resolved.config.workspace.host == "https://dbc-env.example"
+    assert resolved.source == "env (DATABRICKS_HOST/DATABRICKS_TOKEN)"
     # The ui settings come from config.toml whoever has the credentials.
-    assert resolved.ui == cfg.UiCfg(refresh_seconds=7, prod_host_patterns=["prod"])
+    assert resolved.config.ui == cfg.UiCfg(
+        refresh_seconds=7, prod_host_patterns=["prod"]
+    )
 
     monkeypatch.delenv("DATABRICKS_HOST")
-    resolved, source = cfg.resolve(cli_config=toml, cli_databricks_cfg=dbx)
-    assert resolved is not None
-    assert resolved.workspace.host == "https://dbc-toml.example"
-    assert source == f"config.toml ({toml})"
+    resolved = cfg.resolve(cli_config=toml, cli_databricks_cfg=dbx)
+    assert resolved.config.workspace.host == "https://dbc-toml.example"
+    assert resolved.source == f"config.toml ({toml})"
 
     toml.unlink()
-    resolved, source = cfg.resolve(cli_config=toml, cli_databricks_cfg=dbx)
-    assert resolved is not None
-    assert resolved.workspace.host == "https://dbc-default.example"
-    assert source == f"{dbx} [DEFAULT]"
-    assert resolved.ui == cfg.UiCfg()
+    resolved = cfg.resolve(cli_config=toml, cli_databricks_cfg=dbx)
+    assert resolved.config.workspace.host == "https://dbc-default.example"
+    assert resolved.source == f"{dbx} [DEFAULT]"
+    assert resolved.config.ui == cfg.UiCfg()
 
     # A cfg file that cannot be parsed is no source, and no error either.
     dbx.write_bytes(NOT_UTF8)
-    resolved, source = cfg.resolve(cli_config=toml, cli_databricks_cfg=dbx)
-    assert resolved is None
-    assert source == "none, first-run setup required"
+    resolved = cfg.resolve(cli_config=toml, cli_databricks_cfg=dbx)
+    assert resolved == cfg.Resolved(None, "none, first-run setup required")
+
+
+TOML_HOST = '[workspace]\nhost = "https://dbc-toml.example"\n'
+
+
+@pytest.mark.parametrize(
+    ("winner", "toml_text", "source", "profile"),
+    [
+        # Nothing lends it a token, not even a complete config.toml.
+        ("env", TOML_HOST + 'token = "token-toml"\n', "env (DATABRICKS_HOST)", None),
+        ("toml", TOML_HOST, "config.toml ({toml})", None),
+        ("default", None, "{dbx} [DEFAULT]", "DEFAULT"),
+    ],
+)
+def test_resolve_takes_the_first_host_with_or_without_a_token(
+    monkeypatch, tmp_path, winner, toml_text, source, profile
+):
+    toml, dbx = tmp_path / "config.toml", tmp_path / "databrickscfg"
+    if winner == "env":
+        monkeypatch.setenv("DATABRICKS_HOST", "https://dbc-env.example")
+    if toml_text is not None:
+        toml.write_text(toml_text, encoding="utf-8")
+    dbx.write_text("[DEFAULT]\nhost = https://dbc-default.example\n", encoding="utf-8")
+
+    assert cfg.resolve(cli_config=toml, cli_databricks_cfg=dbx) == cfg.Resolved(
+        config=cfg.Config(workspace=cfg.WorkspaceCfg(f"https://dbc-{winner}.example")),
+        source=source.format(toml=toml, dbx=dbx),
+        profile=profile,
+        from_env=winner == "env",
+    )
+
+
+def test_databricks_cfg_is_the_flag_then_the_variable_then_the_default(
+    monkeypatch, tmp_path
+):
+    flag, named = tmp_path / "flag.cfg", tmp_path / "named.cfg"
+    named.write_bytes(DATABRICKS_CFG)
+    assert cfg.databricks_cfg_path(None) is None
+    monkeypatch.setenv("DATABRICKS_CONFIG_FILE", "")
+    assert cfg.databricks_cfg_path(None) is None
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("DATABRICKS_CONFIG_FILE", "~/named.cfg")
+    assert cfg.databricks_cfg_path(None) == named
+    assert cfg.databricks_cfg_path(flag) == flag
+
+    # So resolve reads the file the SDK and the CLI would.
+    resolved = cfg.resolve(cli_config=tmp_path / "config.toml")
+    assert resolved.config.workspace.host == "https://dbc-default.example"
+    assert resolved.source == f"{named} [DEFAULT]"

@@ -20,6 +20,7 @@ from typing import Any
 
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.core import Config
+from databricks.sdk.credentials_provider import CredentialsProvider, DefaultCredentials
 from databricks.sdk.errors import InvalidParameterValue, NotFound
 from databricks.sdk.service.compute import (
     ClusterDetails,
@@ -236,6 +237,21 @@ class ClusterEventRow:
     cluster_id: str
 
 
+class NoBrowserCredentials(DefaultCredentials):
+    """The SDK's own choice of sign-in, except the one that opens a browser."""
+
+    def __call__(self, cfg: Config) -> CredentialsProvider:
+        # That sign-in opens a browser and waits on a local port for it, which
+        # a terminal app cannot do, least of all over ssh.
+        if cfg.auth_type == "external-browser":
+            # One sentence, so it survives the trimmed error banner.
+            raise ValueError(
+                "browser sign-in is not supported here, sign in with "
+                "`databricks auth login` instead"
+            )
+        return super().__call__(cfg)
+
+
 class DatabricksClient:
     """WorkspaceClient wrapper with TUI-friendly defaults."""
 
@@ -256,6 +272,10 @@ class DatabricksClient:
         if token:
             cfg_kwargs["token"] = token
             cfg_kwargs["auth_type"] = "pat"
+        else:
+            # Without a token the SDK signs in the way the profile or the
+            # environment is set up.
+            cfg_kwargs["credentials_strategy"] = NoBrowserCredentials()
         if config_file is not None:
             cfg_kwargs["config_file"] = str(config_file)
         if profile:
@@ -273,6 +293,11 @@ class DatabricksClient:
         if self._host_cache:
             return self._host_cache
         return getattr(self._w.config, "host", "") or ""
+
+    @property
+    def auth_type(self) -> str:
+        """The sign-in the SDK settled on, such as "pat" or "databricks-cli"."""
+        return self._w.config.auth_type or ""
 
     def me(self) -> str:
         if self._me_cache is None:

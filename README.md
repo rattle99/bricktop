@@ -47,6 +47,28 @@ To generate a Personal Access Token, open the Databricks UI and go to
 **User Settings > Developer > Access tokens > Generate new token**.
 Copy the token immediately; the UI will not show it again.
 
+## Credentials
+
+bricktop takes the workspace from the first of these that names a host:
+
+1. The profile named with `--profile`. When given, nothing else is consulted.
+2. `DATABRICKS_HOST`, with `DATABRICKS_TOKEN` when it is set.
+3. The workspace saved in `config.toml`.
+4. The `DEFAULT` profile of `~/.databrickscfg`.
+
+Profiles are read from `~/.databrickscfg`, or from the file that
+`--databricks-cfg` or `DATABRICKS_CONFIG_FILE` names.
+
+A token is optional. Without one the Databricks SDK signs in the way the
+profile or the environment is set up, for example with a login made by
+`databricks auth login`, which needs the Databricks CLI installed. A profile
+with `auth_type = external-browser` is not supported.
+
+When the credentials do not come from the environment, the `DATABRICKS_*`
+variables are ignored (all but `DATABRICKS_CONFIG_FILE` and
+`DATABRICKS_CLI_PATH`), so a token exported in the shell is never mixed into
+a profile.
+
 ## Keys
 
 | Key | Action |
@@ -138,7 +160,8 @@ permission error on a single resource does not switch transports. A
 one-time toast notifies you and the active transport appears in the
 header subtitle. To force a specific transport, pass `--transport sdk` or
 `--transport cli`. The fallback is developed against Databricks CLI 1.28;
-older versions may lack flags it uses.
+older versions may lack flags it uses. Without a token, a sign-in that
+fails at start-up is reported and does not switch to the CLI.
 
 The fallback requires the official Databricks CLI on `PATH`:
 
@@ -166,7 +189,8 @@ bricktop --transport cli                # force the databricks CLI transport
 ```
 
 An explicit `--profile` wins over `DATABRICKS_HOST` and `DATABRICKS_TOKEN`, and
-over credentials saved in `config.toml`.
+over credentials saved in `config.toml`. The profile needs a host; a token is
+optional (see [Credentials](#credentials)).
 
 ## Development
 

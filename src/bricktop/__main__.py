@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import os
 import sys
 import tomllib
 from pathlib import Path
@@ -16,12 +17,16 @@ from bricktop.services.factory import ClientSpec, build_client
 
 _INVALID_TOML = (tomllib.TOMLDecodeError, UnicodeDecodeError)
 
+# Where the cfg file and the CLI are found is no credential: these stay in the
+# environment whichever source the credentials come from.
+_KEPT_VARIABLES = frozenset({"DATABRICKS_CONFIG_FILE", "DATABRICKS_CLI_PATH"})
+
 
 def _cfg_path(arg: str | None) -> Path | None:
     return Path(arg).expanduser() if arg else None
 
 
-def _resolve(args: argparse.Namespace) -> tuple[cfg.Config | None, str]:
+def _resolve(args: argparse.Namespace) -> cfg.Resolved:
     return cfg.resolve(
         cli_config=_cfg_path(args.config),
         cli_databricks_cfg=_cfg_path(args.databricks_cfg),
@@ -29,14 +34,39 @@ def _resolve(args: argparse.Namespace) -> tuple[cfg.Config | None, str]:
     )
 
 
-def _client_spec(args: argparse.Namespace, resolved: cfg.Config) -> ClientSpec:
+def _client_spec(args: argparse.Namespace, resolved: cfg.Resolved) -> ClientSpec:
+    assert resolved.config is not None
+    workspace = resolved.config.workspace
+    profile = args.profile
+    if profile is None and not workspace.token:
+        # Without a token the profile is what tells the SDK how to sign in.
+        profile = resolved.profile
     return ClientSpec(
         transport=args.transport,
-        host=resolved.workspace.host or None,
-        token=resolved.workspace.token or None,
-        config_file=_cfg_path(args.databricks_cfg),
-        profile=args.profile,
+        host=workspace.host or None,
+        token=workspace.token or None,
+        config_file=cfg.databricks_cfg_path(_cfg_path(args.databricks_cfg)),
+        profile=profile,
     )
+
+
+def _align_environment(args: argparse.Namespace, resolved: cfg.Resolved) -> None:
+    """Make the process environment match the one source of credentials.
+
+    The SDK reads the environment before the profile, so without this a
+    profile without a token would pick up DATABRICKS_TOKEN from the shell.
+    The token helper the SDK starts reads the environment as well, so it is
+    told which cfg file was asked for. Runs on the main thread, before any
+    worker exists.
+    """
+    databricks_cfg = _cfg_path(args.databricks_cfg)
+    if databricks_cfg is not None:
+        os.environ["DATABRICKS_CONFIG_FILE"] = str(databricks_cfg)
+    if resolved.from_env:
+        return
+    for name in list(os.environ):
+        if name.startswith("DATABRICKS_") and name not in _KEPT_VARIABLES:
+            del os.environ[name]
 
 
 def _invalid_config(args: argparse.Namespace, exc: Exception) -> int:
@@ -74,8 +104,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--profile",
         metavar="NAME",
         default=None,
-        help="Take host and token from this profile of the databricks cfg; "
-        "when given it wins over DATABRICKS_HOST/DATABRICKS_TOKEN and config.toml",
+        help="Take the workspace from this profile of the databricks cfg, which "
+        "needs a host and may have a token; when given it wins over "
+        "DATABRICKS_HOST/DATABRICKS_TOKEN and config.toml",
     )
     parser.add_argument(
         "--transport",
@@ -120,25 +151,31 @@ def _run_doctor(args: argparse.Namespace) -> int:
     print(f"  log file   : {paths.LOG_FILE}")
 
     try:
-        resolved, source = _resolve(args)
+        resolved = _resolve(args)
     except _INVALID_TOML as exc:
         return _invalid_config(args, exc)
-    print(f"  credentials: {source}")
-    if not resolved:
+    print(f"  credentials: {resolved.source}")
+    if not resolved.config:
         # `bricktop configure` writes config.toml, which --profile ignores.
         hint = "" if args.profile is not None else ", run `bricktop configure`"
         print(f"  status     : no usable credentials{hint}")
         return 1
+    workspace = resolved.config.workspace
+    print(f"  token      : {'yes' if workspace.token else 'no (the SDK signs in)'}")
 
     spec = _client_spec(args, resolved)
     print(f"  transport  : {spec.transport or 'auto (default)'}")
+    _align_environment(args, resolved)
     try:
         client = build_client(spec)
     except Exception as exc:  # noqa: BLE001
-        print(f"  host       : {resolved.workspace.host}")
+        print(f"  host       : {workspace.host}")
         print(f"  status     : client setup failed: {exc}")
         return 2
-    print(f"  host       : {client.host or resolved.workspace.host}")
+    print(f"  host       : {client.host or workspace.host}")
+    auth = getattr(client, "auth_type", "")
+    if isinstance(auth, str) and auth:
+        print(f"  auth       : {auth}")
     try:
         me = client.me()
         active = getattr(client, "active_transport", spec.transport)
@@ -166,14 +203,14 @@ def main(argv: list[str] | None = None) -> int:
         cfg.reset(cli_config)
 
     try:
-        resolved, source = _resolve(args)
+        resolved = _resolve(args)
     except _INVALID_TOML as exc:
         return _invalid_config(args, exc)
 
-    if not resolved:
+    if not resolved.config:
         if args.profile is not None:
             # The setup dialog writes config.toml, which --profile ignores.
-            print(f"bricktop: {source}", file=sys.stderr)
+            print(f"bricktop: {resolved.source}", file=sys.stderr)
             return 1
         # Interactive prompt then re-resolve.
         result = prompt_for_config()
@@ -184,16 +221,18 @@ def main(argv: list[str] | None = None) -> int:
         new_cfg.workspace.host = result["host"]
         new_cfg.workspace.token = result["token"]
         cfg.save(new_cfg, cli_config)
-        resolved = new_cfg
-        source = "first-run prompt"
+        resolved = cfg.Resolved(new_cfg, "first-run prompt")
 
     import logging
 
     logging.getLogger(__name__).info(
-        "credentials source: %s, transport: %s", source, args.transport or "auto"
+        "credentials source: %s, transport: %s",
+        resolved.source,
+        args.transport or "auto",
     )
+    _align_environment(args, resolved)
     run(
-        resolved,
+        resolved.config,
         client_factory=functools.partial(build_client, _client_spec(args, resolved)),
         config_path=cli_config,
     )

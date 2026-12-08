@@ -5,6 +5,10 @@ workspace, or when the workspace refuses even to identify the user. A
 permission error on one resource does not switch. The choice is made once:
 after the first SDK success the session stays on the SDK, and after a
 switch every call goes straight to the CLI.
+
+A failed setup of the SDK client switches to the CLI as well, but only when
+a token was given. Without a token it is a sign-in problem that the CLI
+would hit too, so the error is raised as it is.
 """
 
 from __future__ import annotations
@@ -41,6 +45,12 @@ class AutoFallbackClient:
         profile: str | None = None,
         on_transport_change: TransportChangedCb | None = None,
     ) -> None:
+        """Build the SDK client, or the CLI client when that fails with a token.
+
+        Without a token a failed setup is a sign-in problem that the CLI would
+        hit as well. It is raised, so the app shows it as a setup error that
+        `r` retries on the SDK.
+        """
         self._init_args = {
             "host": host,
             "token": token,
@@ -57,6 +67,8 @@ class AutoFallbackClient:
         try:
             sdk = DatabricksClient(**self._init_args)
         except Exception as exc:  # noqa: BLE001
+            if not token:
+                raise
             # No callback from here: the caller is still waiting for the client
             # and reads active_transport once it has it.
             self._use_cli(exc, "client setup")
@@ -72,6 +84,12 @@ class AutoFallbackClient:
     @property
     def active_transport(self) -> str:
         return self._active_name
+
+    @property
+    def auth_type(self) -> str:
+        """The sign-in of the SDK client while it is the active transport."""
+        sdk = self._sdk if self._active_name == "sdk" else None
+        return sdk.auth_type if sdk is not None else ""
 
     @property
     def _active(self) -> DatabricksClient | CliDatabricksClient | None:
