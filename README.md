@@ -6,6 +6,10 @@
 
 A Textual TUI system monitor for Databricks. Think `btop` or `k9s`, but for your Databricks workspace.
 
+![bricktop over sample data: the Dashboard, Clusters, Runs and Activity tabs, a failed run with its reason, the scope widening to everyone and a filter on the runs](https://raw.githubusercontent.com/rattle99/bricktop/master/assets/demo.gif)
+
+Recorded from `bricktop --demo`, which runs on sample data.
+
 ## Features
 
 - Dashboard with longest-running clusters, active runs, and a merged activity feed.
@@ -212,6 +216,8 @@ uv sync --dev
 uv run pytest
 uv run bricktop
 ```
+
+Re-record the animation at the top with `vhs assets/demo.tape` (needs vhs).
 
 ## License
 
