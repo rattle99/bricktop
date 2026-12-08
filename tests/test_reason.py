@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from bricktop.services.databricks import ClusterRow, RunRow
+from tests.helpers import cluster_row, run_row
 
 FINDING = "Finding instances for new nodes, acquiring more instances if necessary"
 LAUNCH_FAILURE = "Cluster terminated. Reason: Cloud provider launch failure"
@@ -14,99 +15,54 @@ QUEUED = "Queued due to reaching maximum concurrent runs of 1."
 
 
 def _cluster(state: str, **fields: str) -> ClusterRow:
-    return ClusterRow(
-        cluster_id="0512-abc",
-        name="eng-shared",
-        state=state,
-        workers=2,
-        min_workers=None,
-        max_workers=None,
-        dbr="14.3.x-scala2.12",
-        node_type="i3.xlarge",
-        creator="me@example.com",
-        start_time_ms=None,
-        last_restarted_ms=None,
-        last_activity_ms=None,
-        source="UI",
-        raw=None,
-        **fields,
-    )
+    return cluster_row(state=state, **fields)
 
 
 def _run(lifecycle_state: str, result_state: str = "", **fields: str) -> RunRow:
-    return RunRow(
-        run_id=884213,
-        job_id=42,
-        run_name="nightly-etl",
-        job_name="nightly-etl",
-        lifecycle_state=lifecycle_state,
-        result_state=result_state,
-        start_time_ms=None,
-        end_time_ms=None,
-        setup_ms=0,
-        execution_ms=0,
-        cleanup_ms=0,
-        cluster_id=None,
-        trigger="PERIODIC",
-        run_page_url="https://dbc.example/#job/42/run/884213",
-        creator="me@example.com",
-        raw=None,
-        **fields,
-    )
+    return run_row(lifecycle_state=lifecycle_state, result_state=result_state, **fields)
 
 
-def test_rows_built_without_the_new_fields_have_nothing_to_say():
+def test_rows_built_without_the_newer_fields_have_nothing_to_say():
     cluster = _cluster("RUNNING")
     run = _run("RUNNING")
 
     assert (cluster.state_message, cluster.termination_code) == ("", "")
     assert cluster.termination_type == ""
     assert (cluster.is_unhealthy, cluster.reason) == (False, "")
+    # Auto-stop is off, and nothing says how long the cluster has been idle.
+    assert cluster.autotermination_minutes is None
+    assert (cluster.auto_stop_seconds, cluster.idle_level) == (None, "warn")
     assert (run.state_message, run.queue_reason) == ("", "")
     assert (run.termination_code, run.termination_message) == ("", "")
     assert (run.is_failed, run.is_waiting, run.reason) == (False, False, "")
 
 
 @pytest.mark.parametrize(
-    ("lifecycle_state", "result_state", "failed"),
+    ("lifecycle_state", "result_state", "failed", "waiting"),
     [
-        ("TERMINATED", "FAILED", True),
-        ("TERMINATED", "TIMEDOUT", True),
-        ("INTERNAL_ERROR", "", True),
-        ("INTERNAL_ERROR", "FAILED", True),
-        ("TERMINATING", "FAILED", True),
-        ("TERMINATED", "SUCCESS", False),
-        ("TERMINATED", "SUCCESS_WITH_FAILURES", False),
-        ("TERMINATED", "CANCELED", False),
-        ("TERMINATED", "UPSTREAM_FAILED", False),
-        ("TERMINATED", "", False),
-        ("SKIPPED", "", False),
-        ("RUNNING", "", False),
-        ("QUEUED", "", False),
-        ("", "", False),
+        ("TERMINATED", "FAILED", True, False),
+        ("TERMINATED", "TIMEDOUT", True, False),
+        ("INTERNAL_ERROR", "", True, False),
+        ("INTERNAL_ERROR", "FAILED", True, False),
+        ("TERMINATING", "FAILED", True, False),
+        ("TERMINATED", "SUCCESS", False, False),
+        ("TERMINATED", "SUCCESS_WITH_FAILURES", False, False),
+        ("TERMINATED", "CANCELED", False, False),
+        ("TERMINATED", "UPSTREAM_FAILED", False, False),
+        ("TERMINATED", "", False, False),
+        ("TERMINATING", "", False, False),
+        ("SKIPPED", "", False, False),
+        ("RUNNING", "", False, False),
+        ("QUEUED", "", False, True),
+        ("BLOCKED", "", False, True),
+        ("WAITING_FOR_RETRY", "", False, True),
+        ("PENDING", "", False, True),
+        ("", "", False, False),
     ],
 )
-def test_run_is_failed(lifecycle_state, result_state, failed):
-    assert _run(lifecycle_state, result_state).is_failed is failed
-
-
-@pytest.mark.parametrize(
-    ("lifecycle_state", "waiting"),
-    [
-        ("QUEUED", True),
-        ("BLOCKED", True),
-        ("WAITING_FOR_RETRY", True),
-        ("PENDING", True),
-        ("RUNNING", False),
-        ("TERMINATING", False),
-        ("TERMINATED", False),
-        ("INTERNAL_ERROR", False),
-        ("SKIPPED", False),
-        ("", False),
-    ],
-)
-def test_run_is_waiting(lifecycle_state, waiting):
-    assert _run(lifecycle_state).is_waiting is waiting
+def test_run_is_failed_and_is_waiting(lifecycle_state, result_state, failed, waiting):
+    run = _run(lifecycle_state, result_state)
+    assert (run.is_failed, run.is_waiting) == (failed, waiting)
 
 
 @pytest.mark.parametrize(
@@ -247,27 +203,20 @@ TIDY = "Task etl failed: Traceback (most recent call last)"
 
 
 @pytest.mark.parametrize(
-    "row",
+    ("row", "reason"),
     [
-        _run("TERMINATED", "FAILED", state_message=MESSY),
-        _run("QUEUED", queue_reason=MESSY),
-        _run("PENDING", state_message=MESSY),
-        _cluster("ERROR", state_message=MESSY),
-        _cluster("PENDING", state_message=MESSY),
+        # One line, whitespace collapsed.
+        (_run("TERMINATED", "FAILED", state_message=MESSY), TIDY),
+        (_run("QUEUED", queue_reason=MESSY), TIDY),
+        (_run("PENDING", state_message=MESSY), TIDY),
+        (_cluster("ERROR", state_message=MESSY), TIDY),
+        (_cluster("PENDING", state_message=MESSY), TIDY),
+        # Never cut: only a table cell cuts it.
+        (_run("TERMINATED", "FAILED", state_message="x" * 500), "x" * 500),
+        (_run("QUEUED", queue_reason="x" * 500), "x" * 500),
+        (_cluster("ERROR", state_message="x" * 500), "x" * 500),
+        (_cluster("PENDING", state_message="x" * 500), "x" * 500),
     ],
 )
-def test_reason_is_one_line_with_whitespace_collapsed(row):
-    assert row.reason == TIDY
-
-
-@pytest.mark.parametrize(
-    "row",
-    [
-        _run("TERMINATED", "FAILED", state_message="x" * 500),
-        _run("QUEUED", queue_reason="x" * 500),
-        _cluster("ERROR", state_message="x" * 500),
-        _cluster("PENDING", state_message="x" * 500),
-    ],
-)
-def test_reason_is_not_cut(row):
-    assert row.reason == "x" * 500
+def test_reason_is_one_line_and_never_cut(row, reason):
+    assert row.reason == reason

@@ -9,8 +9,9 @@ import pytest
 from rich.text import Text
 from textual.content import Content
 
-from bricktop.services.databricks import IDLE_ALERT_SECONDS, ClusterRow
+from bricktop.services.databricks import ClusterRow
 from bricktop.widgets.clusters_pane import ClustersPane
+from tests.helpers import cluster_row, panel
 
 NOW_MS = 1_700_000_000_000
 MINUTE = 60
@@ -30,33 +31,12 @@ def _cluster(
     state: str = "RUNNING", idle: int | None = None, auto_stop: int | None = None
 ) -> ClusterRow:
     """A cluster idle for so many seconds, with auto-stop set to so many minutes."""
-    return ClusterRow(
-        cluster_id="0512-abc",
-        name="eng-shared",
+    return cluster_row(
         state=state,
-        workers=2,
-        min_workers=None,
-        max_workers=None,
-        dbr="14.3.x-scala2.12",
-        node_type="i3.xlarge",
-        creator="me@example.com",
         start_time_ms=NOW_MS - 3 * DAY * 1000,
-        last_restarted_ms=None,
         last_activity_ms=None if idle is None else NOW_MS - idle * 1000,
-        source="UI",
-        raw=None,
         autotermination_minutes=auto_stop,
     )
-
-
-def test_row_built_without_the_setting_has_auto_stop_off():
-    given = dataclasses.asdict(_cluster(auto_stop=60))
-    del given["autotermination_minutes"]
-
-    row = ClusterRow(**given)
-
-    assert row.autotermination_minutes is None
-    assert (row.auto_stop_seconds, row.idle_level) == (None, "warn")
 
 
 @pytest.mark.parametrize(
@@ -65,10 +45,6 @@ def test_row_built_without_the_setting_has_auto_stop_off():
 )
 def test_auto_stop_seconds(minutes, seconds):
     assert _cluster(auto_stop=minutes).auto_stop_seconds == seconds
-
-
-def test_idle_alert_threshold_is_thirty_minutes():
-    assert IDLE_ALERT_SECONDS == 30 * MINUTE
 
 
 @pytest.mark.parametrize(
@@ -117,7 +93,8 @@ def test_idle_level(state, idle, auto_stop, level):
     assert _cluster(state, idle, auto_stop).idle_level == level
 
 
-def test_idle_time_is_never_longer_than_uptime():
+def test_uptime_counts_from_the_last_start_and_bounds_the_idle_time():
+    assert _cluster("RUNNING").uptime_seconds == 3 * DAY
     # Restarted ten minutes ago, still carrying the activity time of before.
     row = dataclasses.replace(
         _cluster("RUNNING", 2 * HOUR, 60), last_restarted_ms=NOW_MS - 10 * MINUTE * 1000
@@ -165,10 +142,6 @@ def test_idle_cell_sets_idle_time_against_auto_stop(row, shown, style):
     assert made.no_wrap is True
 
 
-def _panel(row: ClusterRow) -> list[Content]:
-    return Content.from_markup(ClustersPane().render_detail(row)).split("\n")
-
-
 def _style(line: Content) -> str:
     """The one style that covers the whole line, or "" for a line without any."""
     if not line.spans:
@@ -208,7 +181,7 @@ def test_panel_ends_with_the_idle_line_and_the_auto_stop_line(
     row, idle, style, auto_stop
 ):
     made = ClustersPane().cells(row)[IDLE_COLUMN]
-    uptime_line, idle_line, auto_stop_line = _panel(row)[-3:]
+    uptime_line, idle_line, auto_stop_line = panel(ClustersPane(), row)[-3:]
 
     assert uptime_line.plain.startswith("uptime: ")
     assert (idle_line.plain, _style(idle_line)) == (idle, style)

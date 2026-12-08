@@ -16,7 +16,9 @@ def _reload(monkeypatch, **env):
     return importlib.reload(paths)
 
 
-def test_xdg_env_overrides_take_precedence(monkeypatch, tmp_path):
+def test_xdg_env_overrides_take_precedence_and_ensure_dirs_creates_them(
+    monkeypatch, tmp_path
+):
     cfg = tmp_path / "cfg"
     cache = tmp_path / "cache"
     state = tmp_path / "state"
@@ -30,33 +32,16 @@ def test_xdg_env_overrides_take_precedence(monkeypatch, tmp_path):
     assert paths.CACHE_DIR == cache / "bricktop"
     assert paths.STATE_DIR == state / "bricktop"
     assert paths.CONFIG_FILE == cfg / "bricktop" / "config.toml"
+    paths.ensure_dirs()
+    assert paths.CONFIG_DIR.is_dir()
+    assert paths.CACHE_DIR.is_dir()
+    assert paths.STATE_DIR.is_dir()
 
 
-def test_defaults_when_xdg_unset(monkeypatch):
-    paths = _reload(monkeypatch)
+def test_defaults_when_xdg_is_unset_or_not_absolute(monkeypatch):
+    paths = _reload(monkeypatch, XDG_CONFIG_HOME="relative/path")
     home = Path.home()
     # Same defaults on macOS and Linux. That's the whole point of hand-rolling this.
     assert paths.CONFIG_DIR == home / ".config" / "bricktop"
     assert paths.CACHE_DIR == home / ".cache" / "bricktop"
     assert paths.STATE_DIR == home / ".local" / "state" / "bricktop"
-
-
-def test_non_absolute_xdg_is_ignored(monkeypatch):
-    paths = _reload(monkeypatch, XDG_CONFIG_HOME="relative/path")
-    assert paths.CONFIG_DIR == Path.home() / ".config" / "bricktop"
-
-
-def test_ensure_dirs_creates_all(monkeypatch, tmp_path):
-    cfg = tmp_path / "cfg"
-    cache = tmp_path / "cache"
-    state = tmp_path / "state"
-    paths = _reload(
-        monkeypatch,
-        XDG_CONFIG_HOME=str(cfg),
-        XDG_CACHE_HOME=str(cache),
-        XDG_STATE_HOME=str(state),
-    )
-    paths.ensure_dirs()
-    assert paths.CONFIG_DIR.is_dir()
-    assert paths.CACHE_DIR.is_dir()
-    assert paths.STATE_DIR.is_dir()

@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import dataclasses
-
 import pytest
 
 from bricktop.scope import SCOPES, Scope, next_scope
-from tests import test_app
+from tests.helpers import ME, OTHER, cluster_row, run_row
 
-ME = "me@example.com"
 BOT = "bot@example.com"
-OTHER = "other@example.com"
 
 # The name and the creator of a run or a cluster.
 ROWS = {
@@ -36,22 +32,16 @@ ROWS = {
 )
 def test_scope_keeps_the_same_runs_and_clusters(name, tag_prefix, tag_user, kept):
     scope = Scope(name, ME, tag_prefix, tag_user)
-    (run,) = test_app._sample_runs()
-    cluster = test_app._sample_clusters()[0]
 
     runs = {
         key
         for key, (run_name, creator) in ROWS.items()
-        if scope.matches_run(
-            dataclasses.replace(run, run_name=run_name, creator=creator)
-        )
+        if scope.matches_run(run_row(run_name=run_name, creator=creator))
     }
     clusters = {
         key
         for key, (cluster_name, creator) in ROWS.items()
-        if scope.matches_cluster(
-            dataclasses.replace(cluster, name=cluster_name, creator=creator)
-        )
+        if scope.matches_cluster(cluster_row(name=cluster_name, creator=creator))
     }
 
     assert runs == kept

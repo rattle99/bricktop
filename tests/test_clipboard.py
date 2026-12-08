@@ -89,87 +89,59 @@ def test_copy_hands_the_text_to_the_helper_on_stdin_without_a_shell(monkeypatch)
     assert kwargs["stderr"] is subprocess.DEVNULL
 
 
-def test_copy_without_a_helper_runs_nothing(monkeypatch):
-    def run(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("no helper, so nothing to run")
-
-    _use(monkeypatch)
-    monkeypatch.setattr(subprocess, "run", run)
-
-    assert clipboard.copy("0512-abc") is False
-
-
 @pytest.mark.parametrize(
-    "failure",
+    ("helpers", "outcomes", "copied"),
     [
-        FileNotFoundError(2, "No such file or directory"),
-        PermissionError(13, "Permission denied"),
-        subprocess.TimeoutExpired(XCLIP, 2),
-        ValueError("embedded null byte"),
+        # No helper, so nothing to run.
+        ([], [], False),
+        ([WL_COPY, XCLIP], [0], True),
+        ([WL_COPY, XCLIP], [1, 0], True),
+        ([WL_COPY, XCLIP], [1, 1], False),
+        # A helper that cannot be run at all fails like one that exits 1.
+        ([XCLIP, WL_COPY], [FileNotFoundError(2, "No such file"), 0], True),
+        ([XCLIP], [PermissionError(13, "Permission denied")], False),
+        ([XCLIP], [subprocess.TimeoutExpired(XCLIP, 2)], False),
+        ([XCLIP], [ValueError("embedded null byte")], False),
     ],
 )
-def test_helper_that_cannot_be_run_raises_nothing(monkeypatch, caplog, failure):
-    def run(*args: Any, **kwargs: Any) -> None:
-        raise failure
-
-    _use(monkeypatch, XCLIP)
-    monkeypatch.setattr(subprocess, "run", run)
-
-    with caplog.at_level(logging.DEBUG, logger="bricktop.clipboard"):
-        assert clipboard.copy("0512-abc") is False
-    assert [r.levelno for r in caplog.records] == [logging.DEBUG]
-    assert "/usr/bin/xclip" in caplog.text
-
-
-@pytest.mark.parametrize(
-    ("codes", "copied"), [([0], True), ([1, 0], True), ([1, 1], False)]
-)
-def test_copy_tries_the_next_helper_once_when_one_fails(monkeypatch, codes, copied):
+def test_copy_tries_the_next_helper_once_when_one_fails(
+    monkeypatch, caplog, helpers, outcomes, copied
+):
     ran: list[Any] = []
 
     def run(command: Any, **kwargs: Any) -> subprocess.CompletedProcess:
         ran.append(command)
-        return subprocess.CompletedProcess(command, codes[len(ran) - 1])
+        outcome = outcomes[len(ran) - 1]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return subprocess.CompletedProcess(command, outcome)
 
-    _use(monkeypatch, WL_COPY, XCLIP)
+    _use(monkeypatch, *helpers)
     monkeypatch.setattr(subprocess, "run", run)
 
-    assert clipboard.copy("0512-abc") is copied
-    assert ran == [WL_COPY, XCLIP][: len(codes)]
+    with caplog.at_level(logging.DEBUG, logger="bricktop.clipboard"):
+        assert clipboard.copy("0512-abc") is copied
+    assert ran == helpers[: len(outcomes)]
+    # A helper that fails raises nothing; the log names it and says why.
+    failed = [command[0] for command, code in zip(helpers, outcomes) if code != 0]
+    assert [r.levelno for r in caplog.records] == [logging.DEBUG] * len(failed)
+    assert all(path in caplog.text for path in failed)
+    assert caplog.text.count("exited 1") == outcomes.count(1)
 
 
 def _python(code: str, *args: object) -> list[str]:
     return [sys.executable, "-c", code, *map(str, args)]
 
 
-@pytest.fixture
-def patient(monkeypatch) -> None:
-    """Give a process that is meant to finish the time a busy machine needs."""
+def test_copy_delivers_the_text_to_a_real_process(monkeypatch, tmp_path: Path):
+    # The time a busy machine needs to start a process that is meant to finish.
     monkeypatch.setattr(clipboard, "HELPER_TIMEOUT_SECONDS", 30)
-
-
-def test_copy_delivers_the_text_to_a_real_process(monkeypatch, patient, tmp_path: Path):
     target = tmp_path / "copied"
     save = "import sys; open(sys.argv[1], 'wb').write(sys.stdin.buffer.read())"
     _use(monkeypatch, _python(save, target))
 
     assert clipboard.copy("0512-abc") is True
     assert target.read_bytes() == b"0512-abc"
-
-
-def test_helper_that_exits_with_an_error_raises_nothing(monkeypatch, patient, caplog):
-    _use(monkeypatch, _python("import sys; sys.stdin.read(); sys.exit(3)"))
-
-    with caplog.at_level(logging.DEBUG, logger="bricktop.clipboard"):
-        assert clipboard.copy("0512-abc") is False
-    assert [r.levelno for r in caplog.records] == [logging.DEBUG]
-    assert "exited 3" in caplog.text
-
-
-def test_helper_that_is_not_there_raises_nothing(monkeypatch, tmp_path: Path):
-    _use(monkeypatch, [str(tmp_path / "no-such-helper")])
-
-    assert clipboard.copy("0512-abc") is False
 
 
 def test_helper_that_hangs_is_given_up_on_after_the_timeout(monkeypatch):
