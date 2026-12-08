@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from bricktop.scope import SCOPES, Scope
-from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.services.databricks import IDLE_ALERT_SECONDS, ClusterRow, RunRow
 from bricktop.services.demo import TAG_PREFIX, TAG_USER, DemoClient
 from tests.helpers import DAY_MS, HOUR_MS, FakeClock
 
@@ -109,6 +109,16 @@ def test_each_scope_shows_runs_and_clusters_of_its_own():
         cluster_sets.add(cluster_ids)
 
     assert len(run_sets) == len(cluster_sets) == len(SCOPES)
+    # The default scope must show the idle flag; idle_seconds reads the real clock.
+    mine = Scope("mine", client.me(), TAG_PREFIX, TAG_USER)
+    assert any(
+        c.state == "RUNNING"
+        and not c.autotermination_minutes
+        and c.last_activity_ms is not None
+        and T0 + 30 - c.last_activity_ms / 1000 >= IDLE_ALERT_SECONDS
+        for c in clusters
+        if mine.matches_cluster(c)
+    )
 
 
 def test_runs_stay_bounded_and_their_ids_unique():

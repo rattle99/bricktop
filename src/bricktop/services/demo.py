@@ -138,7 +138,7 @@ CLUSTERS = (
         ((0, "RUNNING", 4, ""),), up=-2 * HOUR, idle=(7 * MINUTE, 15 * MINUTE),
     ),
     _Cluster(
-        "1021-140212-e5f6g7h8", "analytics-adhoc", ANALYST, "r5d.2xlarge", 0,
+        "1021-140212-e5f6g7h8", "analytics-adhoc", ME, "r5d.2xlarge", 0,
         ((0, "RUNNING", 8, ""),), up=-5 * HOUR, idle=(3 * HOUR + 12 * MINUTE, 0),
         dbr="14.3.x-scala2.12",
     ),
