@@ -791,7 +791,3 @@ def prompt_for_config(initial_host: str = "", initial_token: str = "") -> dict |
 
     _PromptApp().run()
     return captured or None
-
-
-def cfg_path_arg(arg: str | None) -> Path | None:
-    return Path(arg).expanduser() if arg else None

@@ -106,6 +106,7 @@ def test_main_hands_the_app_a_factory_bound_to_the_spec(
         (INVALID_TOML, ["doctor"], True),
         (INVALID_TOML, [], False),
         (INVALID_TOML, ["doctor"], False),
+        (INVALID_TOML, ["configure"], True),
         (b'[ui]\nname = "\xff"\n', [], False),
     ],
 )

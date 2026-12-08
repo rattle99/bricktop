@@ -92,8 +92,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _run_configure(cli_config: Path | None) -> int:
-    existing = cfg.load(cli_config)
+def _run_configure(args: argparse.Namespace) -> int:
+    cli_config = _cfg_path(args.config)
+    try:
+        existing = cfg.load(cli_config)
+    except _INVALID_TOML as exc:
+        return _invalid_config(args, exc)
     initial_host = existing.workspace.host if existing else ""
     result = prompt_for_config(initial_host=initial_host)
     if not result:
@@ -154,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     cli_config = _cfg_path(args.config)
 
     if args.cmd == "configure":
-        return _run_configure(cli_config)
+        return _run_configure(args)
     if args.cmd == "doctor":
         return _run_doctor(args)
 

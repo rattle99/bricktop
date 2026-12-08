@@ -133,13 +133,28 @@ def _toml_dumps(data: dict) -> str:
     return "\n\n".join(blocks) + "\n" if blocks else ""
 
 
+def _is_number(value: Any) -> bool:
+    """True for a value a numeric setting can be clamped from."""
+    # A TOML boolean is an int to Python, and nan is a float. Only a float is
+    # tested for nan: isnan() overflows on an int too large for a float.
+    number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    return number and not (isinstance(value, float) and math.isnan(value))
+
+
 def _run_window_hours(value: Any) -> int:
     """value clamped to the allowed hours; the default when it is not a number."""
-    # A TOML boolean is an int to Python, and nan is a float.
-    number = isinstance(value, (int, float)) and not isinstance(value, bool)
-    if not number or math.isnan(value):
+    if not _is_number(value):
         return DEFAULT_RUN_WINDOW_HOURS
     return int(max(MIN_RUN_WINDOW_HOURS, min(MAX_RUN_WINDOW_HOURS, value)))
+
+
+def _host_patterns(value: Any) -> list[str]:
+    """A string is one pattern; of a list only the strings count."""
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, list):
+        return [p for p in value if isinstance(p, str)]
+    return []
 
 
 def load(path: Path | None = None) -> Config | None:
@@ -151,8 +166,11 @@ def load(path: Path | None = None) -> Config | None:
         data = tomllib.load(f)
     ws = data.get("workspace", {}) or {}
     ui = data.get("ui", {}) or {}
-    refresh = int(ui.get("refresh_seconds", DEFAULT_REFRESH_SECONDS))
-    refresh = max(MIN_REFRESH_SECONDS, min(MAX_REFRESH_SECONDS, refresh))
+    refresh = ui.get("refresh_seconds")
+    if _is_number(refresh):
+        refresh = int(max(MIN_REFRESH_SECONDS, min(MAX_REFRESH_SECONDS, refresh)))
+    else:
+        refresh = DEFAULT_REFRESH_SECONDS
     tag_prefix = str(ui.get("tag_prefix", ""))
     tag_user = str(ui.get("tag_user", ""))
     scope = ui.get("scope", "mine")
@@ -165,7 +183,7 @@ def load(path: Path | None = None) -> Config | None:
         ),
         ui=UiCfg(
             refresh_seconds=refresh,
-            prod_host_patterns=list(ui.get("prod_host_patterns", []) or []),
+            prod_host_patterns=_host_patterns(ui.get("prod_host_patterns")),
             scope=scope,
             tag_prefix=tag_prefix,
             tag_user=tag_user,

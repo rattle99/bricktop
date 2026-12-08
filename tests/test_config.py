@@ -61,6 +61,18 @@ def test_save_round_trips_keeps_other_sections_and_reset_removes_the_file(tmp_pa
         ('run_window_hours = "a week"', {"run_window_hours": 72}),
         ("run_window_hours = true", {"run_window_hours": 72}),
         ("run_window_hours = nan", {"run_window_hours": 72}),
+        ('refresh_seconds = "fast"', {"refresh_seconds": 10}),
+        ("refresh_seconds = true", {"refresh_seconds": 10}),
+        # Too large for a float.
+        (
+            f"refresh_seconds = 1{'0' * 400}",
+            {"refresh_seconds": cfg.MAX_REFRESH_SECONDS},
+        ),
+        # One pattern, not one per character.
+        ('prod_host_patterns = "prod"', {"prod_host_patterns": ["prod"]}),
+        ('prod_host_patterns = ["prod", 1]', {"prod_host_patterns": ["prod"]}),
+        # An empty pattern would match every host.
+        ('prod_host_patterns = ""', {"prod_host_patterns": []}),
     ],
 )
 def test_load_takes_a_value_that_cannot_be_used_as_the_nearest_that_can(
