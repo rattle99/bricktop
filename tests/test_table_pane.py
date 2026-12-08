@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -295,7 +297,7 @@ async def test_typed_filter_holds_through_a_refresh_until_esc(escape_from: str):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("pane_type", "row", "missing", "columns"),
+    ("make_pane", "row", "missing", "columns"),
     [
         (
             ClustersPane,
@@ -304,20 +306,26 @@ async def test_typed_filter_holds_through_a_refresh_until_esc(escape_from: str):
             ("Name", "State", "Workers", "Uptime", "Idle", "Creator"),
         ),
         (
-            RunsPane,
+            functools.partial(RunsPane, window_ms=24 * HOUR_MS),
             _run(1),
             "runs in the last 24 hours",
+            ("State", "Run", "Started", "Duration", "Trigger", "Creator"),
+        ),
+        (
+            functools.partial(RunsPane, window_ms=72 * HOUR_MS),
+            _run(1),
+            "runs in the last 3 days",
             ("State", "Run", "Started", "Duration", "Trigger", "Creator"),
         ),
     ],
 )
 async def test_table_has_its_columns_and_says_why_it_has_no_rows(
-    pane_type: type[TablePane],
+    make_pane: Callable[[], TablePane],
     row: ClusterRow | RunRow,
     missing: str,
     columns: tuple[str, ...],
 ):
-    pane = pane_type()
+    pane = make_pane()
     async with HostApp(pane).run_test(size=(140, 40)) as pilot:
         shown = tuple(column.label.plain for column in _table(pane).ordered_columns)
         assert shown == columns

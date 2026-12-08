@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import configparser
 import logging
+import math
 import os
 import re
 import tomllib
@@ -34,6 +35,10 @@ DEFAULT_REFRESH_SECONDS = 10
 MIN_REFRESH_SECONDS = 2
 MAX_REFRESH_SECONDS = 60
 
+DEFAULT_RUN_WINDOW_HOURS = 72
+MIN_RUN_WINDOW_HOURS = 1
+MAX_RUN_WINDOW_HOURS = 168
+
 
 @dataclass
 class WorkspaceCfg:
@@ -49,6 +54,8 @@ class UiCfg:
     # What the tagged scope goes by: a name prefix, a creator, or both.
     tag_prefix: str = ""
     tag_user: str = ""
+    # How far back the Runs tab looks for runs that started.
+    run_window_hours: int = DEFAULT_RUN_WINDOW_HOURS
 
 
 @dataclass
@@ -126,6 +133,15 @@ def _toml_dumps(data: dict) -> str:
     return "\n\n".join(blocks) + "\n" if blocks else ""
 
 
+def _run_window_hours(value: Any) -> int:
+    """value clamped to the allowed hours; the default when it is not a number."""
+    # A TOML boolean is an int to Python, and nan is a float.
+    number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if not number or math.isnan(value):
+        return DEFAULT_RUN_WINDOW_HOURS
+    return int(max(MIN_RUN_WINDOW_HOURS, min(MAX_RUN_WINDOW_HOURS, value)))
+
+
 def load(path: Path | None = None) -> Config | None:
     """Load bricktop's own config from TOML. Returns None if missing."""
     p = path or paths.CONFIG_FILE
@@ -153,6 +169,7 @@ def load(path: Path | None = None) -> Config | None:
             scope=scope,
             tag_prefix=tag_prefix,
             tag_user=tag_user,
+            run_window_hours=_run_window_hours(ui.get("run_window_hours")),
         ),
     )
 

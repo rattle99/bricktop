@@ -30,6 +30,7 @@ def test_save_round_trips_keeps_other_sections_and_reset_removes_the_file(tmp_pa
             scope="tagged",
             tag_prefix="ci-",
             tag_user="bot@example.com",
+            run_window_hours=24,
         ),
     )
     prev = os.umask(0o022)
@@ -54,6 +55,12 @@ def test_save_round_trips_keeps_other_sections_and_reset_removes_the_file(tmp_pa
         ('scope = "team"', {"scope": "mine"}),
         # Tagged, without a tag setting to go by.
         ('scope = "tagged"', {"scope": "mine"}),
+        ("run_window_hours = 0", {"run_window_hours": 1}),
+        ("run_window_hours = 500", {"run_window_hours": 168}),
+        # Not a number, so the default.
+        ('run_window_hours = "a week"', {"run_window_hours": 72}),
+        ("run_window_hours = true", {"run_window_hours": 72}),
+        ("run_window_hours = nan", {"run_window_hours": 72}),
     ],
 )
 def test_load_takes_a_value_that_cannot_be_used_as_the_nearest_that_can(

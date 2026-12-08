@@ -31,12 +31,7 @@ from databricks.sdk.service.compute import (
 )
 from databricks.sdk.service.jobs import BaseRun, Run, RunLifeCycleState, RunResultState
 
-from bricktop.services.runs import (
-    MAX_RUNS_SCANNED,
-    RUN_WINDOW_MS,
-    RunsResult,
-    merge_runs,
-)
+from bricktop.services.runs import MAX_RUNS_SCANNED, RunsResult, merge_runs
 
 log = logging.getLogger(__name__)
 
@@ -315,10 +310,10 @@ class DatabricksClient:
                 return
             query = {**query, "page_token": token}
 
-    def fetch_runs(self) -> RunsResult:
+    def fetch_runs(self, window_ms: int) -> RunsResult:
         now_ms = int(time.time() * 1000)
         active, active_cut = self._scan_runs(active_only=True)
-        window, window_cut = self._scan_runs(start_time_from=now_ms - RUN_WINDOW_MS)
+        window, window_cut = self._scan_runs(start_time_from=now_ms - window_ms)
         return RunsResult(merge_runs(window, active), active_cut or window_cut)
 
     def _scan_runs(self, **query: Any) -> tuple[list[RunRow], bool]:

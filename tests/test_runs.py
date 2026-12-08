@@ -18,9 +18,9 @@ from bricktop.services.cli import CliDatabricksClient
 from bricktop.services.databricks import RunRow, to_run_row
 from bricktop.services.protocol import Client
 from bricktop.services.runs import (
+    DEFAULT_RUN_WINDOW_MS,
     MAX_RUN_LOOKUPS,
     MAX_RUNS_SCANNED,
-    RUN_WINDOW_MS,
     RunsResult,
     RunTracker,
     merge_runs,
@@ -73,7 +73,7 @@ def test_merge_runs_orders_by_newest_start_then_highest_run_id_then_no_start():
 
 # The tracker tests pass their own clock. LONG_AGO is before any window they use.
 NOW = 1_700_000_000_000
-LONG_AGO = NOW - 3 * DAY_MS
+LONG_AGO = NOW - 10 * DAY_MS
 
 
 def _ended(run_id: int, end_ms: int | None) -> RunRow:
@@ -107,14 +107,17 @@ class _Lookup:
 
 
 @pytest.mark.parametrize(
+    "window_ms", [HOUR_MS, DEFAULT_RUN_WINDOW_MS], ids=["an hour", "default"]
+)
+@pytest.mark.parametrize(
     ("end_ms", "kept_from"),
     [(NOW + 5_000, NOW + 5_000), (None, NOW + 10_000)],
     ids=["end time", "no end time"],
 )
 def test_tracker_looks_up_a_run_that_left_the_lists_once_and_keeps_it_a_window(
-    end_ms, kept_from
+    end_ms, kept_from, window_ms
 ):
-    tracker = RunTracker()
+    tracker = RunTracker(window_ms)
     recent = _row(1, NOW - HOUR_MS)
     finished = _ended(7, end_ms)
     lookup = _Lookup({7: finished})
@@ -125,21 +128,21 @@ def test_tracker_looks_up_a_run_that_left_the_lists_once_and_keeps_it_a_window(
     assert lookup.calls == []
 
     # Kept until one window after its end, or after the lookup without one.
-    last = kept_from + RUN_WINDOW_MS
-    for now in (NOW + 10_000, NOW + 20_000, NOW + DAY_MS, last):
+    last = kept_from + window_ms
+    for now in (NOW + 10_000, NOW + 20_000, last):
         assert tracker.settle([recent], lookup, now) == [recent, finished]
     assert tracker.settle([recent], lookup, last + 1) == [recent]
     assert lookup.calls == [7]
 
 
 def test_tracker_reports_a_run_that_ended_more_than_a_window_ago_once():
-    tracker = RunTracker()
+    tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
     finished = _ended(7, NOW + HOUR_MS)
     lookup = _Lookup({7: finished})
     tracker.settle([_row(7, LONG_AGO, "RUNNING")], lookup, NOW)
 
     # The next refresh comes days later, as after a suspended machine wakes up.
-    later = NOW + 3 * DAY_MS
+    later = NOW + 2 * DEFAULT_RUN_WINDOW_MS
 
     assert tracker.settle([], lookup, later) == [finished]
     assert tracker.settle([], lookup, later + 10_000) == []
@@ -147,7 +150,7 @@ def test_tracker_reports_a_run_that_ended_more_than_a_window_ago_once():
 
 
 def test_tracker_returns_a_run_the_cap_cut_off_as_active_and_asks_again():
-    tracker = RunTracker()
+    tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
     listed = _row(7, LONG_AGO, "RUNNING")
     lookup = _Lookup({7: _row(7, LONG_AGO, "TERMINATING")})
     tracker.settle([listed], lookup, NOW)
@@ -164,7 +167,7 @@ def test_tracker_returns_a_run_the_cap_cut_off_as_active_and_asks_again():
 
 
 def test_tracker_returns_the_other_rows_when_a_lookup_raises_and_retries_it(caplog):
-    tracker = RunTracker()
+    tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
     recent = _row(1, NOW - HOUR_MS)
     lookup = _Lookup({7: TimeoutError("no answer"), 8: _ended(8, NOW + 5_000)})
     active = [_row(7, LONG_AGO, "RUNNING"), _row(8, LONG_AGO, "RUNNING")]
@@ -191,7 +194,7 @@ def test_tracker_returns_the_other_rows_when_a_lookup_raises_and_retries_it(capl
     ids=["found nothing", "three failures in a row"],
 )
 def test_tracker_forgets_a_run_it_cannot_find(answer, lookups):
-    tracker = RunTracker()
+    tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
     lookup = _Lookup({7: answer})
     tracker.settle([_row(7, LONG_AGO, "RUNNING")], lookup, NOW)
 
@@ -207,7 +210,7 @@ def test_tracker_forgets_a_run_it_cannot_find(answer, lookups):
 def test_tracker_takes_a_run_listed_again_from_rows_and_stops_keeping_it(
     state, lookups
 ):
-    tracker = RunTracker()
+    tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
     finished = _ended(7, NOW + 5_000)
     lookup = _Lookup({7: finished})
     tracker.settle([_row(7, LONG_AGO, "RUNNING")], lookup, NOW)
@@ -225,7 +228,7 @@ def test_tracker_takes_a_run_listed_again_from_rows_and_stops_keeping_it(
 
 
 def test_tracker_does_not_look_up_a_run_that_is_listed_as_finished():
-    tracker = RunTracker()
+    tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
     lookup = _Lookup()
     tracker.settle([_row(5, NOW - HOUR_MS, "RUNNING")], lookup, NOW)
 
@@ -233,13 +236,13 @@ def test_tracker_does_not_look_up_a_run_that_is_listed_as_finished():
 
     assert _states(rows) == [(5, "TERMINATED")]
     # Later it leaves the window, and nothing is left to ask about.
-    assert tracker.settle([], lookup, NOW + 2 * DAY_MS) == []
+    assert tracker.settle([], lookup, NOW + 2 * DEFAULT_RUN_WINDOW_MS) == []
     assert lookup.calls == []
 
 
 def test_tracker_makes_twenty_lookups_per_call_and_the_rest_on_the_next():
     assert MAX_RUN_LOOKUPS == 20
-    tracker = RunTracker()
+    tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
     ids = list(range(100, 125))
     lookup = _Lookup({n: _ended(n, NOW + 5_000) for n in ids})
     tracker.settle([_row(n, LONG_AGO, "RUNNING") for n in ids], lookup, NOW)
@@ -263,7 +266,7 @@ def test_tracker_makes_twenty_lookups_per_call_and_the_rest_on_the_next():
     ids=["still active", "lookup fails"],
 )
 def test_tracker_asks_first_for_the_runs_that_had_to_wait(answer):
-    tracker = RunTracker()
+    tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
     ids = set(range(100, 125))
     lookup = _Lookup({n: answer(n) for n in ids})
     tracker.settle([_row(n, LONG_AGO, "RUNNING") for n in ids], lookup, NOW)
@@ -278,7 +281,7 @@ def test_tracker_asks_first_for_the_runs_that_had_to_wait(answer):
 
 
 def test_tracker_slow_lookup_does_not_hold_up_an_overlapping_call():
-    tracker = RunTracker()
+    tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
     finished = _ended(7, NOW + 5_000)
     tracker.settle([_row(7, LONG_AGO, "RUNNING")], _Lookup(), NOW)
     started, release = threading.Event(), threading.Event()
@@ -369,7 +372,7 @@ def fetch(request, monkeypatch) -> Callable[..., RunsResult]:
             client = sdk_client(monkeypatch, jobs=_FakeJobs(active, window))
         else:
             client, _ = _cli_client(monkeypatch, active, window)
-        return client.fetch_runs()
+        return client.fetch_runs(DEFAULT_RUN_WINDOW_MS)
 
     return _fetch
 
@@ -419,13 +422,14 @@ def test_scan_that_reaches_the_cap_on_either_query_is_truncated_and_says_so(
     assert [r.levelno for r in cut_off] == [logging.DEBUG] * at_cap
 
 
-def test_each_transport_asks_for_active_runs_and_for_the_last_24_hours(monkeypatch):
+def test_each_transport_asks_for_active_runs_and_for_the_given_window(monkeypatch):
     jobs = _FakeJobs(active=[], window=[])
     sdk = sdk_client(monkeypatch, jobs=jobs)
     cli, commands = _cli_client(monkeypatch, active=[], window=[])
+    window_ms = 5 * HOUR_MS
 
     before = int(time.time() * 1000)
-    assert sdk.fetch_runs() == cli.fetch_runs() == RunsResult([])
+    assert sdk.fetch_runs(window_ms) == cli.fetch_runs(window_ms) == RunsResult([])
     after = int(time.time() * 1000)
 
     active_call, window_call = jobs.calls
@@ -437,7 +441,7 @@ def test_each_transport_asks_for_active_runs_and_for_the_last_24_hours(monkeypat
         f"databricks jobs list-runs --start-time-from {since[1]} --limit 500"
         " --output json",
     ]
-    assert all(before - DAY_MS <= start <= after - DAY_MS for start in since)
+    assert all(before - window_ms <= start <= after - window_ms for start in since)
 
 
 def _full_listing(first_id: int) -> Iterator[Run]:
@@ -450,7 +454,7 @@ def _full_listing(first_id: int) -> Iterator[Run]:
 def test_sdk_reads_no_further_than_the_cap_on_either_query(monkeypatch):
     jobs = _FakeJobs(active=_full_listing(1000), window=_full_listing(5000))
 
-    result = sdk_client(monkeypatch, jobs=jobs).fetch_runs()
+    result = sdk_client(monkeypatch, jobs=jobs).fetch_runs(DEFAULT_RUN_WINDOW_MS)
 
     assert len(result.rows) == 2 * MAX_RUNS_SCANNED
     assert result.truncated
@@ -462,7 +466,7 @@ def test_cli_answer_longer_than_the_cap_is_cut_to_it(monkeypatch):
 
     client, _ = _cli_client(monkeypatch, active=listing(1000), window=listing(5000))
 
-    result = client.fetch_runs()
+    result = client.fetch_runs(DEFAULT_RUN_WINDOW_MS)
 
     past_the_cap = {1000 + MAX_RUNS_SCANNED, 5000 + MAX_RUNS_SCANNED}
     assert len(result.rows) == 2 * MAX_RUNS_SCANNED
@@ -473,7 +477,7 @@ def _ended_run() -> Run:
     """A run that started before the window and has failed, as get-run has it."""
     now = int(time.time() * 1000)
     return {
-        **_run(7, now - 3 * DAY_MS),
+        **_run(7, now - 4 * DAY_MS),
         "state": {"life_cycle_state": "TERMINATED", "result_state": "FAILED"},
         "job_id": 42,
         "run_name": "backfill",
@@ -482,7 +486,7 @@ def _ended_run() -> Run:
         "run_page_url": "https://dbc.example/#job/42/run/7",
         "end_time": now,
         "setup_duration": 12_000,
-        "execution_duration": 3 * DAY_MS - 12_500,
+        "execution_duration": 4 * DAY_MS - 12_500,
         "cleanup_duration": 500,
     }
 

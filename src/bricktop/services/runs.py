@@ -10,7 +10,7 @@ RunTracker asks for such a run by id, so what it returns contains:
 
 - the rows it was given,
 - the runs an earlier call had as active that finished since and were not
-  listed again, until RUN_WINDOW_MS after their end.
+  listed again, until one window after their end.
 
 Each list stops at MAX_RUNS_SCANNED, and a RunsResult says when one did. A run
 past that cap is shown only while the tracker follows it, which starts when a
@@ -30,7 +30,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-RUN_WINDOW_MS = 24 * 60 * 60 * 1000
+# The window of the default config, for a caller without a setting of its own.
+DEFAULT_RUN_WINDOW_MS = 72 * 60 * 60 * 1000
 
 # Per query. A busy workspace can start more runs than this inside the window,
 # and reading them all on every refresh tick is what the cap is there to stop.
@@ -77,9 +78,11 @@ class RunTracker:
     One tracker serves one view of the runs: whoever changes which rows are
     passed to settle starts a new one. Between calls it carries the active
     runs of the previous result and the finished rows it looked up.
+    window_ms is the window the runs are fetched with.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, window_ms: int) -> None:
+        self._window_ms = window_ms
         # Thread workers cannot be cancelled, so an old fetch can still be
         # running when the next one starts.
         self._lock = threading.Lock()
@@ -98,8 +101,8 @@ class RunTracker:
         """rows, plus the runs the previous result had as active that rows lack.
 
         fetch_one is asked for each of those, MAX_RUN_LOOKUPS at most per
-        call. A run it returns finished is kept and returned until
-        RUN_WINDOW_MS after its end, or after now_ms when it has no end time.
+        call. A run it returns finished is kept and returned until one window
+        after its end, or after now_ms when it has no end time.
         A run it returns still active is returned and asked for again next
         time, and None forgets the run. A lookup that raises, or that did not
         fit in this call, is made on the next one, but a run is forgotten
@@ -128,7 +131,7 @@ class RunTracker:
             for row in found:
                 if not row.is_active:
                     ended_ms = row.end_time_ms or now_ms
-                    self._finished[row.run_id] = (row, ended_ms + RUN_WINDOW_MS)
+                    self._finished[row.run_id] = (row, ended_ms + self._window_ms)
             self._finished = {
                 run_id: kept
                 for run_id, kept in self._finished.items()

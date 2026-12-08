@@ -21,6 +21,7 @@ from bricktop.services.auto import AutoFallbackClient
 from bricktop.services.cli import CliCallError, CliDatabricksClient, CliNotFoundError
 from bricktop.services.databricks import ClusterRow, DatabricksClient
 from bricktop.services.protocol import Client
+from bricktop.services.runs import DEFAULT_RUN_WINDOW_MS
 from tests.helpers import ME, FakeCli, StubClient
 
 AUTO = "bricktop.services.auto"
@@ -409,7 +410,10 @@ def test_protocol_names_the_calls_the_app_makes():
         "fetch_run",
         "fetch_cluster_events",
     } <= set(PROTOCOL_METHODS)
-    assert list(inspect.signature(Client.fetch_runs).parameters) == ["self"]
+    assert list(inspect.signature(Client.fetch_runs).parameters) == [
+        "self",
+        "window_ms",
+    ]
     for cls in (Client, DatabricksClient, CliDatabricksClient, AutoFallbackClient):
         assert isinstance(vars(cls)["host"], property), cls
 
@@ -440,17 +444,17 @@ def test_auto_forwards_every_protocol_method_with_its_arguments(
     assert cli_commands == []
 
 
-def test_auto_fetch_runs_takes_no_arguments_on_either_transport(
+def test_auto_fetch_runs_hands_the_window_to_either_transport(
     monkeypatch, cli_commands
 ):
     sdk = _FakeSdk(fetch_runs=TimeoutError)
     # Switching needs no one to tell.
     c = _auto_over(monkeypatch, sdk)
 
-    rows = c.fetch_runs().rows
+    rows = c.fetch_runs(DEFAULT_RUN_WINDOW_MS).rows
 
     assert [r.run_id for r in rows] == [884213]
-    assert sdk.passed == [((), {})]
+    assert sdk.passed == [((DEFAULT_RUN_WINDOW_MS,), {})]
     assert cli_commands == [["jobs", "list-runs"], ["jobs", "list-runs"]]
 
 

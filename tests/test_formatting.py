@@ -1,10 +1,10 @@
-"""Start times as the Runs table and its detail panel show them."""
+"""Start times and the run window as the Runs tab shows them."""
 
 from __future__ import annotations
 
 import pytest
 
-from bricktop.widgets.formatting import fmt_ago, fmt_started
+from bricktop.widgets.formatting import fmt_ago, fmt_started, fmt_window
 from tests.helpers import DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS
 
 # 2026-01-03 14:02:10 UTC
@@ -68,3 +68,17 @@ def test_fmt_started_shows_the_clock_of_the_local_zone(set_zone):
     set_zone("AHEAD-10")
     assert fmt_started(START_MS, START_MS + 12 * MINUTE_MS) == "12m ago (00:02:10)"
     assert fmt_started(START_MS, START_MS + 2 * DAY_MS) == "2d ago (2026-01-04 00:02)"
+
+
+@pytest.mark.parametrize(
+    ("hours", "shown"),
+    [
+        (1, "1 hour"),
+        (47, "47 hours"),
+        (48, "2 days"),
+        (50, "50 hours"),
+        (168, "7 days"),
+    ],
+)
+def test_fmt_window_shows_whole_days_from_48_hours_and_hours_otherwise(hours, shown):
+    assert fmt_window(hours * HOUR_MS) == shown

@@ -105,6 +105,17 @@ def fmt_started(start_ms: int | None, now_ms: int | None = None) -> str:
     return f"{fmt_ago(start_ms, now_ms)} ({clock})"
 
 
+def fmt_window(window_ms: int) -> str:
+    """Return a run window as the interface names it, like "24 hours" or "3 days".
+
+    Whole days from 48 hours up, hours otherwise.
+    """
+    hours = window_ms // 3_600_000
+    if hours >= 48 and hours % 24 == 0:
+        return f"{hours // 24} days"
+    return "1 hour" if hours == 1 else f"{hours} hours"
+
+
 def fmt_workers(row: ClusterRow) -> str:
     if row.min_workers is not None and row.max_workers is not None:
         return f"{row.workers} ({row.min_workers}-{row.max_workers})"

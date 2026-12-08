@@ -158,7 +158,7 @@ class StubClient:
         self._answer("fetch_all_purpose_clusters")
         return list(self.clusters)
 
-    def fetch_runs(self) -> RunsResult:
+    def fetch_runs(self, window_ms: int) -> RunsResult:
         self._answer("fetch_runs")
         return RunsResult(list(self.runs), self.truncated)
 

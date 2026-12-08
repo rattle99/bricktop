@@ -30,12 +30,7 @@ from bricktop.services.databricks import (
     to_event_row,
     to_run_row,
 )
-from bricktop.services.runs import (
-    MAX_RUNS_SCANNED,
-    RUN_WINDOW_MS,
-    RunsResult,
-    merge_runs,
-)
+from bricktop.services.runs import MAX_RUNS_SCANNED, RunsResult, merge_runs
 
 log = logging.getLogger(__name__)
 
@@ -174,9 +169,9 @@ class CliDatabricksClient:
         data = self._run("clusters", "list", "--cluster-sources", ",".join(sources))
         return data if isinstance(data, list) else (data or {}).get("clusters", [])
 
-    def fetch_runs(self) -> RunsResult:
+    def fetch_runs(self, window_ms: int) -> RunsResult:
         now_ms = int(time.time() * 1000)
-        since = str(now_ms - RUN_WINDOW_MS)
+        since = str(now_ms - window_ms)
         active, active_cut = self._scan_runs("--active-only")
         window, window_cut = self._scan_runs("--start-time-from", since)
         return RunsResult(merge_runs(window, active), active_cut or window_cut)

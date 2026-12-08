@@ -10,7 +10,7 @@ A Textual TUI system monitor for Databricks. Think `btop` or `k9s`, but for your
 
 - Dashboard with longest-running clusters, active runs, and a merged activity feed.
 - Clusters tab: your all-purpose clusters with state, uptime, workers, and idle time.
-- Runs tab: your runs started in the last 24 hours, plus anything still active, with state, start time, and duration.
+- Runs tab: your runs started in the last 3 days by default, plus anything still active, with state, start time, and duration.
 - Activity tab: live merged feed of cluster events and run state transitions.
 - The default view is your own clusters and runs. Press `m` to widen it to tagged work or to everyone's.
 - Interactive refresh control. Press `+` and `-` to tune the polling interval.
@@ -95,6 +95,18 @@ tag_user = "ci-bot@example.com"
 
 Setting one of the two tag keys is enough. While both are empty, `m` skips
 `tagged`.
+
+## Run window
+
+By default the Runs tab lists the runs started in the last 72 hours, plus
+anything still active. The `run_window_hours` key in the `[ui]` section of
+`config.toml` changes how far back it looks, from 1 to 168 hours (one week).
+bricktop reads it at start.
+
+```toml
+[ui]
+run_window_hours = 168
+```
 
 ## Files
 

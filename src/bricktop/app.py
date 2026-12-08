@@ -126,7 +126,10 @@ class BricktopApp(App):
         ui = config.ui
         # The user is unknown until the first fetch hands the name over.
         self._scope = Scope(ui.scope, "", ui.tag_prefix, ui.tag_user)
-        self._run_tracker = RunTracker()
+        # The fetch, each tracker and the Runs tab all go by this one value. It
+        # stays the same while the app runs, so a worker may read it.
+        self._run_window_ms = ui.run_window_hours * ONE_HOUR_MS
+        self._run_tracker = RunTracker(self._run_window_ms)
         # The latest fetches as they came, whatever the scope; None before the
         # first. A scope change shows them again without waiting for a fetch.
         self._clusters: list[ClusterRow] | None = None
@@ -160,7 +163,7 @@ class BricktopApp(App):
             with TabPane("Clusters", id="tab-clusters"):
                 yield ClustersPane(id="clusters")
             with TabPane("Runs", id="tab-runs"):
-                yield RunsPane(id="runs")
+                yield RunsPane(id="runs", window_ms=self._run_window_ms)
             with TabPane("Activity", id="tab-activity"):
                 yield Vertical(ActivityPane(id="activity"), id="activity-wrap")
         yield Footer()
@@ -347,7 +350,7 @@ class BricktopApp(App):
             return
         scope = dataclasses.replace(scope, me=me)
         try:
-            result = self._client.fetch_runs()
+            result = self._client.fetch_runs(self._run_window_ms)
             now_ms = int(time.time() * 1000)
             in_scope = [r for r in result.rows if scope.matches_run(r)]
             rows = tracker.settle(in_scope, self._client.fetch_run, now_ms)
@@ -549,7 +552,7 @@ class BricktopApp(App):
         self.query_one(HeaderBar).scope = name
         # A new one, not the old one emptied: a fetch still under way keeps
         # feeding the tracker it started with.
-        self._run_tracker = RunTracker()
+        self._run_tracker = RunTracker(self._run_window_ms)
         # Rows that only come into view are no news for the activity feed.
         self._cluster_differ.reset(quiet=True)
         self._run_differ.reset(quiet=True)

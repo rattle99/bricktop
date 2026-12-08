@@ -206,11 +206,11 @@ class SwitchingStubClient(StubClient):
         self.active_transport = "sdk"
         self._announce = on_transport_change
 
-    def fetch_runs(self) -> RunsResult:
+    def fetch_runs(self, window_ms: int) -> RunsResult:
         if self.active_transport == "sdk":
             self.active_transport = "cli"
             self._announce("cli")
-        return super().fetch_runs()
+        return super().fetch_runs(window_ms)
 
 
 @pytest.mark.asyncio
@@ -578,7 +578,7 @@ async def test_m_cycles_the_scope_and_every_view_follows_it():
     their_run = dataclasses.replace(run, run_id=7, run_name="their-run", creator=OTHER)
     # Long runs started before the window, so no list has them once they end.
     long_run = dataclasses.replace(
-        run, run_id=8, run_name="backfill", start_time_ms=now_ms() - 2 * DAY_MS
+        run, run_id=8, run_name="backfill", start_time_ms=now_ms() - 4 * DAY_MS
     )
     their_long_run = dataclasses.replace(long_run, run_id=9, creator=OTHER)
     client = StubClient([mine, theirs], [run, their_run, long_run, their_long_run])
