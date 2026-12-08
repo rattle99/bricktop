@@ -17,6 +17,7 @@ Recorded from `bricktop --demo`, which runs on sample data.
 - Runs tab: your runs started in the last 3 days by default, plus anything still active, with state, start time, and duration.
 - Activity tab: live merged feed of cluster events and run state transitions.
 - The default view is your own clusters and runs. Press `m` to widen it to tagged work or to everyone's.
+- Work launched by a script, CI or a coding agent can be watched as its own scope. See [Using with coding agents](#using-with-coding-agents).
 - Interactive refresh control. Press `+` and `-` to tune the polling interval.
 - Reads `~/.databrickscfg` transparently if you already use the Databricks CLI.
 
@@ -131,6 +132,42 @@ tag_user = "ci-bot@example.com"
 
 Setting one of the two tag keys is enough. While both are empty, `m` skips
 `tagged`.
+
+## Using with coding agents
+
+A coding agent can submit runs and start clusters for you while you do
+something else. bricktop can keep that work in view.
+
+When the agent signs in with your login, its runs are created as you, so
+`mine` mixes them with everything else you launched. A run submitted once,
+rather than from a defined job, cannot carry tags, so the name is what tells
+them apart. Tell the agent to start every run name, and the name of any
+cluster it creates, with a fixed prefix. For example, in its instructions:
+
+```
+Start the name of every Databricks run and cluster you create with "agent-".
+```
+
+Then set the same prefix in `config.toml` and restart bricktop (see
+[Scope](#scope)):
+
+```toml
+[ui]
+tag_prefix = "agent-"
+```
+
+When the agent runs as its own service principal, set `tag_user` to that
+principal instead, and no naming rule is needed.
+
+Keep bricktop in a pane beside the agent and press `m` until the header shows
+`scope: tagged`. Below 100 columns the detail panel moves under the table and
+the stat cards shrink; below 24 rows both are hidden. A failed run shows its
+reason next to the state and the full message in the detail panel. A queued
+or waiting run shows why it waits. A cluster's idle time shows against its
+auto-stop, in red once past it, or after 30 minutes with auto-stop off. Press
+`y` to copy the link of the selected run and give it to the agent.
+
+To try the `tagged` scope on sample data, run `bricktop --demo` and press `m`.
 
 ## Run window
 
