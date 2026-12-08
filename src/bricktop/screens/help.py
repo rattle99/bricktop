@@ -13,8 +13,12 @@ HELP_BODY = """[b]bricktop[/b]  keyboard
   [b]f[/b]           Freeze / unfreeze polling
   [b]+ / -[/b]       Adjust refresh interval (2 to 60s)
   [b]r[/b]           Force refresh now / retry a failed setup
+  [b]o[/b]           Open selected cluster or run in browser
+  [b]y[/b]           Copy link to selected cluster or run
+  [b]/[/b]           Filter clusters or runs; Esc clears
+  [b]m[/b]           Cycle scope: mine / tagged / everyone
   [b]t[/b]           Cycle theme
-  [b]1..4[/b]        Jump to Dashboard / Clusters / Jobs / Activity
+  [b]1..4[/b]        Jump to Dashboard / Clusters / Runs / Activity
   [b]q[/b]           Quit
 
 [dim]Press Esc to close.[/dim]

@@ -14,11 +14,13 @@ import logging
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.core import Config
+from databricks.sdk.errors import InvalidParameterValue, NotFound
 from databricks.sdk.service.compute import (
     ClusterDetails,
     ClusterEvent,
@@ -29,12 +31,7 @@ from databricks.sdk.service.compute import (
 )
 from databricks.sdk.service.jobs import BaseRun, Run, RunLifeCycleState, RunResultState
 
-from bricktop.services.runs import (
-    MAX_RUNS_SCANNED,
-    RUN_WINDOW_MS,
-    RunTracker,
-    merge_runs,
-)
+from bricktop.services.runs import MAX_RUNS_SCANNED, RunsResult
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +51,34 @@ ACTIVE_LIFECYCLE_STATES = {
 }
 _ACTIVE_LIFECYCLE_VALUES = frozenset(s.value for s in ACTIVE_LIFECYCLE_STATES)
 
+# The states in which the API reports why a cluster was terminated.
+TERMINATED_CLUSTER_STATES = frozenset({"TERMINATING", "TERMINATED"})
+
+# Cluster states that are a step on the way to another one; the state message
+# says what the cluster is waiting for.
+CHANGING_CLUSTER_STATES = frozenset({"PENDING", "RESIZING", "RESTARTING"})
+
+# INTERNAL_ERROR is not among them: it is a lifecycle state, not a result.
+FAILED_RESULT_STATES = frozenset({"FAILED", "TIMEDOUT"})
+
+WAITING_LIFECYCLE_STATES = frozenset(
+    {"QUEUED", "BLOCKED", "WAITING_FOR_RETRY", "PENDING"}
+)
+
+
+def _first_text(*candidates: str) -> str:
+    """The first candidate that has text in it, on one line, single-spaced."""
+    for candidate in candidates:
+        line = " ".join(candidate.split())
+        if line:
+            return line
+    return ""
+
+
+# How long a cluster with auto-stop off may sit idle before it is flagged:
+# nothing ends it but a person.
+IDLE_ALERT_SECONDS = 30 * 60
+
 
 @dataclass(frozen=True)
 class ClusterRow:
@@ -71,28 +96,81 @@ class ClusterRow:
     last_activity_ms: int | None
     source: str
     raw: Any
+    state_message: str = ""
+    termination_code: str = ""
+    termination_type: str = ""
+    autotermination_minutes: int | None = None
 
     @property
     def is_alive(self) -> bool:
         return self.state in ALIVE_CLUSTER_STATES
 
     @property
-    def uptime_seconds(self) -> int | None:
+    def is_unhealthy(self) -> bool:
+        if self.state == "ERROR":
+            return True
+        # A normal end, such as INACTIVITY or USER_REQUEST, has type SUCCESS.
+        return (
+            self.state in TERMINATED_CLUSTER_STATES
+            and self.termination_type not in {"", "SUCCESS"}
+        )
+
+    @property
+    def reason(self) -> str:
+        """Why the cluster is unhealthy or still changing state; else empty."""
+        if self.is_unhealthy:
+            return _first_text(self.termination_code, self.state_message)
+        if self.state in CHANGING_CLUSTER_STATES:
+            return _first_text(self.state_message)
+        return ""
+
+    @property
+    def started_ms(self) -> int | None:
+        """When an alive cluster last started; None when it is unknown."""
         if not self.is_alive:
             return None
         # start_time is the cluster's creation timestamp, not its current-run
         # start. For long-lived clusters that were restarted recently, the
         # restart time is the right anchor.
         anchor = max(self.start_time_ms or 0, self.last_restarted_ms or 0)
-        if anchor <= 0:
+        return anchor if anchor > 0 else None
+
+    @property
+    def uptime_seconds(self) -> int | None:
+        started = self.started_ms
+        if started is None:
             return None
-        return max(0, int(time.time()) - anchor // 1000)
+        return max(0, int(time.time()) - started // 1000)
 
     @property
     def idle_seconds(self) -> int | None:
         if self.last_activity_ms is None:
             return None
-        return max(0, int(time.time()) - self.last_activity_ms // 1000)
+        idle = max(0, int(time.time()) - self.last_activity_ms // 1000)
+        # The API may not reset the activity time when the cluster restarts.
+        uptime = self.uptime_seconds
+        return idle if uptime is None else min(idle, uptime)
+
+    @property
+    def auto_stop_seconds(self) -> int | None:
+        """The idle time after which the cluster stops itself; None for never."""
+        minutes = self.autotermination_minutes or 0
+        return minutes * 60 if minutes > 0 else None
+
+    @property
+    def idle_level(self) -> str:
+        """How much the idle time of an alive cluster matters: "", warn or alert."""
+        if not self.is_alive:
+            return ""
+        idle, limit = self.idle_seconds, self.auto_stop_seconds
+        if limit is None:
+            # The API reports activity on a best-effort basis, so an unknown
+            # idle time may be a long one, and here nothing would end it.
+            if idle is None:
+                return "warn"
+            return "alert" if idle >= IDLE_ALERT_SECONDS else ""
+        # Idle past its own limit: auto-stop should have ended it by now.
+        return "alert" if idle is not None and idle > limit else ""
 
 
 @dataclass(frozen=True)
@@ -113,6 +191,10 @@ class RunRow:
     run_page_url: str
     creator: str
     raw: Any
+    state_message: str = ""
+    queue_reason: str = ""
+    termination_code: str = ""
+    termination_message: str = ""
 
     @property
     def duration_seconds(self) -> int | None:
@@ -124,6 +206,26 @@ class RunRow:
     @property
     def is_active(self) -> bool:
         return self.lifecycle_state in _ACTIVE_LIFECYCLE_VALUES
+
+    @property
+    def is_failed(self) -> bool:
+        return (
+            self.result_state in FAILED_RESULT_STATES
+            or self.lifecycle_state == "INTERNAL_ERROR"
+        )
+
+    @property
+    def is_waiting(self) -> bool:
+        return self.lifecycle_state in WAITING_LIFECYCLE_STATES
+
+    @property
+    def reason(self) -> str:
+        """Why the run failed or what it is waiting for; else empty."""
+        if self.is_failed:
+            return _first_text(self.termination_code, self.state_message)
+        if self.is_waiting:
+            return _first_text(self.queue_reason, self.state_message)
+        return ""
 
 
 @dataclass(frozen=True)
@@ -161,7 +263,6 @@ class DatabricksClient:
         self._w = WorkspaceClient(config=Config(**cfg_kwargs))
         self._me_cache: str | None = None
         self._host_cache: str | None = host
-        self._run_tracker = RunTracker()
 
     @property
     def workspace(self) -> WorkspaceClient:
@@ -209,26 +310,30 @@ class DatabricksClient:
                 return
             query = {**query, "page_token": token}
 
-    def fetch_my_runs(self) -> list[RunRow]:
-        now_ms = int(time.time() * 1000)
-        active = self._scan_my_runs(active_only=True)
-        window = self._scan_my_runs(start_time_from=now_ms - RUN_WINDOW_MS)
-        rows = merge_runs(window, active)
-        return self._run_tracker.settle(rows, self._fetch_run, now_ms)
+    def fetch_active_runs(self) -> RunsResult:
+        return RunsResult(*self._scan_runs(active_only=True))
 
-    def _scan_my_runs(self, **query: Any) -> list[RunRow]:
-        """The current user's runs among the first MAX_RUNS_SCANNED of one query."""
-        me = self.me()
+    def fetch_recent_runs(self, window_ms: int) -> RunsResult:
+        """The runs started in the last window_ms, in whatever state."""
+        now_ms = int(time.time() * 1000)
+        return RunsResult(*self._scan_runs(start_time_from=now_ms - window_ms))
+
+    def _scan_runs(self, **query: Any) -> tuple[list[RunRow], bool]:
+        """The first MAX_RUNS_SCANNED runs of one query, and whether it was cut off."""
         # limit is the page size here; islice is what bounds the scan.
         runs = self._w.jobs.list_runs(**query, limit=25, expand_tasks=False)
         scanned = list(itertools.islice(runs, MAX_RUNS_SCANNED))
-        if len(scanned) == MAX_RUNS_SCANNED:
+        cut_off = len(scanned) == MAX_RUNS_SCANNED
+        if cut_off:
             log.debug("runs scan cut off after %d runs (%s)", MAX_RUNS_SCANNED, query)
-        return [to_run_row(r) for r in scanned if (r.creator_user_name or "") == me]
+        return [to_run_row(r) for r in scanned], cut_off
 
-    def _fetch_run(self, run_id: int) -> RunRow:
-        """One run by id, for the tracker to follow a run that left both lists."""
-        return to_run_row(self._w.jobs.get_run(run_id))
+    def fetch_run(self, run_id: int) -> RunRow | None:
+        """One run by id; None when the workspace has no such run."""
+        try:
+            return to_run_row(self._w.jobs.get_run(run_id))
+        except (NotFound, InvalidParameterValue):
+            return None
 
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20
@@ -253,6 +358,11 @@ def _source_str(source: ClusterSource | None) -> str:
     return source.value if isinstance(source, ClusterSource) else str(source)
 
 
+def _enum_str(value: Enum | None) -> str:
+    # The SDK parses a value its enum does not know to None.
+    return value.value if isinstance(value, Enum) else ""
+
+
 def to_cluster_row(
     c: ClusterDetails, last_activity_ms: int | None = None
 ) -> ClusterRow:
@@ -265,6 +375,7 @@ def to_cluster_row(
     # clusters carry it in num_workers. Single-node clusters have no executors.
     executors = c.executors if not getattr(c, "is_single_node", False) else None
     current_workers = len(executors) if executors else int(c.num_workers or 0)
+    termination = c.termination_reason
     return ClusterRow(
         cluster_id=c.cluster_id or "",
         name=c.cluster_name or "(unnamed)",
@@ -280,6 +391,10 @@ def to_cluster_row(
         last_activity_ms=last_activity_ms,
         source=_source_str(c.cluster_source),
         raw=c,
+        state_message=c.state_message or "",
+        termination_code=_enum_str(termination.code) if termination else "",
+        termination_type=_enum_str(termination.type) if termination else "",
+        autotermination_minutes=c.autotermination_minutes,
     )
 
 
@@ -301,8 +416,19 @@ def _result_str(s: RunResultState | None) -> str:
     return s.value if isinstance(s, RunResultState) else str(s)
 
 
+def _queue_reason(r: BaseRun | Run) -> str:
+    """Why the run is queued: the state's text, else what the status carries."""
+    if r.state is not None and r.state.queue_reason:
+        return r.state.queue_reason
+    queue = r.status.queue_details if r.status is not None else None
+    if queue is None:
+        return ""
+    return queue.message or _enum_str(queue.code)
+
+
 def to_run_row(r: BaseRun | Run) -> RunRow:
     state = r.state
+    termination = r.status.termination_details if r.status else None
     cluster_id = r.cluster_instance.cluster_id if r.cluster_instance else None
     trigger = ""
     if r.trigger is not None:
@@ -314,8 +440,9 @@ def to_run_row(r: BaseRun | Run) -> RunRow:
         job_name=r.run_name or "",
         lifecycle_state=_lifecycle_str(state.life_cycle_state) if state else "",
         result_state=_result_str(state.result_state) if state else "",
-        start_time_ms=r.start_time,
-        end_time_ms=r.end_time,
+        # The API reports a time it does not have as 0.
+        start_time_ms=r.start_time or None,
+        end_time_ms=r.end_time or None,
         setup_ms=int(r.setup_duration or 0),
         execution_ms=int(r.execution_duration or 0),
         cleanup_ms=int(r.cleanup_duration or 0),
@@ -324,6 +451,10 @@ def to_run_row(r: BaseRun | Run) -> RunRow:
         run_page_url=r.run_page_url or "",
         creator=r.creator_user_name or getattr(r, "run_as_user_name", "") or "",
         raw=r,
+        state_message=(state.state_message or "") if state else "",
+        queue_reason=_queue_reason(r),
+        termination_code=_enum_str(termination.code) if termination else "",
+        termination_message=(termination.message or "") if termination else "",
     )
 
 

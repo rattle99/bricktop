@@ -1,4 +1,4 @@
-"""Top header bar: workspace identity plus an interactive refresh-rate control.
+"""Top header bar: workspace identity, the scope and a refresh-rate control.
 
 The refresh control mirrors the btop convention: a minus button, a static
 display of the current interval, and a plus button. Bounded 2s..60s. Posts a
@@ -13,6 +13,7 @@ from typing import Any
 
 from textual.app import ComposeResult
 from textual.containers import Horizontal
+from textual.content import Content
 from textual.message import Message
 from textual.reactive import reactive
 from textual.widgets import Button, Static
@@ -26,10 +27,39 @@ PAUSE_LABEL = "||"
 PLAY_LABEL = "|>"
 
 
+def host_forms(host: str) -> tuple[str, str, str]:
+    """Return host, then without its scheme, then only its first label."""
+    bare = host.partition("://")[2] or host
+    # The first label names the workspace; the rest is the cloud's domain.
+    return host, bare, bare.split(".", 1)[0] or bare
+
+
+class FitStatic(Static):
+    """A one-line Static that shows the first of its texts that fits its width."""
+
+    def __init__(self, *texts: str, **kwargs: Any) -> None:
+        super().__init__(texts[-1], **kwargs)
+        self._texts = texts
+
+    def set_texts(self, *texts: str) -> None:
+        self._texts = texts
+        self._fit()
+
+    def on_resize(self) -> None:
+        self._fit()
+
+    def _fit(self) -> None:
+        width = self.content_size.width
+        fits = (t for t in self._texts if Content.from_markup(t).cell_length <= width)
+        # The width comes from the stylesheet, not from the text.
+        self.update(next(fits, self._texts[-1]), layout=False)
+
+
 class HeaderBar(Static):
     workspace_host: reactive[str] = reactive("...")
     user_name: reactive[str] = reactive("...")
     is_prod: reactive[bool] = reactive(False)
+    scope: reactive[str] = reactive("mine")
     refresh_seconds: reactive[int] = reactive(10)
     paused: reactive[bool] = reactive(False)
     min_seconds: int = 2
@@ -48,26 +78,39 @@ class HeaderBar(Static):
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="header-row"):
-            yield Static(self._left_text(), id="header-left", markup=True)
-            yield Static("", id="header-spacer")
+            # The spacer of the row as well: it takes the free width and is
+            # cut off there, so the scope and the controls stay in view.
+            yield FitStatic(*self._left_texts(), id="header-left", markup=True)
+            yield Static(self._scope_text(), id="header-scope", markup=False)
             yield Button(PAUSE_LABEL, id="pause-btn", variant="default")
             yield Button("-", id="rate-minus", variant="default")
             yield Static("10s", id="rate-display")
             yield Button("+", id="rate-plus", variant="default")
 
-    def _left_text(self) -> str:
+    def _left_texts(self) -> tuple[str, ...]:
+        """The left text, then the same with ever shorter hosts.
+
+        The host gives way first, so the user and the badge stay in view.
+        """
+        return tuple(self._left_text(h) for h in host_forms(self.workspace_host))
+
+    def _left_text(self, host: str) -> str:
         env = (
             f"[{PROD_COLOR}]PROD[/]"
             if self.is_prod
             else f"[{NONPROD_COLOR}]non-prod[/]"
         )
         return (
-            f"[b]bricktop[/b]  ws: [b]{esc(self.workspace_host)}[/b]"
+            f"[b]bricktop[/b]  ws: [b]{esc(host)}[/b]"
             f"  {esc(self.user_name)}  {env}"
         )
 
+    def _scope_text(self) -> str:
+        return f"scope: {self.scope}"
+
     def on_mount(self) -> None:
         self._refresh_left()
+        self._refresh_scope()
         self._refresh_rate()
         self._refresh_pause()
 
@@ -80,6 +123,9 @@ class HeaderBar(Static):
     def watch_is_prod(self, _old: bool, _new: bool) -> None:
         self._refresh_left()
 
+    def watch_scope(self, _old: str, _new: str) -> None:
+        self._refresh_scope()
+
     def watch_refresh_seconds(self, _old: int, _new: int) -> None:
         self._refresh_rate()
 
@@ -88,7 +134,11 @@ class HeaderBar(Static):
 
     def _refresh_left(self) -> None:
         if self.is_mounted:
-            self.query_one("#header-left", Static).update(self._left_text())
+            self.query_one("#header-left", FitStatic).set_texts(*self._left_texts())
+
+    def _refresh_scope(self) -> None:
+        if self.is_mounted:
+            self.query_one("#header-scope", Static).update(self._scope_text())
 
     def _refresh_rate(self) -> None:
         if self.is_mounted:

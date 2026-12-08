@@ -72,7 +72,8 @@ class ActivityPane(VerticalScroll):
             line = Text.assemble(
                 (f"{_fmt_time(e.timestamp_ms)} ", "dim"),
                 (f"[{e.kind}] ", "dim"),
-                (e.entity, _entity_color(e.entity)),
+                # By key, so a line keeps its lane when its label changes.
+                (e.entity, _entity_color(e.key)),
                 "  ",
                 e.summary,
             )
@@ -80,4 +81,6 @@ class ActivityPane(VerticalScroll):
 
     @staticmethod
     def _tuple(e: ActivityEvent) -> tuple[int, str, str, str]:
-        return (e.timestamp_ms, e.entity, e.kind, e.summary)
+        # By key: the events of a cluster are fetched again on every refresh,
+        # and its label may have changed in between.
+        return (e.timestamp_ms, e.key, e.kind, e.summary)

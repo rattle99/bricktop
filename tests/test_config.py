@@ -12,167 +12,97 @@ import pytest
 from bricktop import config as cfg
 
 
-def test_round_trip(tmp_path):
+def test_save_round_trips_keeps_other_sections_and_reset_removes_the_file(tmp_path):
     p = tmp_path / "config.toml"
+    assert cfg.load(p) is None
+    p.write_text(
+        '[workspace]\nhost = "https://dbc-a.example"\ntoken = "token-a"\n\n'
+        '[plugins]\nenabled = true\n\n[plugins.colors]\naccent = "red"\n',
+        encoding="utf-8",
+    )
     original = cfg.Config(
         workspace=cfg.WorkspaceCfg(
             host="https://dbc-x.cloud.databricks.com", token="dapi-secret"
         ),
-        ui=cfg.UiCfg(refresh_seconds=7, prod_host_patterns=["prod"]),
+        ui=cfg.UiCfg(
+            refresh_seconds=7,
+            prod_host_patterns=["prod"],
+            scope="tagged",
+            tag_prefix="ci-",
+            tag_user="bot@example.com",
+            run_window_hours=24,
+        ),
     )
-    cfg.save(original, p)
-    loaded = cfg.load(p)
-    assert loaded is not None
-    assert loaded.workspace.host == original.workspace.host
-    assert loaded.workspace.token == original.workspace.token
-    assert loaded.ui.refresh_seconds == 7
-    assert loaded.ui.prod_host_patterns == ["prod"]
+    prev = os.umask(0o022)
+    try:
+        cfg.save(original, p)
+    finally:
+        restored = os.umask(prev)
 
-
-def test_save_writes_mode_0600(tmp_path):
-    p = tmp_path / "config.toml"
-    cfg.save(cfg.Config(workspace=cfg.WorkspaceCfg(host="h", token="t")), p)
-    mode = stat.S_IMODE(p.stat().st_mode)
-    assert mode == 0o600, f"expected 0600, got {oct(mode)}"
-
-
-def test_load_returns_none_when_missing(tmp_path):
-    assert cfg.load(tmp_path / "nope.toml") is None
-
-
-def test_reset_removes_file(tmp_path):
-    p = tmp_path / "config.toml"
-    cfg.save(cfg.Config(workspace=cfg.WorkspaceCfg(host="h", token="t")), p)
-    assert p.exists()
+    assert restored == 0o022
+    assert stat.S_IMODE(p.stat().st_mode) == 0o600
+    assert cfg.load(p) == original
+    saved = tomllib.loads(p.read_text(encoding="utf-8"))
+    assert saved["plugins"] == {"enabled": True, "colors": {"accent": "red"}}
     cfg.reset(p)
     assert not p.exists()
 
 
-def test_refresh_seconds_clamped_on_load(tmp_path):
+@pytest.mark.parametrize(
+    ("ui", "loaded"),
+    [
+        ("refresh_seconds = 9999", {"refresh_seconds": cfg.MAX_REFRESH_SECONDS}),
+        ('scope = "team"', {"scope": "mine"}),
+        # Tagged, without a tag setting to go by.
+        ('scope = "tagged"', {"scope": "mine"}),
+        ("run_window_hours = 0", {"run_window_hours": 1}),
+        ("run_window_hours = 500", {"run_window_hours": 168}),
+        # Not a number, so the default.
+        ('run_window_hours = "a week"', {"run_window_hours": 72}),
+        ("run_window_hours = true", {"run_window_hours": 72}),
+        ("run_window_hours = nan", {"run_window_hours": 72}),
+    ],
+)
+def test_load_takes_a_value_that_cannot_be_used_as_the_nearest_that_can(
+    tmp_path, ui, loaded
+):
     p = tmp_path / "config.toml"
-    p.write_text(
-        '[workspace]\nhost = "h"\ntoken = "t"\n\n[ui]\nrefresh_seconds = 9999\n'
-        "prod_host_patterns = []\n"
-    )
-    loaded = cfg.load(p)
-    assert loaded is not None
-    assert loaded.ui.refresh_seconds == cfg.MAX_REFRESH_SECONDS
+    p.write_text(f"[ui]\n{ui}\n", encoding="utf-8")
+    config = cfg.load(p)
+    assert config is not None
+    assert config.ui == cfg.UiCfg(**loaded)
 
 
-def test_env_credentials(monkeypatch):
+def test_env_credentials_need_both_host_and_token(monkeypatch):
     monkeypatch.setenv("DATABRICKS_HOST", "https://h.example")
     monkeypatch.setenv("DATABRICKS_TOKEN", "dapi-xyz")
-    ws = cfg.env_credentials()
-    assert ws is not None
-    assert ws.host == "https://h.example"
-    assert ws.token == "dapi-xyz"
-
-
-def test_env_credentials_partial(monkeypatch):
-    monkeypatch.setenv("DATABRICKS_HOST", "https://h.example")
-    monkeypatch.delenv("DATABRICKS_TOKEN", raising=False)
+    assert cfg.env_credentials() == cfg.WorkspaceCfg("https://h.example", "dapi-xyz")
+    monkeypatch.delenv("DATABRICKS_TOKEN")
     assert cfg.env_credentials() is None
-
-
-def test_databrickscfg_parsing(tmp_path):
-    p = tmp_path / ".databrickscfg"
-    p.write_text(
-        "[DEFAULT]\n"
-        "host = https://dbc-x.cloud.databricks.com\n"
-        "token = dapi-abc\n"
-        "\n"
-        "[staging]\n"
-        "host = https://stg.example\n"
-        "token = dapi-stg\n"
-    )
-    default = cfg.databrickscfg_credentials(p, profile="DEFAULT")
-    assert default is not None
-    assert default.host == "https://dbc-x.cloud.databricks.com"
-    assert default.token == "dapi-abc"
-
-    staging = cfg.databrickscfg_credentials(p, profile="staging")
-    assert staging is not None
-    assert staging.host == "https://stg.example"
-    assert staging.token == "dapi-stg"
-
-    missing = cfg.databrickscfg_credentials(p, profile="prod")
-    assert missing is None
-
-
-def test_resolve_precedence_env_wins(monkeypatch, tmp_path):
-    monkeypatch.setenv("DATABRICKS_HOST", "https://env.host")
-    monkeypatch.setenv("DATABRICKS_TOKEN", "env-token")
-    p = tmp_path / "config.toml"
-    cfg.save(
-        cfg.Config(workspace=cfg.WorkspaceCfg(host="toml.host", token="toml-token")), p
-    )
-    resolved, source = cfg.resolve(cli_config=p)
-    assert resolved is not None
-    assert resolved.workspace.host == "https://env.host"
-    assert "env" in source
-
-
-def test_resolve_falls_back_to_databrickscfg(monkeypatch, tmp_path):
-    monkeypatch.delenv("DATABRICKS_HOST", raising=False)
-    monkeypatch.delenv("DATABRICKS_TOKEN", raising=False)
-    dbx = tmp_path / ".databrickscfg"
-    dbx.write_text("[DEFAULT]\nhost = https://dbx.host\ntoken = dapi-dbx\n")
-    resolved, source = cfg.resolve(
-        cli_config=tmp_path / "nope.toml", cli_databricks_cfg=dbx
-    )
-    assert resolved is not None
-    assert resolved.workspace.host == "https://dbx.host"
-    assert ".databrickscfg" in source or str(dbx) in source
-
-
-def test_resolve_returns_none_when_nothing_available(monkeypatch, tmp_path):
-    monkeypatch.delenv("DATABRICKS_HOST", raising=False)
-    monkeypatch.delenv("DATABRICKS_TOKEN", raising=False)
-    resolved, _ = cfg.resolve(
-        cli_config=tmp_path / "nope.toml",
-        cli_databricks_cfg=tmp_path / "nope.cfg",
-    )
-    assert resolved is None
-
-
-def test_umask_restored(tmp_path):
-    p = tmp_path / "config.toml"
-    prev = os.umask(0o022)
-    try:
-        cfg.save(cfg.Config(workspace=cfg.WorkspaceCfg(host="h", token="t")), p)
-    finally:
-        restored = os.umask(prev)
-    assert restored == 0o022
 
 
 def test_toml_writer_round_trips_through_tomllib():
     data = {
+        "bare-key_1": 1,
+        "needs quoting": 2,
         "ratio": 0.25,
+        "control": "bell\x07 return\r delete\x7f",
         "strings": {
             "quote": 'a "quoted" word',
             "backslash": "back\\slash \\n stays literal",
             "newline": "line one\nline two",
             "tab": "left\tright",
         },
-        "outer": {
-            "count": 3,
-            "inner": {"enabled": True, "names": ["a", "b c", 'd"e']},
-        },
-    }
-    assert tomllib.loads(cfg._toml_dumps(data)) == data
-
-
-def test_toml_writer_keys_dates_and_control_characters():
-    data = {
-        "bare-key_1": 1,
-        "needs quoting": 2,
-        "control": "bell\x07 return\r delete\x7f",
         "when": datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc),
         "local": datetime.datetime(2026, 1, 2, 3, 4, 5, 250000),
         "day": datetime.date(2026, 1, 2),
         "clock": datetime.time(3, 4, 5),
         "mixed": [1, 2.5, False, "x"],
         "rows": [{"name": "a"}, {"name": "b", "tags": ["x"]}],
+        "outer": {
+            "count": 3,
+            "inner": {"enabled": True, "names": ["a", "b c", 'd"e']},
+        },
         "table": {"dotted.name": {"x": 1}, "after": "scalar", "empty": {}},
     }
     text = cfg._toml_dumps(data)
@@ -184,59 +114,86 @@ def test_toml_writer_keys_dates_and_control_characters():
     assert text.index('after = "scalar"') < text.index('[table."dotted.name"]')
 
 
-def test_save_keeps_unknown_sections(tmp_path):
-    p = tmp_path / "config.toml"
-    p.write_text(
-        '[workspace]\nhost = "https://dbc-a.example"\ntoken = "token-a"\n\n'
-        '[plugins]\nenabled = true\n\n[plugins.colors]\naccent = "red"\n',
-        encoding="utf-8",
-    )
-    cfg.save(
-        cfg.Config(
-            workspace=cfg.WorkspaceCfg(host="https://dbc-b.example", token="token-b"),
-            ui=cfg.UiCfg(refresh_seconds=7),
+@pytest.mark.parametrize(
+    ("original", "ui", "saved"),
+    [
+        # A key at its default is left out: missing, it reads as that.
+        (None, cfg.UiCfg(refresh_seconds=5), {"ui": {"refresh_seconds": 5}}),
+        # Only the ui keys change; everything else stays as loaded.
+        (
+            '[workspace]\nhost = "https://dbc-a.example"\ntoken = "token-a"\n\n'
+            '[ui]\nrefresh_seconds = 10\nprod_host_patterns = ["prod"]\n'
+            'theme = "nord"\n\n'
+            '[plugins]\nenabled = true\n\n[plugins.colors]\naccent = "red"\n',
+            cfg.UiCfg(refresh_seconds=12, prod_host_patterns=["prod"]),
+            {
+                "workspace": {"host": "https://dbc-a.example", "token": "token-a"},
+                "ui": {
+                    "refresh_seconds": 12,
+                    "prod_host_patterns": ["prod"],
+                    "theme": "nord",
+                },
+                "plugins": {"enabled": True, "colors": {"accent": "red"}},
+            },
         ),
-        p,
-    )
-    assert tomllib.loads(p.read_text(encoding="utf-8")) == {
-        "workspace": {"host": "https://dbc-b.example", "token": "token-b"},
-        "ui": {"refresh_seconds": 7, "prod_host_patterns": []},
-        "plugins": {"enabled": True, "colors": {"accent": "red"}},
-    }
-
-
-def test_save_ui_creates_ui_only_file_with_mode_0600(tmp_path):
+    ],
+)
+def test_save_ui_merges_the_preferences_into_the_file(tmp_path, original, ui, saved):
     p = tmp_path / "nested" / "config.toml"
-    cfg.save_ui(cfg.UiCfg(refresh_seconds=5), p)
-    assert tomllib.loads(p.read_text(encoding="utf-8")) == {
-        "ui": {"refresh_seconds": 5, "prod_host_patterns": []}
-    }
+    if original is not None:
+        p.parent.mkdir()
+        p.write_text(original, encoding="utf-8")
+
+    cfg.save_ui(ui, p)
+
+    assert tomllib.loads(p.read_text(encoding="utf-8")) == saved
     assert stat.S_IMODE(p.stat().st_mode) == 0o600
 
 
-def test_resolve_env_credentials_keep_ui_from_config(monkeypatch, tmp_path):
-    monkeypatch.setenv("DATABRICKS_HOST", "https://dbc.example")
-    monkeypatch.setenv("DATABRICKS_TOKEN", "token-from-env")
-    p = tmp_path / "config.toml"
-    p.write_text(
-        '[ui]\nrefresh_seconds = 7\nprod_host_patterns = ["prod"]\n', encoding="utf-8"
-    )
-    resolved, source = cfg.resolve(cli_config=p)
-    assert resolved is not None
-    assert "env" in source
-    assert resolved.workspace.host == "https://dbc.example"
-    assert resolved.ui == cfg.UiCfg(refresh_seconds=7, prod_host_patterns=["prod"])
+INVALID_TOML = '[workspace\nhost = "https://dbc-a.example"\n'
 
-    without_file, _ = cfg.resolve(cli_config=tmp_path / "nope.toml")
-    assert without_file is not None
-    assert without_file.ui == cfg.UiCfg()
+
+@pytest.mark.parametrize(
+    ("original", "ui"),
+    [
+        # Nothing to save, and no file to keep it in.
+        (None, cfg.UiCfg()),
+        # Nothing changed, where a rewrite would drop the comment and the order.
+        (
+            "# edited by hand\n"
+            '[workspace]\ntoken = "token-a"\nhost = "https://dbc-a.example"\n\n'
+            "[ui]\nprod_host_patterns = []\nrefresh_seconds = 10\n"
+            'scope = "mine"\ntag_prefix = ""\ntag_user = ""\n',
+            cfg.UiCfg(),
+        ),
+        # An older version wrote it, without the newer keys.
+        ("[ui]\nprod_host_patterns = []\nrefresh_seconds = 10\n", cfg.UiCfg()),
+        (INVALID_TOML, cfg.UiCfg(refresh_seconds=11)),
+    ],
+)
+def test_save_ui_leaves_the_file_alone_without_a_change_to_save(
+    tmp_path, caplog, original, ui
+):
+    p = tmp_path / "config.toml"
+    if original is not None:
+        p.write_text(original, encoding="utf-8")
+
+    cfg.save_ui(ui, p)
+
+    assert (p.read_text(encoding="utf-8") if p.exists() else None) == original
+    assert ("not valid TOML" in caplog.text) is (original == INVALID_TOML)
 
 
 DATABRICKS_CFG = (
-    "[DEFAULT]\nhost = https://dbc-default.example\ntoken = token-default\n\n"
-    "[staging]\nhost = https://dbc-staging.example\ntoken = token-staging\n\n"
-    "[hostonly]\nhost = https://dbc-hostonly.example\n\n"
-    "[empty]\ncluster_id = 0512-abc\n"
+    b"[DEFAULT]\nhost = https://dbc-default.example\ntoken = token-default\n\n"
+    b"[staging]\nhost = https://dbc-staging.example\ntoken = token-staging\n\n"
+    b"[hostonly]\nhost = https://dbc-hostonly.example\n\n"
+    b"[empty]\ncluster_id = 0512-abc\n"
+)
+
+NOT_UTF8 = (
+    b"[staging]\nhost = https://dbc-staging.example\ntoken = token-staging\n"
+    b"note = caf\xe9\n"
 )
 
 
@@ -251,93 +208,53 @@ def _every_other_source(monkeypatch, tmp_path):
         encoding="utf-8",
     )
     dbx = tmp_path / "databrickscfg"
-    dbx.write_text(DATABRICKS_CFG, encoding="utf-8")
+    dbx.write_bytes(DATABRICKS_CFG)
     return toml, dbx
 
 
-def test_resolve_profile_wins_over_env_and_config(monkeypatch, tmp_path):
+@pytest.mark.parametrize("profile", ["staging", "DEFAULT"])
+def test_resolve_profile_wins_over_env_and_config(monkeypatch, tmp_path, profile):
     toml, dbx = _every_other_source(monkeypatch, tmp_path)
     resolved, source = cfg.resolve(
-        cli_config=toml, cli_databricks_cfg=dbx, profile="staging"
+        cli_config=toml, cli_databricks_cfg=dbx, profile=profile
     )
-    assert resolved is not None
-    assert resolved.workspace == cfg.WorkspaceCfg(
-        host="https://dbc-staging.example", token="token-staging"
+    name = profile.lower()
+    assert resolved == cfg.Config(
+        workspace=cfg.WorkspaceCfg(f"https://dbc-{name}.example", f"token-{name}"),
+        ui=cfg.UiCfg(refresh_seconds=7, prod_host_patterns=["prod"]),
     )
-    assert source == f"{dbx} [staging]"
-    assert resolved.ui == cfg.UiCfg(refresh_seconds=7, prod_host_patterns=["prod"])
-
-
-def test_resolve_explicit_default_profile_wins_over_env(monkeypatch, tmp_path):
-    toml, dbx = _every_other_source(monkeypatch, tmp_path)
-    resolved, source = cfg.resolve(
-        cli_config=toml, cli_databricks_cfg=dbx, profile="DEFAULT"
-    )
-    assert resolved is not None
-    assert resolved.workspace.host == "https://dbc-default.example"
-    assert source == f"{dbx} [DEFAULT]"
+    assert source == f"{dbx} [{profile}]"
 
 
 @pytest.mark.parametrize(
-    ("profile", "reason"),
+    ("content", "profile", "reason"),
     [
-        ("nope", "no such profile"),
+        (DATABRICKS_CFG, "nope", "no such profile"),
         # configparser would lend it the token of [DEFAULT]; the SDK does not.
-        ("hostonly", "profile has no token"),
-        ("empty", "profile has no host or token"),
+        (DATABRICKS_CFG, "hostonly", "profile has no token"),
+        (DATABRICKS_CFG, "empty", "profile has no host or token"),
+        (NOT_UTF8, "staging", "file could not be parsed"),
+        (
+            b"[staging]\nhost = https://dbc-staging.example\n",
+            "DEFAULT",
+            "no such profile",
+        ),
+        (None, "staging", "file not found"),
     ],
 )
 def test_resolve_unusable_profile_explains_and_falls_back_to_nothing(
-    monkeypatch, tmp_path, profile, reason
+    monkeypatch, tmp_path, content, profile, reason
 ):
     toml, dbx = _every_other_source(monkeypatch, tmp_path)
+    if content is None:
+        dbx.unlink()
+    else:
+        dbx.write_bytes(content)
     resolved, source = cfg.resolve(
         cli_config=toml, cli_databricks_cfg=dbx, profile=profile
     )
     assert resolved is None
     assert source == f"cannot use profile {profile!r} from {dbx}: {reason}"
-
-
-def test_resolve_profile_with_missing_cfg_file_or_default_section(
-    monkeypatch, tmp_path
-):
-    toml, dbx = _every_other_source(monkeypatch, tmp_path)
-    missing = tmp_path / "nope.cfg"
-    resolved, source = cfg.resolve(
-        cli_config=toml, cli_databricks_cfg=missing, profile="staging"
-    )
-    assert resolved is None
-    assert source == f"cannot use profile 'staging' from {missing}: file not found"
-
-    dbx.write_text("[staging]\nhost = https://dbc-staging.example\n")
-    resolved, source = cfg.resolve(
-        cli_config=toml, cli_databricks_cfg=dbx, profile="DEFAULT"
-    )
-    assert resolved is None
-    assert source == f"cannot use profile 'DEFAULT' from {dbx}: no such profile"
-
-
-def test_resolve_databricks_cfg_that_is_not_utf8_is_unusable_not_an_error(tmp_path):
-    toml = tmp_path / "config.toml"
-    toml.write_text("[ui]\nrefresh_seconds = 7\n", encoding="utf-8")
-    dbx = tmp_path / "databrickscfg"
-    dbx.write_bytes(
-        b"[DEFAULT]\nhost = https://dbc-default.example\ntoken = token-default\n\n"
-        b"[staging]\nhost = https://dbc-staging.example\ntoken = token-staging\n"
-        b"note = caf\xe9\n"
-    )
-
-    resolved, source = cfg.resolve(
-        cli_config=toml, cli_databricks_cfg=dbx, profile="staging"
-    )
-    assert resolved is None
-    assert source == (
-        f"cannot use profile 'staging' from {dbx}: file could not be parsed"
-    )
-
-    resolved, source = cfg.resolve(cli_config=toml, cli_databricks_cfg=dbx)
-    assert resolved is None
-    assert source == "none, first-run setup required"
 
 
 def test_resolve_without_profile_keeps_the_usual_order(monkeypatch, tmp_path):
@@ -346,6 +263,8 @@ def test_resolve_without_profile_keeps_the_usual_order(monkeypatch, tmp_path):
     assert resolved is not None
     assert resolved.workspace.host == "https://dbc-env.example"
     assert "env" in source
+    # The ui settings come from config.toml whoever has the credentials.
+    assert resolved.ui == cfg.UiCfg(refresh_seconds=7, prod_host_patterns=["prod"])
 
     monkeypatch.delenv("DATABRICKS_HOST")
     resolved, source = cfg.resolve(cli_config=toml, cli_databricks_cfg=dbx)
@@ -358,3 +277,10 @@ def test_resolve_without_profile_keeps_the_usual_order(monkeypatch, tmp_path):
     assert resolved is not None
     assert resolved.workspace.host == "https://dbc-default.example"
     assert source == f"{dbx} [DEFAULT]"
+    assert resolved.ui == cfg.UiCfg()
+
+    # A cfg file that cannot be parsed is no source, and no error either.
+    dbx.write_bytes(NOT_UTF8)
+    resolved, source = cfg.resolve(cli_config=toml, cli_databricks_cfg=dbx)
+    assert resolved is None
+    assert source == "none, first-run setup required"

@@ -1,0 +1,283 @@
+"""Test doubles the test modules share: rows, a client, the app, the CLI, the SDK."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+import subprocess
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+from textual.app import App
+from textual.content import Content
+from textual.widgets import DataTable, RichLog
+
+from bricktop import config as cfg
+from bricktop.app import BricktopApp
+from bricktop.services import databricks as databricks_mod
+from bricktop.services.databricks import (
+    ClusterEventRow,
+    ClusterRow,
+    DatabricksClient,
+    RunRow,
+)
+from bricktop.services.runs import RunsResult
+from bricktop.widgets.table_pane import TablePane
+
+ME = "me@example.com"
+OTHER = "other@example.com"
+HOST = "https://dbc.example"
+TOKEN = "token-from-env"
+SECOND_MS = 1000
+MINUTE_MS = 60 * SECOND_MS
+HOUR_MS = 60 * MINUTE_MS
+DAY_MS = 24 * HOUR_MS
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def cluster_row(
+    cluster_id: str = "0512-abc",
+    name: str = "eng-shared",
+    state: str = "RUNNING",
+    **fields: Any,
+) -> ClusterRow:
+    """A cluster row with plain values; fields set the others."""
+    values: dict[str, Any] = {
+        "workers": 2,
+        "min_workers": None,
+        "max_workers": None,
+        "dbr": "14.3.x-scala2.12",
+        "node_type": "i3.xlarge",
+        "creator": ME,
+        "start_time_ms": None,
+        "last_restarted_ms": None,
+        "last_activity_ms": None,
+        "source": "UI",
+        "raw": None,
+        **fields,
+    }
+    return ClusterRow(cluster_id=cluster_id, name=name, state=state, **values)
+
+
+def run_row(
+    run_id: int = 884213,
+    lifecycle_state: str = "RUNNING",
+    result_state: str = "",
+    **fields: Any,
+) -> RunRow:
+    """A run row with plain values; fields set the others."""
+    values: dict[str, Any] = {
+        "job_id": 42,
+        "run_name": "nightly-etl",
+        "start_time_ms": None,
+        "end_time_ms": None,
+        "setup_ms": 0,
+        "execution_ms": 0,
+        "cleanup_ms": 0,
+        "cluster_id": "0512-abc",
+        "trigger": "PERIODIC",
+        "run_page_url": f"{HOST}/#job/42/run/{run_id}",
+        "creator": ME,
+        "raw": None,
+        **fields,
+    }
+    values.setdefault("job_name", values["run_name"])
+    return RunRow(
+        run_id=run_id,
+        lifecycle_state=lifecycle_state,
+        result_state=result_state,
+        **values,
+    )
+
+
+def sample_clusters() -> list[ClusterRow]:
+    """A running cluster with eight workers, and a terminated one."""
+    now = now_ms()
+    running = cluster_row(
+        workers=8,
+        min_workers=2,
+        max_workers=16,
+        start_time_ms=now - 4 * HOUR_MS,
+        last_activity_ms=now - MINUTE_MS,
+    )
+    return [running, cluster_row("0512-def", "ml-train", "TERMINATED", workers=0)]
+
+
+def sample_runs() -> list[RunRow]:
+    """One run, started half an hour ago and still running."""
+    return [run_row(start_time_ms=now_ms() - 34 * MINUTE_MS)]
+
+
+class StubClient:
+    """Stands in for a client: it lists the rows it holds, at once.
+
+    A fetch waits while answering is cleared, raises what errors holds under
+    its name, and is recorded in calls. The scan of the window lists every
+    run, records the window it was given, and then waits while scanning is
+    cleared. The list of the active runs is marked as cut off when truncated
+    is set. fetch_run answers from finished. Every cluster has the events in
+    events.
+    """
+
+    def __init__(
+        self,
+        clusters: list[ClusterRow] | None = None,
+        runs: list[RunRow] | None = None,
+        host: str = HOST,
+        me: str = ME,
+    ) -> None:
+        self.host = host
+        self.user = me
+        self.clusters = sample_clusters() if clusters is None else clusters
+        self.runs = sample_runs() if runs is None else runs
+        self.truncated = False
+        self.events: list[ClusterEventRow] = []
+        self.finished: dict[int, RunRow] = {}
+        self.errors: dict[str, Exception] = {}
+        self.calls: list[str] = []
+        self.windows: list[int] = []
+        self.lookups: list[int] = []
+        self.event_requests: list[str] = []
+        self.answering = threading.Event()
+        self.answering.set()
+        self.scanning = threading.Event()
+        self.scanning.set()
+
+    def _answer(self, name: str) -> None:
+        # Bounded, so a fetch nobody lets through cannot hang the test run.
+        self.answering.wait(10)
+        self.calls.append(name)
+        if name in self.errors:
+            raise self.errors[name]
+
+    def me(self) -> str:
+        self._answer("me")
+        return self.user
+
+    def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
+        self._answer("fetch_all_purpose_clusters")
+        return list(self.clusters)
+
+    def fetch_active_runs(self) -> RunsResult:
+        self._answer("fetch_active_runs")
+        return RunsResult([r for r in self.runs if r.is_active], self.truncated)
+
+    def fetch_recent_runs(self, window_ms: int) -> RunsResult:
+        self._answer("fetch_recent_runs")
+        self.windows.append(window_ms)
+        self.scanning.wait(10)
+        return RunsResult(list(self.runs))
+
+    def fetch_run(self, run_id: int) -> RunRow | None:
+        self.lookups.append(run_id)
+        return self.finished.get(run_id)
+
+    def fetch_cluster_events(
+        self, cluster_id: str, limit: int = 20
+    ) -> list[ClusterEventRow]:
+        self.event_requests.append(cluster_id)
+        return [dataclasses.replace(e, cluster_id=cluster_id) for e in self.events]
+
+
+def make_app(
+    client: Any = None,
+    *,
+    host: str = HOST,
+    config_path: Path | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    **ui: Any,
+) -> BricktopApp:
+    """The app over client, or over what client builds when it is a factory.
+
+    The refresh interval is a minute, which keeps the refresh tick out of a test.
+    clock is what the app ages its scan of the run window by.
+    """
+    client = StubClient() if client is None else client
+    factory = client if callable(client) else (lambda **_: client)
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host=host, token=TOKEN),
+        ui=cfg.UiCfg(**{"refresh_seconds": 60, **ui}),
+    )
+    return BricktopApp(
+        config=config, client_factory=factory, config_path=config_path, clock=clock
+    )
+
+
+async def eventually(condition: Callable[[], object], timeout: float = 5.0) -> None:
+    """Let the app run until condition holds; fail if it never does."""
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out waiting for the app"
+        await asyncio.sleep(0.01)
+
+
+async def settled(app: App) -> None:
+    """Wait until every worker of app has finished, so its result is applied.
+
+    A thread worker hands its result over with call_from_thread, which waits
+    for the main thread to apply it.
+    """
+    await eventually(lambda: not app.workers)
+
+
+def feed_lines(app: App, pane: str = "#activity") -> list[str]:
+    """The lines of the activity feed in pane, without their "HH:MM:SS " stamp."""
+    log = app.query_one(f"{pane} #activity-log", RichLog)
+    return [line.text[9:] for line in log.lines]
+
+
+def toasts(app: App) -> list[str]:
+    return [str(toast.render()) for toast in app.query("Toast")]
+
+
+def table_text(table: DataTable) -> str:
+    """The lines of table as the screen shows them."""
+    return "\n".join(table.render_line(y).text for y in range(table.size.height))
+
+
+def panel(pane: TablePane, row: Any) -> list[Content]:
+    """The lines the detail panel of pane shows for row."""
+    return Content.from_markup(pane.render_detail(row)).split("\n")
+
+
+class FakeCli:
+    """Stands in for the databricks CLI that subprocess.run would start.
+
+    It prints answer(argv) as JSON. An exception as the answer makes it exit 1
+    with the exception on stderr. Each argv and environment is recorded.
+    """
+
+    def __init__(self, monkeypatch, answer: Callable[[list[str]], Any]) -> None:
+        self.answer = answer
+        self.commands: list[list[str]] = []
+        self.envs: list[dict[str, str]] = []
+        monkeypatch.setattr(subprocess, "run", self._run)
+
+    def _run(self, cmd: list[str], **kwargs: Any) -> SimpleNamespace:
+        self.commands.append(cmd)
+        self.envs.append(kwargs["env"])
+        output = self.answer(cmd)
+        if isinstance(output, Exception):
+            return SimpleNamespace(stdout="", stderr=str(output), returncode=1)
+        return SimpleNamespace(stdout=json.dumps(output), stderr="", returncode=0)
+
+
+def sdk_client(monkeypatch, **workspace: Any) -> DatabricksClient:
+    """A DatabricksClient over a stand-in workspace that has only the given parts.
+
+    Nothing can leave it: asking for a part it lacks fails the test.
+    """
+    workspace.setdefault("config", SimpleNamespace(host=HOST, workspace_id=None))
+    monkeypatch.setattr(databricks_mod, "Config", lambda **kwargs: kwargs)
+    monkeypatch.setattr(
+        databricks_mod, "WorkspaceClient", lambda config: SimpleNamespace(**workspace)
+    )
+    return DatabricksClient()

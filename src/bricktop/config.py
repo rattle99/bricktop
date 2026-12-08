@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import configparser
 import logging
+import math
 import os
 import re
 import tomllib
@@ -26,12 +27,17 @@ from pathlib import Path
 from typing import Any
 
 from bricktop import paths
+from bricktop.scope import SCOPES
 
 log = logging.getLogger(__name__)
 
 DEFAULT_REFRESH_SECONDS = 10
 MIN_REFRESH_SECONDS = 2
 MAX_REFRESH_SECONDS = 60
+
+DEFAULT_RUN_WINDOW_HOURS = 72
+MIN_RUN_WINDOW_HOURS = 1
+MAX_RUN_WINDOW_HOURS = 168
 
 
 @dataclass
@@ -44,6 +50,12 @@ class WorkspaceCfg:
 class UiCfg:
     refresh_seconds: int = DEFAULT_REFRESH_SECONDS
     prod_host_patterns: list[str] = field(default_factory=list)
+    scope: str = "mine"
+    # What the tagged scope goes by: a name prefix, a creator, or both.
+    tag_prefix: str = ""
+    tag_user: str = ""
+    # How far back the Runs tab looks for runs that started.
+    run_window_hours: int = DEFAULT_RUN_WINDOW_HOURS
 
 
 @dataclass
@@ -121,6 +133,15 @@ def _toml_dumps(data: dict) -> str:
     return "\n\n".join(blocks) + "\n" if blocks else ""
 
 
+def _run_window_hours(value: Any) -> int:
+    """value clamped to the allowed hours; the default when it is not a number."""
+    # A TOML boolean is an int to Python, and nan is a float.
+    number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if not number or math.isnan(value):
+        return DEFAULT_RUN_WINDOW_HOURS
+    return int(max(MIN_RUN_WINDOW_HOURS, min(MAX_RUN_WINDOW_HOURS, value)))
+
+
 def load(path: Path | None = None) -> Config | None:
     """Load bricktop's own config from TOML. Returns None if missing."""
     p = path or paths.CONFIG_FILE
@@ -132,6 +153,11 @@ def load(path: Path | None = None) -> Config | None:
     ui = data.get("ui", {}) or {}
     refresh = int(ui.get("refresh_seconds", DEFAULT_REFRESH_SECONDS))
     refresh = max(MIN_REFRESH_SECONDS, min(MAX_REFRESH_SECONDS, refresh))
+    tag_prefix = str(ui.get("tag_prefix", ""))
+    tag_user = str(ui.get("tag_user", ""))
+    scope = ui.get("scope", "mine")
+    if scope not in SCOPES or (scope == "tagged" and not (tag_prefix or tag_user)):
+        scope = "mine"
     return Config(
         workspace=WorkspaceCfg(
             host=str(ws.get("host", "")),
@@ -140,6 +166,10 @@ def load(path: Path | None = None) -> Config | None:
         ui=UiCfg(
             refresh_seconds=refresh,
             prod_host_patterns=list(ui.get("prod_host_patterns", []) or []),
+            scope=scope,
+            tag_prefix=tag_prefix,
+            tag_user=tag_user,
+            run_window_hours=_run_window_hours(ui.get("run_window_hours")),
         ),
     )
 
@@ -193,7 +223,13 @@ def save_ui(ui: UiCfg, path: Path | None = None) -> None:
         return
     data = dict(existing or {})
     stored_ui = data.get("ui")
-    data["ui"] = {**(stored_ui if isinstance(stored_ui, dict) else {}), **asdict(ui)}
+    stored = stored_ui if isinstance(stored_ui, dict) else {}
+    defaults = asdict(UiCfg())
+    # A key the file lacks reads as its default, so it is only added once it
+    # differs: a file an older version wrote stays as it is.
+    values = {k: v for k, v in asdict(ui).items() if k in stored or v != defaults[k]}
+    if values or "ui" in data:
+        data["ui"] = {**stored, **values}
     if data == existing:
         return
     _write(p, data)

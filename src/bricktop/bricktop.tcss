@@ -34,10 +34,14 @@ Screen {
     width: 1fr;
     height: 1;
     content-align: left middle;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
 }
 
-#header-spacer {
-    width: 1fr;
+#header-scope {
+    width: auto;
+    height: 1;
+    padding-left: 2;
 }
 
 #header-row Button {
@@ -113,26 +117,31 @@ TabPane {
     padding: 0;
 }
 
-/* Clusters / Jobs panes */
+/* Clusters / Runs panes */
 
 .clusters-pane,
-.jobs-pane {
+.runs-pane {
     height: 1fr;
 }
 
 #clusters-table-wrap,
-#jobs-table-wrap {
+#runs-table-wrap {
     width: 7fr;
     height: 1fr;
 }
 
 #clusters-detail,
-#jobs-detail {
+#runs-detail {
     width: 3fr;
     height: 1fr;
     border: round $primary;
     padding: 1 2;
     margin: 0 0 0 1;
+}
+
+#runs-truncated {
+    height: 1;
+    padding: 0 1;
 }
 
 DataTable {
@@ -141,6 +150,19 @@ DataTable {
 
 DataTable > .datatable--header {
     text-style: bold;
+}
+
+/* A table without rows: the header, then the line that says why */
+
+DataTable.empty {
+    height: auto;
+    overflow-x: hidden;
+}
+
+.empty-state {
+    height: 1fr;
+    padding: 0 1;
+    text-style: dim;
 }
 
 /* Dashboard grid */
@@ -190,6 +212,51 @@ DataTable > .datatable--header {
 #activity-log {
     height: 1fr;
     background: $surface;
+}
+
+/* Narrow and short screens (the breakpoints in app.py) */
+
+Screen.narrow #stat-row,
+Screen.narrow .stat-card {
+    height: 4;
+}
+
+Screen.narrow .stat-card Sparkline {
+    display: none;
+}
+
+Screen.narrow .clusters-pane,
+Screen.narrow .runs-pane {
+    layout: vertical;
+}
+
+Screen.narrow #clusters-table-wrap,
+Screen.narrow #runs-table-wrap {
+    width: 1fr;
+}
+
+Screen.narrow #clusters-detail,
+Screen.narrow #runs-detail {
+    width: 1fr;
+    height: 40%;
+    padding: 0 1;
+    margin: 0;
+}
+
+Screen.narrow .dashboard-pane {
+    grid-size: 1;
+    grid-columns: 1fr;
+    grid-rows: 1fr;
+}
+
+Screen.narrow #dash-activity {
+    column-span: 1;
+}
+
+Screen.short #stat-row,
+Screen.short #clusters-detail,
+Screen.short #runs-detail {
+    display: none;
 }
 
 /* Config modal */
