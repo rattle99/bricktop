@@ -31,7 +31,7 @@ from databricks.sdk.service.compute import (
 )
 from databricks.sdk.service.jobs import BaseRun, Run, RunLifeCycleState, RunResultState
 
-from bricktop.services.runs import MAX_RUNS_SCANNED, RunsResult, merge_runs
+from bricktop.services.runs import MAX_RUNS_SCANNED, RunsResult
 
 log = logging.getLogger(__name__)
 
@@ -310,11 +310,13 @@ class DatabricksClient:
                 return
             query = {**query, "page_token": token}
 
-    def fetch_runs(self, window_ms: int) -> RunsResult:
+    def fetch_active_runs(self) -> RunsResult:
+        return RunsResult(*self._scan_runs(active_only=True))
+
+    def fetch_recent_runs(self, window_ms: int) -> RunsResult:
+        """The runs started in the last window_ms, in whatever state."""
         now_ms = int(time.time() * 1000)
-        active, active_cut = self._scan_runs(active_only=True)
-        window, window_cut = self._scan_runs(start_time_from=now_ms - window_ms)
-        return RunsResult(merge_runs(window, active), active_cut or window_cut)
+        return RunsResult(*self._scan_runs(start_time_from=now_ms - window_ms))
 
     def _scan_runs(self, **query: Any) -> tuple[list[RunRow], bool]:
         """The first MAX_RUNS_SCANNED runs of one query, and whether it was cut off."""

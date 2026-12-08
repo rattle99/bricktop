@@ -1,11 +1,14 @@
 """The runs fetch shared by the SDK and CLI transports.
 
-The Jobs API cannot filter runs by user, so a fetch reads two bounded lists,
+The Jobs API cannot filter runs by user, so a client reads two bounded lists,
 the active runs and the runs started inside a time window, whoever created
-them. merge_runs joins the two into the rows of a RunsResult, and the caller
-keeps the rows it wants to show.
+them, each as a RunsResult. Finished runs do not change, so the caller scans
+the window less often than it reads the active runs. combine_runs joins the
+scan it holds with a newer list of the active runs, and the caller keeps the
+rows it wants to show.
 
-A run that started before the window is in neither list once it finishes.
+A run that started before the window is in neither list once it finishes, and
+a run that finished after the scan is left out of the combined rows.
 RunTracker asks for such a run by id, so what it returns contains:
 
 - the rows it was given,
@@ -34,7 +37,7 @@ log = logging.getLogger(__name__)
 DEFAULT_RUN_WINDOW_MS = 72 * 60 * 60 * 1000
 
 # Per query. A busy workspace can start more runs than this inside the window,
-# and reading them all on every refresh tick is what the cap is there to stop.
+# and reading them all on a refresh tick is what the cap is there to stop.
 MAX_RUNS_SCANNED = 500
 
 # Per settle. Each lookup is a request of its own on the refresh tick.
@@ -43,6 +46,9 @@ MAX_RUN_LOOKUPS = 20
 # In a row, for one run. A lookup that keeps failing, as for a run the user
 # may no longer read, would otherwise be repeated on every tick.
 MAX_LOOKUP_FAILURES = 3
+
+# The states the active-only listing holds; a run in any other is never on it.
+ACTIVE_ONLY_STATES = frozenset({"QUEUED", "PENDING", "RUNNING", "TERMINATING"})
 
 
 @dataclass(frozen=True)
@@ -70,6 +76,26 @@ def merge_runs(window: Iterable[RunRow], active: Iterable[RunRow]) -> list[RunRo
         key=lambda r: (r.start_time_ms is not None, r.start_time_ms or 0, r.run_id),
         reverse=True,
     )
+
+
+def combine_runs(window: RunsResult, active: RunsResult) -> RunsResult:
+    """A scan of the window joined with a list of the active runs read after it.
+
+    A run the scan has in one of ACTIVE_ONLY_STATES that the list lacks has
+    left them since, so the row of the scan is stale and left out; RunTracker
+    looks such a run up. A list that was cut off proves no such thing, so
+    every row is kept then.
+    """
+    rows = window.rows
+    if not active.truncated:
+        listed = {r.run_id for r in active.rows}
+        rows = [
+            r
+            for r in rows
+            if r.lifecycle_state not in ACTIVE_ONLY_STATES or r.run_id in listed
+        ]
+    truncated = window.truncated or active.truncated
+    return RunsResult(merge_runs(rows, active.rows), truncated)
 
 
 class RunTracker:

@@ -191,7 +191,7 @@ def test_auto_permission_denied_on_one_resource_stays_on_sdk(monkeypatch, cli_co
     assert c.active_transport == "sdk"
     assert sdk.calls == ["fetch_all_purpose_clusters", "me"]
 
-    assert c.fetch_runs() == []
+    assert c.fetch_active_runs() == []
     with pytest.raises(PermissionDenied):
         c.fetch_all_purpose_clusters()
 
@@ -199,7 +199,7 @@ def test_auto_permission_denied_on_one_resource_stays_on_sdk(monkeypatch, cli_co
     assert sdk.calls == [
         "fetch_all_purpose_clusters",
         "me",
-        "fetch_runs",
+        "fetch_active_runs",
         "fetch_all_purpose_clusters",
     ]
     assert c.active_transport == "sdk"
@@ -385,7 +385,7 @@ def test_auto_sdk_success_during_a_failing_probe_prevents_the_switch(
     thread = threading.Thread(target=worker)
     thread.start()
     assert probing.wait(timeout=5)
-    assert c.fetch_runs() == []
+    assert c.fetch_active_runs() == []
     release.set()
     thread.join()
 
@@ -406,11 +406,12 @@ def test_protocol_names_the_calls_the_app_makes():
     assert {
         "me",
         "fetch_all_purpose_clusters",
-        "fetch_runs",
+        "fetch_active_runs",
+        "fetch_recent_runs",
         "fetch_run",
         "fetch_cluster_events",
     } <= set(PROTOCOL_METHODS)
-    assert list(inspect.signature(Client.fetch_runs).parameters) == [
+    assert list(inspect.signature(Client.fetch_recent_runs).parameters) == [
         "self",
         "window_ms",
     ]
@@ -444,18 +445,18 @@ def test_auto_forwards_every_protocol_method_with_its_arguments(
     assert cli_commands == []
 
 
-def test_auto_fetch_runs_hands_the_window_to_either_transport(
+def test_auto_fetch_recent_runs_hands_the_window_to_either_transport(
     monkeypatch, cli_commands
 ):
-    sdk = _FakeSdk(fetch_runs=TimeoutError)
+    sdk = _FakeSdk(fetch_recent_runs=TimeoutError)
     # Switching needs no one to tell.
     c = _auto_over(monkeypatch, sdk)
 
-    rows = c.fetch_runs(DEFAULT_RUN_WINDOW_MS).rows
+    rows = c.fetch_recent_runs(DEFAULT_RUN_WINDOW_MS).rows
 
     assert [r.run_id for r in rows] == [884213]
     assert sdk.passed == [((DEFAULT_RUN_WINDOW_MS,), {})]
-    assert cli_commands == [["jobs", "list-runs"], ["jobs", "list-runs"]]
+    assert cli_commands == [["jobs", "list-runs"]]
 
 
 def test_auto_call_the_transport_lacks_raises_and_stays_on_sdk(

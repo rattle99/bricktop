@@ -119,9 +119,12 @@ def sample_runs() -> list[RunRow]:
 class StubClient:
     """Stands in for a client: it lists the rows it holds, at once.
 
-    A fetch waits while answering is cleared, and raises what errors holds
-    under its name. fetch_run answers from finished. Every cluster has the
-    events in events.
+    A fetch waits while answering is cleared, raises what errors holds under
+    its name, and is recorded in calls. The scan of the window lists every
+    run, records the window it was given, and then waits while scanning is
+    cleared. The list of the active runs is marked as cut off when truncated
+    is set. fetch_run answers from finished. Every cluster has the events in
+    events.
     """
 
     def __init__(
@@ -139,14 +142,19 @@ class StubClient:
         self.events: list[ClusterEventRow] = []
         self.finished: dict[int, RunRow] = {}
         self.errors: dict[str, Exception] = {}
+        self.calls: list[str] = []
+        self.windows: list[int] = []
         self.lookups: list[int] = []
         self.event_requests: list[str] = []
         self.answering = threading.Event()
         self.answering.set()
+        self.scanning = threading.Event()
+        self.scanning.set()
 
     def _answer(self, name: str) -> None:
         # Bounded, so a fetch nobody lets through cannot hang the test run.
         self.answering.wait(10)
+        self.calls.append(name)
         if name in self.errors:
             raise self.errors[name]
 
@@ -158,9 +166,15 @@ class StubClient:
         self._answer("fetch_all_purpose_clusters")
         return list(self.clusters)
 
-    def fetch_runs(self, window_ms: int) -> RunsResult:
-        self._answer("fetch_runs")
-        return RunsResult(list(self.runs), self.truncated)
+    def fetch_active_runs(self) -> RunsResult:
+        self._answer("fetch_active_runs")
+        return RunsResult([r for r in self.runs if r.is_active], self.truncated)
+
+    def fetch_recent_runs(self, window_ms: int) -> RunsResult:
+        self._answer("fetch_recent_runs")
+        self.windows.append(window_ms)
+        self.scanning.wait(10)
+        return RunsResult(list(self.runs))
 
     def fetch_run(self, run_id: int) -> RunRow | None:
         self.lookups.append(run_id)
@@ -178,11 +192,13 @@ def make_app(
     *,
     host: str = HOST,
     config_path: Path | None = None,
+    clock: Callable[[], float] = time.monotonic,
     **ui: Any,
 ) -> BricktopApp:
     """The app over client, or over what client builds when it is a factory.
 
     The refresh interval is a minute, which keeps the refresh tick out of a test.
+    clock is what the app ages its scan of the run window by.
     """
     client = StubClient() if client is None else client
     factory = client if callable(client) else (lambda **_: client)
@@ -190,7 +206,9 @@ def make_app(
         workspace=cfg.WorkspaceCfg(host=host, token=TOKEN),
         ui=cfg.UiCfg(**{"refresh_seconds": 60, **ui}),
     )
-    return BricktopApp(config=config, client_factory=factory, config_path=config_path)
+    return BricktopApp(
+        config=config, client_factory=factory, config_path=config_path, clock=clock
+    )
 
 
 async def eventually(condition: Callable[[], object], timeout: float = 5.0) -> None:

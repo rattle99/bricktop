@@ -143,8 +143,9 @@ CLUSTER_ROW = {
 
 @pytest.mark.parametrize("wrapped", [True, False])
 def test_run_row_is_the_same_on_both_transports(monkeypatch, wrapped):
-    cli_rows = _cli_client(monkeypatch, wrapped).fetch_runs(DEFAULT_RUN_WINDOW_MS).rows
-    sdk_rows = _sdk_client(monkeypatch).fetch_runs(DEFAULT_RUN_WINDOW_MS).rows
+    window_ms = DEFAULT_RUN_WINDOW_MS
+    cli_rows = _cli_client(monkeypatch, wrapped).fetch_recent_runs(window_ms).rows
+    sdk_rows = _sdk_client(monkeypatch).fetch_recent_runs(window_ms).rows
     mapped = to_run_row(BaseRun.from_dict(RUN))
 
     assert [_fields(r) for r in cli_rows] == [_fields(mapped)]
@@ -344,8 +345,8 @@ def test_run_state_message_queue_reason_and_status_reach_the_row(
     run = {**RUN, **fields}
     window_ms = DEFAULT_RUN_WINDOW_MS
 
-    cli_rows = _cli_client(monkeypatch, runs=[run]).fetch_runs(window_ms).rows
-    sdk_rows = _sdk_client(monkeypatch, runs=[run]).fetch_runs(window_ms).rows
+    cli_rows = _cli_client(monkeypatch, runs=[run]).fetch_recent_runs(window_ms).rows
+    sdk_rows = _sdk_client(monkeypatch, runs=[run]).fetch_recent_runs(window_ms).rows
     mapped = to_run_row(BaseRun.from_dict(run))
 
     assert [_fields(r) for r in cli_rows] == [_fields(mapped)]

@@ -23,6 +23,7 @@ from bricktop.services.runs import (
     MAX_RUNS_SCANNED,
     RunsResult,
     RunTracker,
+    combine_runs,
     merge_runs,
 )
 from tests.helpers import DAY_MS, HOUR_MS, ME, OTHER, FakeCli, sdk_client
@@ -313,6 +314,37 @@ def test_tracker_slow_lookup_does_not_hold_up_an_overlapping_call():
     assert quick.calls == [7]
 
 
+@pytest.mark.parametrize(
+    ("state", "cut_off", "kept"),
+    [
+        ("RUNNING", False, False),
+        ("RUNNING", True, True),
+        ("BLOCKED", False, True),
+        ("WAITING_FOR_RETRY", False, True),
+    ],
+    ids=["whole list", "cut off", "blocked", "waiting for retry"],
+)
+def test_scan_row_the_active_list_should_have_but_lacks_is_looked_up_once(
+    state, cut_off, kept
+):
+    tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
+    held, older = _row(7, NOW - HOUR_MS, state), _row(1, NOW - 2 * HOUR_MS)
+    finished = dataclasses.replace(held, lifecycle_state="TERMINATED")
+    scan = RunsResult([held, older])
+    lookup = _Lookup({7: finished})
+    tracker.settle(scan.rows, lookup, NOW)
+
+    # The scan is held while the run ends. A list that was cut off may only
+    # have missed it, and a run in another active state is never on the
+    # list, so the row of the scan stays as it is.
+    for now in (NOW + 10_000, NOW + 20_000):
+        result = combine_runs(scan, RunsResult([], cut_off))
+        rows = tracker.settle(result.rows, lookup, now)
+
+        assert rows == [held if kept else finished, older]
+    assert lookup.calls == ([] if kept else [7])
+
+
 class _FakeJobs:
     """Stand-in for WorkspaceClient.jobs: one listing per query, calls recorded."""
 
@@ -364,7 +396,7 @@ def _cli_client(
 
 @pytest.fixture(params=["sdk", "cli"])
 def fetch(request, monkeypatch) -> Callable[..., RunsResult]:
-    """fetch_runs on one transport, given what each of its queries lists."""
+    """Both queries of one transport combined, given what each of them lists."""
 
     def _fetch(*, active: list[Run], window: list[Run]) -> RunsResult:
         client: Client
@@ -372,7 +404,8 @@ def fetch(request, monkeypatch) -> Callable[..., RunsResult]:
             client = sdk_client(monkeypatch, jobs=_FakeJobs(active, window))
         else:
             client, _ = _cli_client(monkeypatch, active, window)
-        return client.fetch_runs(DEFAULT_RUN_WINDOW_MS)
+        scan = client.fetch_recent_runs(DEFAULT_RUN_WINDOW_MS)
+        return combine_runs(scan, client.fetch_active_runs())
 
     return _fetch
 
@@ -429,7 +462,9 @@ def test_each_transport_asks_for_active_runs_and_for_the_given_window(monkeypatc
     window_ms = 5 * HOUR_MS
 
     before = int(time.time() * 1000)
-    assert sdk.fetch_runs(window_ms) == cli.fetch_runs(window_ms) == RunsResult([])
+    for client in (sdk, cli):
+        assert client.fetch_active_runs() == RunsResult([])
+        assert client.fetch_recent_runs(window_ms) == RunsResult([])
     after = int(time.time() * 1000)
 
     active_call, window_call = jobs.calls
@@ -453,11 +488,14 @@ def _full_listing(first_id: int) -> Iterator[Run]:
 
 def test_sdk_reads_no_further_than_the_cap_on_either_query(monkeypatch):
     jobs = _FakeJobs(active=_full_listing(1000), window=_full_listing(5000))
+    client = sdk_client(monkeypatch, jobs=jobs)
 
-    result = sdk_client(monkeypatch, jobs=jobs).fetch_runs(DEFAULT_RUN_WINDOW_MS)
-
-    assert len(result.rows) == 2 * MAX_RUNS_SCANNED
-    assert result.truncated
+    for result in (
+        client.fetch_active_runs(),
+        client.fetch_recent_runs(DEFAULT_RUN_WINDOW_MS),
+    ):
+        assert len(result.rows) == MAX_RUNS_SCANNED
+        assert result.truncated
 
 
 def test_cli_answer_longer_than_the_cap_is_cut_to_it(monkeypatch):
@@ -466,11 +504,14 @@ def test_cli_answer_longer_than_the_cap_is_cut_to_it(monkeypatch):
 
     client, _ = _cli_client(monkeypatch, active=listing(1000), window=listing(5000))
 
-    result = client.fetch_runs(DEFAULT_RUN_WINDOW_MS)
+    rows = [
+        *client.fetch_active_runs().rows,
+        *client.fetch_recent_runs(DEFAULT_RUN_WINDOW_MS).rows,
+    ]
 
     past_the_cap = {1000 + MAX_RUNS_SCANNED, 5000 + MAX_RUNS_SCANNED}
-    assert len(result.rows) == 2 * MAX_RUNS_SCANNED
-    assert past_the_cap.isdisjoint(r.run_id for r in result.rows)
+    assert len(rows) == 2 * MAX_RUNS_SCANNED
+    assert past_the_cap.isdisjoint(r.run_id for r in rows)
 
 
 def _ended_run() -> Run:

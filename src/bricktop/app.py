@@ -7,6 +7,7 @@ import dataclasses
 import logging
 import os
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -34,7 +35,7 @@ from bricktop.screens.config import ConfigScreen
 from bricktop.screens.help import HelpScreen
 from bricktop.services.databricks import ClusterRow, RunRow
 from bricktop.services.protocol import Client
-from bricktop.services.runs import RunsResult, RunTracker
+from bricktop.services.runs import RunsResult, RunTracker, combine_runs
 from bricktop.widgets.activity_pane import ActivityPane
 from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.dashboard import DashboardPane
@@ -47,6 +48,12 @@ from bricktop.widgets.table_pane import TablePane
 log = logging.getLogger(__name__)
 
 ONE_HOUR_MS = 60 * 60 * 1000
+
+# How long a scan of the run window is held. Finished runs do not change, so
+# only the active runs are read on every tick. Known and accepted: a run that
+# starts and finishes between two ticks is on no list until the next scan, so
+# it shows up to this much later.
+WINDOW_RESCAN_SECONDS = 60
 
 THEMES = (
     "textual-dark",
@@ -113,6 +120,7 @@ class BricktopApp(App):
         config: cfg.Config,
         client_factory: Callable[..., Client],
         config_path: Path | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__()
         self._config = config
@@ -134,6 +142,14 @@ class BricktopApp(App):
         # first. A scope change shows them again without waiting for a fetch.
         self._clusters: list[ClusterRow] | None = None
         self._runs: RunsResult | None = None
+        self._clock = clock
+        # The latest scan of the run window, None before the first, when by
+        # the clock it began, and how many scans are in flight. The runs
+        # workers share the three and can overlap, hence the lock.
+        self._window: RunsResult | None = None
+        self._window_at = 0.0
+        self._window_scans = 0
+        self._window_lock = threading.Lock()
         # The clusters in scope, for the events fetch.
         self._cluster_rows: list[ClusterRow] = []
         self._cluster_differ: StateDiffer[ClusterRow] = StateDiffer(
@@ -242,14 +258,15 @@ class BricktopApp(App):
             return
         self.refresh_now()
 
-    def refresh_now(self) -> None:
+    def refresh_now(self, rescan_window: bool = False) -> None:
+        """Start the fetches; rescan_window also scans the run window anew."""
         if self._client is None:
             return
         # Stat cards and the dashboard always need clusters+runs, so fetch
         # both every tick regardless of the active tab.
         self._fetch_me()
         self._fetch_clusters()
-        self._fetch_runs(self._scope, self._run_tracker)
+        self._fetch_runs(self._scope, self._run_tracker, rescan_window)
         if self._active_tab() == "tab-activity":
             # Chosen and labelled here because a worker thread must not read
             # app state.
@@ -339,10 +356,14 @@ class BricktopApp(App):
         self.call_from_thread(self._apply_clusters, rows, me)
 
     @work(exclusive=True, thread=True, group="runs")
-    def _fetch_runs(self, scope: Scope, tracker: RunTracker) -> None:
+    def _fetch_runs(
+        self, scope: Scope, tracker: RunTracker, rescan_window: bool
+    ) -> None:
         """Fetch the runs and settle the ones in scope through tracker.
 
-        Both arguments are the app's own as they were when the refresh began.
+        scope and tracker are the app's own as they were when the refresh
+        began. rescan_window asks for a new scan of the window even when the
+        one held is not due yet or another scan is in flight.
         """
         assert self._client is not None
         me = self._user_name()
@@ -350,7 +371,14 @@ class BricktopApp(App):
             return
         scope = dataclasses.replace(scope, me=me)
         try:
-            result = self._client.fetch_runs(self._run_window_ms)
+            # The window first: combine_runs needs the active runs to be the
+            # later of the two.
+            window = self._recent_runs(rescan_window)
+            if window is None:
+                # The first scan is still in flight, and the worker that
+                # started it shows the runs once it lands.
+                return
+            result = combine_runs(window, self._client.fetch_active_runs())
             now_ms = int(time.time() * 1000)
             in_scope = [r for r in result.rows if scope.matches_run(r)]
             rows = tracker.settle(in_scope, self._client.fetch_run, now_ms)
@@ -359,6 +387,36 @@ class BricktopApp(App):
             self._report_error("runs", exc)
             return
         self.call_from_thread(self._apply_runs, result, rows, scope)
+
+    def _recent_runs(self, rescan: bool) -> RunsResult | None:
+        """The scan of the run window that is held, or a new one when it is due.
+
+        For worker threads. A scan is due when none is held or the one held is
+        older than WINDOW_RESCAN_SECONDS, and starts unless another is in
+        flight; rescan starts one regardless. None means that no scan is held
+        yet and the one in flight is another worker's.
+        """
+        assert self._client is not None
+        began = self._clock()
+        with self._window_lock:
+            held = self._window
+            due = held is None or began - self._window_at > WINDOW_RESCAN_SECONDS
+            if not rescan and (self._window_scans or not due):
+                return held
+            self._window_scans += 1
+        try:
+            scan = self._client.fetch_recent_runs(self._run_window_ms)
+        except BaseException:
+            with self._window_lock:
+                self._window_scans -= 1
+            raise
+        with self._window_lock:
+            self._window_scans -= 1
+            # A thread worker cannot be cancelled, so one that began later
+            # may have stored its scan by now. The later scan is kept.
+            if self._window is None or self._window_at <= began:
+                self._window, self._window_at = scan, began
+        return scan
 
     @work(exclusive=True, thread=True, group="events")
     def _fetch_events_for_running_clusters(
@@ -533,7 +591,7 @@ class BricktopApp(App):
             # A successful attempt starts the first refresh itself.
             self._connect()
         else:
-            self.refresh_now()
+            self.refresh_now(rescan_window=True)
 
     def action_bump_rate(self, delta: int) -> None:
         self.query_one(HeaderBar).bump(delta)
@@ -560,7 +618,10 @@ class BricktopApp(App):
             self._show_clusters(self._clusters)
         if self._runs is not None:
             self._show_runs([r for r in self._runs.rows if self._scope.matches_run(r)])
-        self.refresh_now()
+        # A run that ended after the held scan is left out of the combined
+        # rows, and the new tracker cannot look it up, so the window is
+        # scanned again.
+        self.refresh_now(rescan_window=True)
 
     def action_show_tab(self, tab_id: str) -> None:
         tabs = self.query_one(TabbedContent)

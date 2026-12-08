@@ -14,7 +14,7 @@ import pytest_asyncio
 from textual.widgets import DataTable, Input, RichLog, Static, Tab, TabbedContent
 
 from bricktop import paths
-from bricktop.app import BricktopApp
+from bricktop.app import WINDOW_RESCAN_SECONDS, BricktopApp
 from bricktop.screens.help import HELP_BODY
 from bricktop.services.databricks import ClusterEventRow, RunRow
 from bricktop.services.runs import RunsResult
@@ -206,11 +206,11 @@ class SwitchingStubClient(StubClient):
         self.active_transport = "sdk"
         self._announce = on_transport_change
 
-    def fetch_runs(self, window_ms: int) -> RunsResult:
+    def fetch_active_runs(self) -> RunsResult:
         if self.active_transport == "sdk":
             self.active_transport = "cli"
             self._announce("cli")
-        return super().fetch_runs(window_ms)
+        return super().fetch_active_runs()
 
 
 @pytest.mark.asyncio
@@ -586,7 +586,7 @@ async def test_m_cycles_the_scope_and_every_view_follows_it():
     client.finished[8] = dataclasses.replace(
         long_run, lifecycle_state="TERMINATED", end_time_ms=now_ms() - HOUR_MS
     )
-    app = make_app(client)
+    app = make_app(client, run_window_hours=24)
     async with app.run_test(size=(140, 40)) as pilot:
         scope = app.query_one("#header-scope", Static)
         feed = app.query_one("#dash-activity-pane #activity-log", RichLog)
@@ -635,7 +635,7 @@ async def test_m_cycles_the_scope_and_every_view_follows_it():
         assert len(feed.lines) == 4
 
         # The refresh the change started finds a state change, which does get
-        # a line, and a scan that was not cut off.
+        # a line, and a list of the active runs that was not cut off.
         client.clusters = [mine, dataclasses.replace(theirs, state="RESIZING")]
         client.truncated = False
         client.answering.set()
@@ -650,6 +650,65 @@ async def test_m_cycles_the_scope_and_every_view_follows_it():
         await settled(app)
         assert counts() == (1, 1, 1, 1, 8)
         assert client.lookups == [8]
+        # The configured window was scanned at the start, on each r and on
+        # each scope change.
+        assert client.windows == [DAY_MS] * 5
+
+
+@pytest.mark.asyncio
+async def test_window_is_scanned_once_a_minute_or_on_r_and_active_runs_every_tick():
+    client = StubClient()
+    clock = [0.0]
+    app = make_app(client, clock=lambda: clock[0])
+
+    def counts() -> tuple[int, int]:
+        """How often each query has been sent."""
+        calls = client.calls
+        return calls.count("fetch_recent_runs"), calls.count("fetch_active_runs")
+
+    async def tick(seconds: float) -> tuple[int, int]:
+        """Refresh at that time; how often each query has been sent by then."""
+        clock[0] = seconds
+        app._tick()
+        await settled(app)
+        return counts()
+
+    # A tick while the first scan is in flight starts no other and shows no
+    # runs until that one lands.
+    client.scanning.clear()
+    async with app.run_test(size=(140, 40)) as pilot:
+        await eventually(lambda: counts() == (1, 0))
+        assert await tick(5) == (1, 0)
+        client.scanning.set()
+        await eventually(lambda: app.query_one("#card-runs", StatCard).value == 1)
+        # The run ends after the scan, so the scan held still has it as running.
+        (run,) = client.runs
+        ended = dataclasses.replace(run, lifecycle_state="TERMINATED")
+        client.runs, client.finished[run.run_id] = [ended], ended
+
+        assert await tick(10) == (1, 2)
+        assert app.query_one("#card-runs", StatCard).value == 0
+        assert await tick(WINDOW_RESCAN_SECONDS) == (1, 3)
+        assert await tick(WINDOW_RESCAN_SECONDS + 1) == (2, 4)
+        await _refresh(pilot)
+        assert counts() == (3, 5)
+        assert client.lookups == [run.run_id]
+
+        # Nor does a tick while a later scan is in flight, though the one held
+        # is due by then. The one that lands is held from when it began.
+        client.scanning.clear()
+        clock[0] = 130
+        app._tick()
+        await eventually(lambda: counts() == (4, 5))
+        assert await tick(140) == (4, 6)
+        client.scanning.set()
+        await eventually(lambda: counts() == (4, 7))
+        assert await tick(190) == (4, 8)
+        # A scan that failed is tried again on the next tick.
+        client.errors["fetch_recent_runs"] = RuntimeError("timed out")
+        assert await tick(191) == (5, 8)
+        del client.errors["fetch_recent_runs"]
+        assert await tick(192) == (6, 9)
 
 
 @pytest.mark.parametrize(
