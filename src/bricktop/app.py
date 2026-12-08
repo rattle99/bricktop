@@ -123,6 +123,7 @@ class BricktopApp(App):
         config_path: Path | None = None,
         clock: Callable[[], float] = time.monotonic,
         sign_in: str = "",
+        demo: bool = False,
     ) -> None:
         super().__init__()
         self._config = config
@@ -131,6 +132,8 @@ class BricktopApp(App):
         self._client: Client | None = None
         # The command that signs this session in; empty when it has a token.
         self._sign_in = sign_in
+        # Over sample data: nothing is saved and no browser is opened.
+        self._demo = demo
         self._connecting = False
         self._early_transport = ""
         self._host = config.workspace.host
@@ -217,6 +220,7 @@ class BricktopApp(App):
         self.title = "bricktop"
         header = self.query_one(HeaderBar)
         header.user_name = "..."
+        header.is_demo = self._demo
         header.scope = self._scope.name
         header.refresh_seconds = self.refresh_seconds
         self._show_host(self._config.workspace.host)
@@ -588,7 +592,8 @@ class BricktopApp(App):
     # actions
 
     def action_quit(self) -> None:
-        self._persist_ui_state()
+        if not self._demo:
+            self._persist_ui_state()
         self.exit()
 
     def action_help(self) -> None:
@@ -666,6 +671,10 @@ class BricktopApp(App):
         what, url = self._page_of(row)
         if url is None:
             self._toast(f"No page to open for {what}", "warning")
+            return
+        if self._demo:
+            # The sample workspace has no pages to show.
+            self._toast(f"Demo: would open {url}")
             return
         try:
             self.open_url(url)
@@ -759,6 +768,7 @@ def run(
     client_factory: Callable[..., Client],
     config_path: Path | None = None,
     sign_in: str = "",
+    demo: bool = False,
     **run_options: Any,
 ) -> None:
     """Run the app, then end the process; run_options go to App.run_async."""
@@ -767,6 +777,7 @@ def run(
         client_factory=client_factory,
         config_path=config_path,
         sign_in=sign_in,
+        demo=demo,
     )
 
     async def run_then_exit() -> None:

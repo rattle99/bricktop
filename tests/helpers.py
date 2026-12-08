@@ -194,6 +194,7 @@ def make_app(
     config_path: Path | None = None,
     clock: Callable[[], float] = time.monotonic,
     sign_in: str = "",
+    demo: bool = False,
     **ui: Any,
 ) -> BricktopApp:
     """The app over client, or over what client builds when it is a factory.
@@ -213,7 +214,18 @@ def make_app(
         config_path=config_path,
         clock=clock,
         sign_in=sign_in,
+        demo=demo,
     )
+
+
+class FakeClock:
+    """A clock that stands still until a test moves now on."""
+
+    def __init__(self, now: float) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
 
 
 async def eventually(condition: Callable[[], object], timeout: float = 5.0) -> None:

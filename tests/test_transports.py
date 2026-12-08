@@ -25,6 +25,7 @@ from bricktop.services.databricks import (
     DatabricksClient,
     NoBrowserCredentials,
 )
+from bricktop.services.demo import DemoClient
 from bricktop.services.protocol import Client
 from bricktop.services.runs import DEFAULT_RUN_WINDOW_MS
 from tests.helpers import HOST, ME, FakeCli, StubClient, sdk_client
@@ -485,12 +486,15 @@ def test_protocol_names_the_calls_the_app_makes():
         "self",
         "window_ms",
     ]
-    for cls in (Client, DatabricksClient, CliDatabricksClient, AutoFallbackClient):
+    clients = (DatabricksClient, CliDatabricksClient, AutoFallbackClient, DemoClient)
+    for cls in (Client, *clients):
         assert isinstance(vars(cls)["host"], property), cls
 
 
-# The stand-in of the app tests keeps to the protocol as well.
-@pytest.mark.parametrize("cls", [DatabricksClient, CliDatabricksClient, StubClient])
+# The stand-in of the app tests and the demo keep to the protocol as well.
+@pytest.mark.parametrize(
+    "cls", [DatabricksClient, CliDatabricksClient, StubClient, DemoClient]
+)
 @pytest.mark.parametrize("name", PROTOCOL_METHODS)
 def test_clients_implement_the_protocol_methods(cls, name):
     method = getattr(cls, name)

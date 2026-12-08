@@ -34,6 +34,8 @@ with the Databricks CLI or a Personal Access Token. Linux and macOS only.
 
 ## Quick start
 
+To look around first, `bricktop --demo` shows sample data without a workspace.
+
 Sign in with the Databricks CLI, then start bricktop with the profile the
 login was saved under (the CLI asks for its name):
 
@@ -189,6 +191,7 @@ bricktop configure                      # opens the config modal in a one-shot r
 bricktop doctor                         # prints resolved paths and connectivity
 bricktop --debug                        # enables debug logging
 bricktop --reset-config                 # deletes config.toml and relaunches
+bricktop --demo                         # sample data, no workspace or credentials
 bricktop --config /path/to/cfg.toml     # alternate bricktop config file
 bricktop --databricks-cfg /path/to/cfg  # alternate ~/.databrickscfg path
 bricktop --profile staging              # use this profile of the databricks cfg

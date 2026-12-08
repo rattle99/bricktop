@@ -12,6 +12,7 @@ import pytest
 import bricktop.__main__ as main_mod
 from bricktop import config as cfg
 from bricktop import paths
+from bricktop.services.demo import DEMO_HOST, DemoClient
 from bricktop.services.factory import ClientSpec, sign_in_command
 
 INVALID_TOML = b'[workspace\nhost = "https://dbc.example"\n'
@@ -250,6 +251,36 @@ def test_reset_config_recovers_from_invalid_toml(monkeypatch, started, tmp_path)
 
     assert not path.exists()
     assert len(started.runs) == 1
+
+
+@pytest.mark.parametrize("argv", [["--demo"], ["--demo", "--reset-config"]])
+def test_demo_runs_over_sample_data_and_leaves_files_and_environment_alone(
+    monkeypatch, started, argv
+):
+    def resolve(**_):
+        raise AssertionError("the demo resolved credentials")
+
+    monkeypatch.setattr(cfg, "resolve", resolve)
+    monkeypatch.setenv("DATABRICKS_TOKEN", "token-env")
+    # Read, it would end main() with an error.
+    paths.CONFIG_FILE.parent.mkdir(parents=True)
+    paths.CONFIG_FILE.write_bytes(INVALID_TOML)
+
+    assert main_mod.main(argv) == 0
+
+    ((config, kwargs),) = started.runs
+    assert kwargs["demo"] is True
+    assert config == cfg.Config(
+        workspace=cfg.WorkspaceCfg(host=DEMO_HOST),
+        ui=cfg.UiCfg(
+            refresh_seconds=2, tag_prefix="ci-", tag_user="ci-bot@example.com"
+        ),
+    )
+    client = kwargs["client_factory"](on_transport_change=lambda name: None)
+    assert isinstance(client, DemoClient)
+    assert started.prompts == []
+    assert started.environ == {"DATABRICKS_TOKEN": "token-env"}
+    assert paths.CONFIG_FILE.read_bytes() == INVALID_TOML
 
 
 def test_first_run_keeps_existing_ui_section(started, tmp_path):

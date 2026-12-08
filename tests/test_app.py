@@ -6,6 +6,7 @@ import dataclasses
 import subprocess
 import sys
 import threading
+import time
 import tomllib
 from collections.abc import Callable
 
@@ -17,6 +18,7 @@ from bricktop import paths
 from bricktop.app import WINDOW_RESCAN_SECONDS, BricktopApp, _PromptApp
 from bricktop.screens.help import HELP_BODY
 from bricktop.services.databricks import ClusterEventRow, RunRow
+from bricktop.services.demo import DEMO_HOST, DemoClient
 from bricktop.services.runs import RunsResult
 from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.header_bar import HeaderBar, host_forms
@@ -30,6 +32,7 @@ from tests.helpers import (
     MINUTE_MS,
     OTHER,
     TOKEN,
+    FakeClock,
     StubClient,
     cluster_row,
     eventually,
@@ -103,6 +106,41 @@ async def test_quit_saves_ui_only_and_never_credentials(tmp_path):
     text = path.read_text(encoding="utf-8")
     assert tomllib.loads(text) == {"ui": {"refresh_seconds": 11, "scope": "everyone"}}
     assert HOST not in text and TOKEN not in text
+    assert not paths.CONFIG_FILE.exists()
+
+
+@pytest.mark.asyncio
+async def test_demo_shows_sample_data_and_opens_and_saves_nothing(
+    monkeypatch, tmp_path
+):
+    opened: list[str] = []
+    monkeypatch.setattr(BricktopApp, "open_url", lambda _app, url: opened.append(url))
+    # The rows count their ages by the real clock, so the demo starts there.
+    clock = FakeClock(time.time())
+    path = tmp_path / "config.toml"
+    app = make_app(
+        lambda **_: DemoClient(clock), host=DEMO_HOST, config_path=path, demo=True
+    )
+    async with app.run_test(size=(140, 40), notifications=True) as pilot:
+        await settled(app)
+        for table in ("#clusters-table", "#runs-table"):
+            assert app.query_one(table, DataTable).row_count, table
+        assert app.last_error == ""
+        left = str(app.query_one("#header-left", Static).visual)
+        assert "DEMO" in left and "prod" not in left.lower()
+
+        lines = len(feed_lines(app, "#dash-activity-pane"))
+        clock.now += 30
+        await _refresh(pilot)
+        assert len(feed_lines(app, "#dash-activity-pane")) > lines
+
+        await pilot.press("2", "o")
+        await pilot.pause()
+        assert opened == []
+        assert any(DEMO_HOST in toast for toast in toasts(app))
+        await pilot.press("plus", "m", "q")
+
+    assert not path.exists()
     assert not paths.CONFIG_FILE.exists()
 
 

@@ -14,6 +14,7 @@ from bricktop import config as cfg
 from bricktop import logging_setup, paths
 from bricktop.app import prompt_for_config, run
 from bricktop.services.cli import is_cli_available
+from bricktop.services.demo import DEMO_HOST, TAG_PREFIX, TAG_USER, DemoClient
 from bricktop.services.factory import ClientSpec, build_client, sign_in_command
 
 _INVALID_TOML = (tomllib.TOMLDecodeError, UnicodeDecodeError)
@@ -90,6 +91,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--reset-config",
         action="store_true",
         help="Delete bricktop's config.toml before launching",
+    )
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Run with built-in sample data: no workspace, no credentials, "
+        "nothing saved",
     )
     parser.add_argument(
         "--config",
@@ -202,6 +209,16 @@ def _run_doctor(args: argparse.Namespace) -> int:
         return 2
 
 
+def _run_demo() -> int:
+    """Run the app over sample data, away from every file and credential."""
+    config = cfg.Config(
+        workspace=cfg.WorkspaceCfg(host=DEMO_HOST),
+        ui=cfg.UiCfg(refresh_seconds=2, tag_prefix=TAG_PREFIX, tag_user=TAG_USER),
+    )
+    run(config, client_factory=lambda **_: DemoClient(), demo=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     logging_setup.configure(debug=args.debug)
@@ -213,6 +230,9 @@ def main(argv: list[str] | None = None) -> int:
         return _run_configure(args)
     if args.cmd == "doctor":
         return _run_doctor(args)
+    if args.demo:
+        # Before --reset-config: the demo leaves config.toml as it is.
+        return _run_demo()
 
     if args.reset_config:
         cfg.reset(cli_config)
