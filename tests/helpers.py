@@ -193,6 +193,7 @@ def make_app(
     host: str = HOST,
     config_path: Path | None = None,
     clock: Callable[[], float] = time.monotonic,
+    sign_in: str = "",
     **ui: Any,
 ) -> BricktopApp:
     """The app over client, or over what client builds when it is a factory.
@@ -207,7 +208,11 @@ def make_app(
         ui=cfg.UiCfg(**{"refresh_seconds": 60, **ui}),
     )
     return BricktopApp(
-        config=config, client_factory=factory, config_path=config_path, clock=clock
+        config=config,
+        client_factory=factory,
+        config_path=config_path,
+        clock=clock,
+        sign_in=sign_in,
     )
 
 

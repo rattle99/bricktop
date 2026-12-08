@@ -13,7 +13,8 @@ from bricktop import __version__
 from bricktop import config as cfg
 from bricktop import logging_setup, paths
 from bricktop.app import prompt_for_config, run
-from bricktop.services.factory import ClientSpec, build_client
+from bricktop.services.cli import is_cli_available
+from bricktop.services.factory import ClientSpec, build_client, sign_in_command
 
 _INVALID_TOML = (tomllib.TOMLDecodeError, UnicodeDecodeError)
 
@@ -129,8 +130,10 @@ def _run_configure(args: argparse.Namespace) -> int:
         existing = cfg.load(cli_config)
     except _INVALID_TOML as exc:
         return _invalid_config(args, exc)
-    initial_host = existing.workspace.host if existing else ""
-    result = prompt_for_config(initial_host=initial_host)
+    stored = existing.workspace if existing else cfg.WorkspaceCfg()
+    # The stored token goes in too: saving an untouched field keeps it, and
+    # clearing the field removes it.
+    result = prompt_for_config(initial_host=stored.host, initial_token=stored.token)
     if not result:
         print("configure: cancelled", file=sys.stderr)
         return 1
@@ -140,6 +143,15 @@ def _run_configure(args: argparse.Namespace) -> int:
     path = cfg.save(new_cfg, cli_config)
     print(f"saved {path}")
     return 0
+
+
+def _print_sign_in(spec: ClientSpec) -> None:
+    """Add the doctor line that names the way out of a failed sign-in."""
+    command = sign_in_command(spec)
+    if not command:
+        return
+    note = "" if is_cli_available() else "  (install the Databricks CLI first)"
+    print(f"  sign in    : {command}{note}")
 
 
 def _run_doctor(args: argparse.Namespace) -> int:
@@ -161,7 +173,8 @@ def _run_doctor(args: argparse.Namespace) -> int:
         print(f"  status     : no usable credentials{hint}")
         return 1
     workspace = resolved.config.workspace
-    print(f"  token      : {'yes' if workspace.token else 'no (the SDK signs in)'}")
+    token = "yes" if workspace.token else "no (signs in without one)"
+    print(f"  token      : {token}")
 
     spec = _client_spec(args, resolved)
     print(f"  transport  : {spec.transport or 'auto (default)'}")
@@ -171,6 +184,7 @@ def _run_doctor(args: argparse.Namespace) -> int:
     except Exception as exc:  # noqa: BLE001
         print(f"  host       : {workspace.host}")
         print(f"  status     : client setup failed: {exc}")
+        _print_sign_in(spec)
         return 2
     print(f"  host       : {client.host or workspace.host}")
     auth = getattr(client, "auth_type", "")
@@ -184,6 +198,7 @@ def _run_doctor(args: argparse.Namespace) -> int:
         return 0
     except Exception as exc:  # noqa: BLE001
         print(f"  status     : connectivity failed: {exc}")
+        _print_sign_in(spec)
         return 2
 
 
@@ -231,10 +246,12 @@ def main(argv: list[str] | None = None) -> int:
         args.transport or "auto",
     )
     _align_environment(args, resolved)
+    spec = _client_spec(args, resolved)
     run(
         resolved.config,
-        client_factory=functools.partial(build_client, _client_spec(args, resolved)),
+        client_factory=functools.partial(build_client, spec),
         config_path=cli_config,
+        sign_in=sign_in_command(spec),
     )
     return 0
 

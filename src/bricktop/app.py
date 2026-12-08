@@ -33,6 +33,7 @@ from bricktop.activity import (
 from bricktop.scope import Scope, next_scope
 from bricktop.screens.config import ConfigScreen
 from bricktop.screens.help import HelpScreen
+from bricktop.services.cli import is_cli_available
 from bricktop.services.databricks import ClusterRow, RunRow
 from bricktop.services.protocol import Client
 from bricktop.services.runs import RunsResult, RunTracker, combine_runs
@@ -121,12 +122,15 @@ class BricktopApp(App):
         client_factory: Callable[..., Client],
         config_path: Path | None = None,
         clock: Callable[[], float] = time.monotonic,
+        sign_in: str = "",
     ) -> None:
         super().__init__()
         self._config = config
         self._config_path = config_path
         self._client_factory = client_factory
         self._client: Client | None = None
+        # The command that signs this session in; empty when it has a token.
+        self._sign_in = sign_in
         self._connecting = False
         self._early_transport = ""
         self._host = config.workspace.host
@@ -190,12 +194,20 @@ class BricktopApp(App):
         except Exception:  # noqa: BLE001
             return
         if new:
+            details = f"see `bricktop doctor` or {esc(paths.LOG_FILE)} for details"
             # Without a client the error is a failed setup, which r tries again.
-            retry = "press r to retry; " if self._client is None else ""
-            banner.update(
-                f"[b red]! {esc(new)}[/]  [dim]{retry}see `bricktop doctor` "
-                f"or {esc(paths.LOG_FILE)} for details[/]"
-            )
+            if self._client is None and self._sign_in:
+                # A session without a token gets out by signing in, so that
+                # leads and the reason follows.
+                steps = f"run `{esc(self._sign_in)}` in another terminal, then press r"
+                if not is_cli_available():
+                    steps = f"install the Databricks CLI first, then {steps}"
+                banner.update(
+                    f"[b red]! To sign in, {steps}[/]  [dim]{esc(new)}; {details}[/]"
+                )
+            else:
+                retry = "press r to retry; " if self._client is None else ""
+                banner.update(f"[b red]! {esc(new)}[/]  [dim]{retry}{details}[/]")
             banner.add_class("visible")
         else:
             banner.update("")
@@ -746,6 +758,7 @@ def run(
     config: cfg.Config,
     client_factory: Callable[..., Client],
     config_path: Path | None = None,
+    sign_in: str = "",
     **run_options: Any,
 ) -> None:
     """Run the app, then end the process; run_options go to App.run_async."""
@@ -753,6 +766,7 @@ def run(
         config=config,
         client_factory=client_factory,
         config_path=config_path,
+        sign_in=sign_in,
     )
 
     async def run_then_exit() -> None:
@@ -773,21 +787,25 @@ def run(
     asyncio.run(run_then_exit())
 
 
+class _PromptApp(App[dict | None]):
+    """One-shot app whose only job is the ConfigScreen; exits with its answer."""
+
+    CSS_PATH = "bricktop.tcss"
+
+    def __init__(self, initial_host: str = "", initial_token: str = "") -> None:
+        super().__init__()
+        self._initial_host = initial_host
+        self._initial_token = initial_token
+
+    def on_mount(self) -> None:
+        self.push_screen(
+            ConfigScreen(
+                initial_host=self._initial_host, initial_token=self._initial_token
+            ),
+            self.exit,
+        )
+
+
 def prompt_for_config(initial_host: str = "", initial_token: str = "") -> dict | None:
-    """Run a one-shot Textual app whose only job is the ConfigScreen."""
-    captured: dict[str, Any] = {}
-
-    class _PromptApp(App):
-        def on_mount(self) -> None:
-            def _done(result: dict | None) -> None:
-                if result:
-                    captured.update(result)
-                self.exit()
-
-            self.push_screen(
-                ConfigScreen(initial_host=initial_host, initial_token=initial_token),
-                _done,
-            )
-
-    _PromptApp().run()
-    return captured or None
+    """Run the setup dialog on its own; None when it was cancelled."""
+    return _PromptApp(initial_host, initial_token).run()

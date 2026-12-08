@@ -1,4 +1,4 @@
-"""First-run config modal that captures the workspace URL and a Personal Access Token."""
+"""Setup modal for the workspace URL and an optional Personal Access Token."""
 
 from __future__ import annotations
 
@@ -9,7 +9,10 @@ from textual.widgets import Button, Input, Label, Static
 
 
 class ConfigScreen(ModalScreen[dict | None]):
-    """Returns {'host': str, 'token': str} on save, None on cancel."""
+    """Returns {'host': str, 'token': str} on save, None on cancel.
+
+    The token may be empty: the session then signs in without one.
+    """
 
     DEFAULT_CSS = ""
     BINDINGS = [("escape", "cancel", "Cancel")]
@@ -38,12 +41,18 @@ class ConfigScreen(ModalScreen[dict | None]):
                 placeholder="https://dbc-xxxxxxxx.cloud.databricks.com",
                 id="host-input",
             )
-            yield Label("Personal Access Token")
+            yield Static("", id="config-message", markup=False)
+            yield Label("Personal Access Token (optional)")
             yield Input(
                 value=self._initial_token,
                 placeholder="dapi...",
                 password=True,
                 id="token-input",
+            )
+            yield Static(
+                "[dim]Empty: sign in with the Databricks CLI "
+                "(databricks auth login).[/dim]",
+                markup=True,
             )
             with Horizontal(id="config-buttons"):
                 yield Button("Save", variant="primary", id="save-btn")
@@ -63,7 +72,11 @@ class ConfigScreen(ModalScreen[dict | None]):
         self.dismiss(None)
 
     def _save(self) -> None:
-        host = self.query_one("#host-input", Input).value.strip()
+        host_input = self.query_one("#host-input", Input)
+        host = host_input.value.strip()
         token = self.query_one("#token-input", Input).value.strip()
-        if host and token:
-            self.dismiss({"host": host, "token": token})
+        if not host:
+            self.query_one("#config-message", Static).update("Enter the workspace URL.")
+            host_input.focus()
+            return
+        self.dismiss({"host": host, "token": token})

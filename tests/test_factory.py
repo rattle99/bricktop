@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from bricktop.services import factory
-from bricktop.services.factory import ClientSpec, build_client
+from bricktop.services.factory import ClientSpec, build_client, sign_in_command
 
 CLASS_NAMES = ("DatabricksClient", "CliDatabricksClient", "AutoFallbackClient")
 
@@ -71,6 +71,27 @@ def test_unknown_transport_is_rejected(classes):
         build_client(ClientSpec(transport="rest", **SETTINGS))
     for name in CLASS_NAMES:
         classes[name].assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("spec", "command"),
+    [
+        # A token needs no login, whatever else the spec holds.
+        (ClientSpec(**SETTINGS), ""),
+        (
+            ClientSpec(host="https://dbc.example", profile="staging"),
+            "databricks auth login --profile staging",
+        ),
+        (
+            ClientSpec(host="https://dbc.example"),
+            "databricks auth login --host https://dbc.example",
+        ),
+        (ClientSpec(profile="my team"), "databricks auth login --profile 'my team'"),
+        (ClientSpec(), ""),
+    ],
+)
+def test_sign_in_command_is_for_a_session_without_a_token(spec, command):
+    assert sign_in_command(spec) == command
 
 
 def test_client_spec_is_frozen():

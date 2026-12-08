@@ -12,7 +12,7 @@ import pytest
 import bricktop.__main__ as main_mod
 from bricktop import config as cfg
 from bricktop import paths
-from bricktop.services.factory import ClientSpec
+from bricktop.services.factory import ClientSpec, sign_in_command
 
 INVALID_TOML = b'[workspace\nhost = "https://dbc.example"\n'
 
@@ -32,6 +32,10 @@ ENV_CREDENTIALS = {
 }
 # No source of credentials without a host, yet the SDK would read it.
 STRAY_TOKEN = {"DATABRICKS_TOKEN": "token-env"}
+HOST_ONLY = {"DATABRICKS_HOST": "https://dbc-env.example"}
+# Marks a case that names the cfg file by the variable, not by the flag. The
+# test fills in the path.
+CFG_BY_VARIABLE = {"DATABRICKS_CONFIG_FILE": ""}
 CLI_PATH = {"DATABRICKS_CLI_PATH": "databricks"}
 
 
@@ -110,6 +114,14 @@ def _env_credentials(monkeypatch) -> None:
             ClientSpec(host="https://dbc-default.example", profile="DEFAULT"),
             {},
         ),
+        # The variable names the cfg file as the flag does.
+        (
+            NO_TOKEN_CFG,
+            {**STRAY_TOKEN, **CFG_BY_VARIABLE},
+            [],
+            ClientSpec(host="https://dbc-default.example", profile="DEFAULT"),
+            {},
+        ),
         # Credentials from the environment leave it as it is.
         (
             None,
@@ -139,7 +151,10 @@ def test_main_hands_the_app_a_factory_bound_to_the_spec(
     expected, cfg_file = spec, {}
     if cfg_text is not None:
         databricks_cfg.write_text(cfg_text, encoding="utf-8")
-        argv = ["--databricks-cfg", str(databricks_cfg), *argv]
+        if "DATABRICKS_CONFIG_FILE" in env:
+            monkeypatch.setenv("DATABRICKS_CONFIG_FILE", str(databricks_cfg))
+        else:
+            argv = ["--databricks-cfg", str(databricks_cfg), *argv]
         expected = dataclasses.replace(spec, config_file=databricks_cfg)
         cfg_file = {"DATABRICKS_CONFIG_FILE": str(databricks_cfg)}
 
@@ -148,6 +163,7 @@ def test_main_hands_the_app_a_factory_bound_to_the_spec(
     ((config, kwargs),) = started.runs
     assert config.workspace.host == expected.host
     assert kwargs["config_path"] == path
+    assert kwargs["sign_in"] == sign_in_command(expected)
     # The app builds the client, in a worker of its own.
     assert built == []
 
@@ -266,6 +282,20 @@ def test_first_run_keeps_existing_ui_section(started, tmp_path):
     assert config.ui == cfg.UiCfg(refresh_seconds=7, prod_host_patterns=["prod"])
 
 
+def test_configure_offers_what_is_stored_and_saves_a_cleared_token(started, tmp_path):
+    path = tmp_path / "config.toml"
+    stored = cfg.WorkspaceCfg(host="https://dbc.example", token="token-stored")
+    cfg.save(cfg.Config(workspace=stored), path)
+    started.answer = {"host": "https://dbc.example", "token": ""}
+
+    assert main_mod.main(["--config", str(path), "configure"]) == 0
+
+    assert started.prompts == [
+        {"initial_host": "https://dbc.example", "initial_token": "token-stored"}
+    ]
+    assert cfg.load(path).workspace == cfg.WorkspaceCfg(host="https://dbc.example")
+
+
 class _DoctorClient:
     host = "https://dbc-reported.example"
     active_transport = "cli"
@@ -314,15 +344,43 @@ def test_doctor_builds_its_client_through_the_factory(
     assert started.runs == []
 
 
-def test_doctor_reports_a_client_that_cannot_be_built(monkeypatch, started, capsys):
-    def fake_build(spec, on_transport_change=None):  # noqa: ARG001
+class _SignedOutClient:
+    host = ""
+
+    def me(self) -> str:
         raise ValueError("default auth: cannot configure default credentials")
 
+
+@pytest.mark.parametrize(
+    ("env", "failing", "cli_installed", "sign_in"),
+    [
+        (ENV_CREDENTIALS, "client setup", False, False),
+        (HOST_ONLY, "client setup", True, True),
+        # Where a login that has expired shows.
+        (HOST_ONLY, "connectivity", False, True),
+    ],
+)
+def test_doctor_reports_a_client_that_cannot_be_built(
+    monkeypatch, started, capsys, env, failing, cli_installed, sign_in
+):
+    def fake_build(spec, on_transport_change=None):  # noqa: ARG001
+        if failing == "client setup":
+            raise ValueError("default auth: cannot configure default credentials")
+        return _SignedOutClient()
+
     monkeypatch.setattr(main_mod, "build_client", fake_build)
-    _env_credentials(monkeypatch)
+    monkeypatch.setattr(main_mod, "is_cli_available", lambda: cli_installed)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
 
     assert main_mod.main(["doctor"]) == 2
 
     out = capsys.readouterr().out
     assert "  host       : https://dbc-env.example\n" in out
-    assert "  status     : client setup failed: default auth: cannot" in out
+    assert f"  status     : {failing} failed: default auth: cannot" in out
+    # Only a session without a token is told how to sign in.
+    token = "no (signs in without one)" if sign_in else "yes"
+    assert f"  token      : {token}\n" in out
+    command = "  sign in    : databricks auth login --host https://dbc-env.example"
+    assert (command in out) is sign_in
+    assert ("install" in out) is (sign_in and not cli_installed)

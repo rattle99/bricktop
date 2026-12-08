@@ -14,7 +14,7 @@ import pytest_asyncio
 from textual.widgets import DataTable, Input, RichLog, Static, Tab, TabbedContent
 
 from bricktop import paths
-from bricktop.app import WINDOW_RESCAN_SECONDS, BricktopApp
+from bricktop.app import WINDOW_RESCAN_SECONDS, BricktopApp, _PromptApp
 from bricktop.screens.help import HELP_BODY
 from bricktop.services.databricks import ClusterEventRow, RunRow
 from bricktop.services.runs import RunsResult
@@ -148,6 +148,64 @@ async def test_setup_failure_shows_banner_and_r_retries(caplog):
         assert table.row_count == 2
         assert app.last_error == ""
         assert not banner.has_class("visible")
+
+
+SIGN_IN = "databricks auth login --host https://dbc.example"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sign_in", "cli_installed", "shown", "absent"),
+    [
+        (SIGN_IN, True, [SIGN_IN, "another terminal", "press r"], ["install"]),
+        (SIGN_IN, False, [SIGN_IN, "install", "press r"], []),
+        # A session with a token has no login to renew.
+        ("", False, ["press r"], ["databricks auth login", "install"]),
+    ],
+)
+async def test_setup_failure_without_a_token_leads_with_the_sign_in_command(
+    monkeypatch, sign_in, cli_installed, shown, absent
+):
+    monkeypatch.setattr("bricktop.app.is_cli_available", lambda: cli_installed)
+
+    def factory(on_transport_change=None):
+        raise ValueError("no [/] login")
+
+    app = make_app(factory, sign_in=sign_in)
+    async with app.run_test(size=(80, 30)) as pilot:
+        await settled(app)
+        await pilot.pause()
+        banner = app.query_one("#error-banner", Static)
+        text = str(banner.visual)
+        assert "no [/] login" in text
+        assert [part for part in shown if part not in text] == []
+        assert [part for part in absent if part in text] == []
+        # Too long for one line of a narrow pane, it wraps instead of being cut.
+        assert 1 < banner.size.height <= 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host", "answer"),
+    [
+        (HOST, {"host": HOST, "token": ""}),
+        # Without a host the dialog stays open and says what it lacks.
+        ("", None),
+    ],
+)
+async def test_setup_dialog_takes_a_host_without_a_token(host, answer):
+    app = _PromptApp(initial_host=host)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        # The width the app stylesheet gives the card.
+        assert app.screen.query_one("#config-card").outer_size.width == 70
+        await pilot.click("#save-btn")
+        await pilot.pause()
+        if answer is None:
+            assert app.return_code is None
+            assert "URL" in str(app.screen.query_one("#config-message").visual)
+            assert app.focused is app.screen.query_one("#host-input")
+    assert app.return_value == answer
 
 
 @pytest.mark.asyncio
@@ -423,7 +481,8 @@ def test_process_ends_while_a_fetch_is_still_blocked(monkeypatch, tmp_path):
 async def test_fetch_error_stays_on_the_banner_until_its_own_source_succeeds():
     client = StubClient()
     client.errors["fetch_all_purpose_clusters"] = RuntimeError("no [/] route")
-    app = make_app(client)
+    # Once there is a client, a session without a token gets the same banner.
+    app = make_app(client, sign_in=SIGN_IN)
     async with app.run_test(size=(140, 40), notifications=True) as pilot:
         await settled(app)
         banner = app.query_one("#error-banner", Static)
@@ -434,6 +493,7 @@ async def test_fetch_error_stays_on_the_banner_until_its_own_source_succeeds():
         # Brackets show as they are, and with a client in place r is no retry.
         assert "clusters: no [/] route" in str(banner.visual)
         assert "press r" not in str(banner.visual)
+        assert SIGN_IN not in str(banner.visual)
         assert any("no [/] route" in t for t in toasts(app))
 
         del client.errors["fetch_all_purpose_clusters"]

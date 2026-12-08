@@ -29,23 +29,31 @@ Or run without installing:
 uvx bricktop
 ```
 
-Requires Python 3.11 or newer, a Databricks workspace, and a Personal Access Token. Linux and macOS only.
+Requires Python 3.11 or newer and a Databricks workspace you can sign in to,
+with the Databricks CLI or a Personal Access Token. Linux and macOS only.
 
 ## Quick start
 
+Sign in with the Databricks CLI, then start bricktop with the profile the
+login was saved under (the CLI asks for its name):
+
 ```sh
-bricktop
+databricks auth login --host <workspace url>
+bricktop --profile NAME
 ```
 
-On first launch a modal asks for your workspace URL (e.g.
-`https://dbc-xxxxxxxx.cloud.databricks.com`) and a Personal Access Token.
-Both are saved to `~/.config/bricktop/config.toml` with permission `600`.
-If you already have `~/.databrickscfg` from the Databricks CLI, the modal
-is skipped and the existing credentials are used.
+A login saved as `DEFAULT` needs no `--profile`.
 
-To generate a Personal Access Token, open the Databricks UI and go to
-**User Settings > Developer > Access tokens > Generate new token**.
-Copy the token immediately; the UI will not show it again.
+Or run `bricktop` alone: when it finds no workspace, a dialog asks for the
+workspace URL (e.g. `https://dbc-xxxxxxxx.cloud.databricks.com`). Leave the
+token empty there to use the login you made for that workspace. A Personal
+Access Token is the alternative; to create one, open the Databricks UI and
+go to **User Settings > Developer > Access tokens > Generate new token**.
+What you enter is saved to `~/.config/bricktop/config.toml` with permission
+`600`.
+
+When the sign-in fails, the banner names the command to run. See
+[Credentials](#credentials) for where bricktop looks for a workspace.
 
 ## Credentials
 

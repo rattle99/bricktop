@@ -27,7 +27,7 @@ from bricktop.services.databricks import (
 )
 from bricktop.services.protocol import Client
 from bricktop.services.runs import DEFAULT_RUN_WINDOW_MS
-from tests.helpers import ME, FakeCli, StubClient
+from tests.helpers import HOST, ME, FakeCli, StubClient, sdk_client
 
 AUTO = "bricktop.services.auto"
 
@@ -125,6 +125,11 @@ def test_sdk_config_gets_the_token_or_is_left_to_sign_in(monkeypatch, token, sig
         **sign_in,
     }
     assert isinstance(strategy, NoBrowserCredentials) is (token is None)
+
+
+def test_sdk_reports_the_sign_in_its_config_settled_on(monkeypatch):
+    config = SimpleNamespace(host=HOST, workspace_id=None, auth_type="pat")
+    assert sdk_client(monkeypatch, config=config).auth_type == "pat"
 
 
 def test_sdk_refuses_the_sign_in_that_opens_a_browser():
