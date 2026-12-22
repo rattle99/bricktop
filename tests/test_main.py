@@ -44,6 +44,43 @@ def _databricks_vars() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k.startswith("DATABRICKS_")}
 
 
+DOCTOR_OPTIONS = ["--profile", "p", "--transport", "cli", "--config", "c.toml"]
+DOCTOR_OPTIONS += ["--databricks-cfg", "d.cfg", "--debug"]
+DOCTOR_VALUES = {
+    "cmd": "doctor",
+    "profile": "p",
+    "transport": "cli",
+    "config": "c.toml",
+    "databricks_cfg": "d.cfg",
+    "debug": True,
+}
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        ([*DOCTOR_OPTIONS, "doctor"], DOCTOR_VALUES),
+        (["doctor", *DOCTOR_OPTIONS], DOCTOR_VALUES),
+        (
+            ["--profile", "a", "doctor", "--transport", "cli"],
+            {"profile": "a", "transport": "cli", "config": None, "debug": False},
+        ),
+        (["--profile", "a", "doctor", "--profile", "b"], {"profile": "b"}),
+        (["--config", "c.toml", "configure"], {"cmd": "configure", "config": "c.toml"}),
+        (["configure", "--config", "c.toml"], {"cmd": "configure", "config": "c.toml"}),
+        (["configure", "--profile", "x"], None),
+        (["doctor", "--demo"], None),
+    ],
+)
+def test_options_mean_the_same_before_and_after_the_subcommand(argv, expected):
+    if expected is None:
+        with pytest.raises(SystemExit):
+            main_mod._parse_args(argv)
+        return
+    args = vars(main_mod._parse_args(argv))
+    assert {name: args[name] for name in expected} == expected
+
+
 @pytest.fixture
 def started(monkeypatch):
     """Record what main() starts instead of opening the app or the setup dialog."""
@@ -351,7 +388,8 @@ def test_doctor_builds_its_client_through_the_factory(
     _env_credentials(monkeypatch)
     argv = ["--databricks-cfg", str(databricks_cfg), "--profile", "staging"]
 
-    assert main_mod.main([*argv, "--transport", "cli", "doctor"]) == 0
+    # Options after the subcommand reach it as those before it do.
+    assert main_mod.main(["--transport", "cli", "doctor", *argv]) == 0
 
     assert specs == [
         ClientSpec(

@@ -200,7 +200,9 @@ bricktop doctor
 ```
 
 It prints the resolved paths, the credential source, and runs a
-`current-user me` call to verify connectivity. Detailed traces of every
+`current-user me` call to verify connectivity. It takes the same
+`--profile`, `--config`, `--databricks-cfg` and `--transport` options as
+the app, so it checks the same credentials. Detailed traces of every
 refresh tick land in `~/.local/state/bricktop/bricktop.log`.
 
 bricktop falls back to the `databricks` CLI automatically when the
@@ -230,6 +232,7 @@ for other methods.
 bricktop                                # launches TUI (auto-fallback by default)
 bricktop configure                      # opens the config modal in a one-shot run
 bricktop doctor                         # prints resolved paths and connectivity
+bricktop doctor --profile staging       # options also work after the subcommand
 bricktop --debug                        # enables debug logging
 bricktop --reset-config                 # deletes config.toml and relaunches
 bricktop --demo                         # sample data, no workspace or credentials

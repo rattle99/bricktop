@@ -81,12 +81,52 @@ def _invalid_config(args: argparse.Namespace, exc: Exception) -> int:
     return 1
 
 
+# Options accepted both before and after a subcommand, defined once so the
+# copies cannot drift apart.
+_SHARED_OPTIONS: dict[str, dict] = {
+    "--debug": {"action": "store_true", "help": "Enable debug logging"},
+    "--config": {
+        "metavar": "PATH",
+        "help": "Alternate bricktop config.toml path (overrides XDG location)",
+    },
+    "--databricks-cfg": {
+        "metavar": "PATH",
+        "help": "Alternate ~/.databrickscfg path (passed to the SDK)",
+    },
+    "--profile": {
+        "metavar": "NAME",
+        "default": None,
+        "help": "Take the workspace from this profile of the databricks cfg, which "
+        "needs a host and may have a token; when given it wins over "
+        "DATABRICKS_HOST/DATABRICKS_TOKEN and config.toml",
+    },
+    "--transport": {
+        "choices": ["sdk", "cli"],
+        "default": None,
+        "help": "Force a specific transport. Omit to use the default behaviour: "
+        "try the Python SDK and fall back to the databricks CLI on failure.",
+    },
+}
+
+
+def _add_options(
+    parser: argparse.ArgumentParser, *flags: str, after_command: bool = False
+) -> None:
+    for flag in flags:
+        kwargs = _SHARED_OPTIONS[flag]
+        if after_command:
+            # A sub-parser default would overwrite the value given before the
+            # subcommand; suppressed, an option left out sets nothing.
+            kwargs = {**kwargs, "default": argparse.SUPPRESS}
+        parser.add_argument(flag, **kwargs)
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="bricktop", description=__doc__)
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {__version__}"
     )
-    parser.add_argument("--debug", action="store_true", help="Enable debug logging")
+    _add_options(parser, "--debug")
     parser.add_argument(
         "--reset-config",
         action="store_true",
@@ -98,35 +138,23 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Run with built-in sample data: no workspace, no credentials, "
         "nothing saved",
     )
-    parser.add_argument(
-        "--config",
-        metavar="PATH",
-        help="Alternate bricktop config.toml path (overrides XDG location)",
-    )
-    parser.add_argument(
-        "--databricks-cfg",
-        metavar="PATH",
-        help="Alternate ~/.databrickscfg path (passed to the SDK)",
-    )
-    parser.add_argument(
-        "--profile",
-        metavar="NAME",
-        default=None,
-        help="Take the workspace from this profile of the databricks cfg, which "
-        "needs a host and may have a token; when given it wins over "
-        "DATABRICKS_HOST/DATABRICKS_TOKEN and config.toml",
-    )
-    parser.add_argument(
-        "--transport",
-        choices=["sdk", "cli"],
-        default=None,
-        help="Force a specific transport. Omit to use the default behaviour: "
-        "try the Python SDK and fall back to the databricks CLI on failure.",
-    )
+    _add_options(parser, "--config", "--databricks-cfg", "--profile", "--transport")
 
     sub = parser.add_subparsers(dest="cmd")
-    sub.add_parser("configure", help="Open the first-run config dialog and exit")
-    sub.add_parser("doctor", help="Print resolved paths and credential source")
+    configure = sub.add_parser(
+        "configure", help="Open the first-run config dialog and exit"
+    )
+    _add_options(configure, "--config", "--debug", after_command=True)
+    doctor = sub.add_parser("doctor", help="Print resolved paths and credential source")
+    _add_options(
+        doctor,
+        "--config",
+        "--databricks-cfg",
+        "--profile",
+        "--transport",
+        "--debug",
+        after_command=True,
+    )
 
     return parser.parse_args(argv)
 
