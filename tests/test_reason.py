@@ -66,6 +66,23 @@ def test_run_is_failed_and_is_waiting(lifecycle_state, result_state, failed, wai
 
 
 @pytest.mark.parametrize(
+    ("lifecycle_state", "result_state", "shown"),
+    [
+        ("RUNNING", "", "RUNNING"),
+        ("TERMINATED", "SUCCESS", "SUCCESS"),
+        ("TERMINATED", "FAILED", "FAILED"),
+        ("TERMINATED", "", "TERMINATED"),
+        ("INTERNAL_ERROR", "FAILED", "FAILED"),
+        ("INTERNAL_ERROR", "", "INTERNAL_ERROR"),
+        # Still ending: the result is not shown before the run has ended.
+        ("TERMINATING", "FAILED", "TERMINATING"),
+    ],
+)
+def test_run_shown_state(lifecycle_state, result_state, shown):
+    assert _run(lifecycle_state, result_state).shown_state == shown
+
+
+@pytest.mark.parametrize(
     ("lifecycle_state", "result_state", "fields", "reason"),
     [
         # A failed run: the termination code, else the state message.

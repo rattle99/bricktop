@@ -74,7 +74,7 @@ Sleep 800ms
 # Activity: wait for the line the script brings at about 22 seconds in, so
 # that a few new lines come in however fast the app started.
 Type "4"
-Wait+Screen /RUNNING -> TERMINATED/
+Wait+Screen /RUNNING -> (SUCCESS|FAILED)/
 Sleep 1500ms
 
 Type "q"

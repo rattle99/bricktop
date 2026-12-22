@@ -51,10 +51,9 @@ TRUNCATED_NOTE = "Newest runs only: the scan stopped at its limit."
 
 
 def _state_text(row: RunRow) -> Text:
-    lifecycle, result = row.lifecycle_state, row.result_state
-    if lifecycle in {"TERMINATED", "INTERNAL_ERROR"} and result:
-        return state_cell(result, RESULT_STYLE.get(result, ""), row.reason)
-    return state_cell(lifecycle, LIFECYCLE_STYLE.get(lifecycle, ""), row.reason)
+    shown = row.shown_state
+    styles = LIFECYCLE_STYLE if shown == row.lifecycle_state else RESULT_STYLE
+    return state_cell(shown, styles.get(shown, ""), row.reason)
 
 
 def _reason_lines(row: RunRow) -> list[str]:

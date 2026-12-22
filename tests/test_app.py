@@ -597,14 +597,17 @@ async def test_activity_feed_has_state_changes_and_cluster_events():
             terminated,
         ]
         client.runs = [
-            dataclasses.replace(client.runs[0], lifecycle_state="TERMINATED")
+            dataclasses.replace(
+                client.runs[0], lifecycle_state="TERMINATED", result_state="FAILED"
+            )
         ]
         await _refresh(pilot)
         await pilot.pause()
-        # The events come again, and are not repeated.
+        # The events come again, and are not repeated. An ended run is named
+        # by its result, as in the Runs table.
         assert set(feed_lines(app)[4:]) == {
             "[CLUSTER] eng-shared  RUNNING -> TERMINATING",
-            "[RUN] nightly-etl  RUNNING -> TERMINATED",
+            "[RUN] nightly-etl  RUNNING -> FAILED",
         }
         assert len(feed_lines(app)) == 6
 

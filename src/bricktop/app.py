@@ -163,7 +163,7 @@ class BricktopApp(App):
             key=lambda r: r.cluster_id, state=lambda r: r.state
         )
         self._run_differ: StateDiffer[RunRow] = StateDiffer(
-            key=lambda r: str(r.run_id), state=lambda r: r.lifecycle_state
+            key=lambda r: str(r.run_id), state=lambda r: r.shown_state
         )
         self._error_toast_seen: set[str] = set()
         # What the banner says of each source (identity, clusters, runs,

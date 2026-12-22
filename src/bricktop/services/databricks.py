@@ -220,6 +220,14 @@ class RunRow:
         return self.lifecycle_state in WAITING_LIFECYCLE_STATES
 
     @property
+    def shown_state(self) -> str:
+        """The result once the run has ended with one, else the lifecycle state."""
+        ended = self.lifecycle_state in {"TERMINATED", "INTERNAL_ERROR"}
+        if ended and self.result_state:
+            return self.result_state
+        return self.lifecycle_state
+
+    @property
     def reason(self) -> str:
         """Why the run failed or what it is waiting for; else empty."""
         if self.is_failed:
