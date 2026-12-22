@@ -12,6 +12,7 @@ from bricktop.widgets.formatting import (
     fmt_started,
     fmt_workers,
     join_texts,
+    short_user,
     state_cell,
 )
 from bricktop.widgets.table_pane import TablePane
@@ -91,17 +92,23 @@ class ClustersPane(TablePane[ClusterRow]):
         return (not row.is_alive, row.name.casefold(), row.cluster_id)
 
     def cells(self, row: ClusterRow) -> tuple:
+        # Only a roomy table has the width for the reason; the panel has it.
+        reason = row.reason if self.roomy else ""
         return (
             cell(row.name),
-            state_cell(row.state, STATE_STYLE.get(row.state, ""), row.reason),
+            state_cell(row.state, STATE_STYLE.get(row.state, ""), reason),
             fmt_workers(row),
             fmt_duration(row.uptime_seconds),
             _idle_cell(row),
-            cell(row.creator),
+            cell(short_user(row.creator)),
         )
 
     def search_text(self, row: ClusterRow) -> str:
-        return f"{super().search_text(row)} {row.cluster_id}"
+        # The state with its reason and the whole creator come from the row,
+        # so the filter finds the same rows whatever the cells have room for.
+        shown = super().search_text(row)
+        state = f"{row.state} {row.reason}"
+        return f"{shown} {state} {row.creator} {row.cluster_id}"
 
     def render_detail(self, row: ClusterRow | None) -> str:
         if row is None:

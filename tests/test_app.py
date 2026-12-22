@@ -18,7 +18,7 @@ from bricktop import paths
 from bricktop.app import WINDOW_RESCAN_SECONDS, BricktopApp, _PromptApp
 from bricktop.screens.help import HELP_BODY
 from bricktop.services.databricks import ClusterEventRow, RunRow
-from bricktop.services.demo import DEMO_HOST, DemoClient
+from bricktop.services.demo import DEMO_HOST, TAG_PREFIX, TAG_USER, DemoClient
 from bricktop.services.runs import RunsResult
 from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.header_bar import HeaderBar, host_forms
@@ -142,6 +142,36 @@ async def test_demo_shows_sample_data_and_opens_and_saves_nothing(
 
     assert not path.exists()
     assert not paths.CONFIG_FILE.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("size", "roomy"), [((130, 36), False), ((200, 40), True)])
+async def test_tables_fit_their_pane_and_a_roomy_one_has_the_reason(size, roomy):
+    client = DemoClient(FakeClock(time.time()))
+    app = make_app(
+        client,
+        host=DEMO_HOST,
+        demo=True,
+        scope="everyone",
+        tag_prefix=TAG_PREFIX,
+        tag_user=TAG_USER,
+    )
+    async with app.run_test(size=size) as pilot:
+        await settled(app)
+        for key, table_id in (("2", "#clusters-table"), ("3", "#runs-table")):
+            await pilot.press(key)
+            await pilot.pause()
+            await pilot.pause()
+            table = app.query_one(table_id, DataTable)
+            assert len(table.columns) == 6, table_id
+            # Nothing to scroll sideways for.
+            assert table.virtual_size.width <= table.size.width, table_id
+
+        # The Runs table is the one showing now.
+        runs = client.fetch_recent_runs(DAY_MS).rows
+        failed = next(run for run in runs if run.result_state == "FAILED")
+        state = table.get_cell(str(failed.run_id), "State").plain
+        assert (failed.reason in state) is roomy
 
 
 @pytest.mark.asyncio

@@ -13,6 +13,11 @@ index, clamped to the table. A rebuild also keeps the scroll offset. The
 cursor only follows a key once the user has moved it, with the keys or the
 mouse: until then it stays on the first row, whichever row that becomes.
 
+A rebuild puts in new columns as well, so each is as wide as its label and
+the rows now shown need. A table of ``ROOMY_TABLE_WIDTH`` columns or more is
+roomy: ``roomy`` tells ``cells`` so, and the rows are rebuilt when a resize
+takes the table across that width.
+
 A table with no rows to show is cut down to its header, and one dim line
 under it says why and which key helps; ``empty_text`` has the wording.
 
@@ -27,19 +32,25 @@ one and hidden on a short one. bricktop.tcss places it.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
 from rich.cells import cell_len
 from rich.text import Text
+from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.coordinate import Coordinate
+from textual.message import Message
 from textual.widgets import DataTable, Input, Static
 
 R = TypeVar("R")
 
 FILTER_PLACEHOLDER = "Filter: type text, Enter to keep, Esc to clear"
+
+# The width of the table, not of the screen, from which cells may show more.
+ROOMY_TABLE_WIDTH = 120
 
 
 def empty_text(rows_label: str, scope: str | None, needle: str | None = None) -> str:
@@ -78,6 +89,19 @@ def _cursor_in_view(table: DataTable) -> bool:
     return top <= table.cursor_row < bottom
 
 
+class PaneTable(DataTable):
+    """A DataTable that tells the pane around it how wide it has become."""
+
+    @dataclass
+    class Resized(Message):
+        """The table is width columns wide now; its Resize event does not bubble."""
+
+        width: int
+
+    def on_resize(self, event: events.Resize) -> None:
+        self.post_message(self.Resized(event.size.width))
+
+
 class TablePane(Horizontal, Generic[R]):
     """A DataTable with a detail panel for the row under the cursor.
 
@@ -89,7 +113,7 @@ class TablePane(Horizontal, Generic[R]):
     ``render_detail``.
     They may override ``sort_key`` to order the rows, ``search_text`` to let
     the filter find more than the cells show, and ``above_table`` to put
-    widgets over the table.
+    widgets over the table. ``cells`` may show more while ``roomy`` is true.
     """
 
     # Also in force while the filter input has the focus: the pane is its ancestor.
@@ -113,11 +137,13 @@ class TablePane(Horizontal, Generic[R]):
         # The scope the rows were chosen by; None until the first rows arrive.
         self._scope: str | None = None
         self._cursor_moved = False
+        # Whether the table is ROOMY_TABLE_WIDTH wide; not before it has a size.
+        self.roomy = False
 
     def compose(self) -> ComposeResult:
         with Vertical(id=f"{self.table_id}-wrap"):
             yield from self.above_table()
-            table = DataTable(id=self.table_id, zebra_stripes=True, cursor_type="row")
+            table = PaneTable(id=self.table_id, zebra_stripes=True, cursor_type="row")
             for label in self.COLUMNS:
                 table.add_column(label, key=label)
             yield table
@@ -235,14 +261,23 @@ class TablePane(Horizontal, Generic[R]):
 
     # ---- view ----
 
-    def _apply_view(self) -> None:
+    def on_pane_table_resized(self, event: PaneTable.Resized) -> None:
+        event.stop()
+        roomy = event.width >= ROOMY_TABLE_WIDTH
+        if roomy != self.roomy:
+            self.roomy = roomy
+            # The cells change width, so the columns are to be measured again.
+            self._apply_view(rebuild=True)
+
+    def _apply_view(self, rebuild: bool = False) -> None:
+        """Show the rows in store; rebuild also when keys and order are the same."""
         table = self.query_one(f"#{self.table_id}", DataTable)
         cursor_key = _cursor_key(table)
         keep = self._filter
         shown = [(k, r) for k, r in self._rows.items() if keep is None or keep(r)]
         shown.sort(key=lambda item: self.sort_key(item[1]))
         view = dict(shown)
-        if list(view) == [row.key.value for row in table.ordered_rows]:
+        if not rebuild and list(view) == [row.key.value for row in table.ordered_rows]:
             self._update_cells(table, view)
         else:
             self._rebuild(table, view, cursor_key)
@@ -270,9 +305,21 @@ class TablePane(Horizontal, Generic[R]):
         offset = table.scroll_offset
         cursor_was_in_view = _cursor_in_view(table)
         moved = self._cursor_moved
-        table.clear()
+        # A column only grows with its rows, so the columns go as well: new
+        # ones are measured from the rows that are shown now.
+        table.clear(columns=True)
+        for label in self.COLUMNS:
+            table.add_column(label, key=label)
+        columns = table.ordered_columns
         for key, row in view.items():
-            table.add_row(*self.cells(row), key=key)
+            cells = self.cells(row)
+            # The table measures new rows only once it is idle. Painted before
+            # that, as after a resize, it cuts every cell to the width of its
+            # label and goes on showing what it painted. So no column is left
+            # narrower than its cells, not even until then.
+            for column, value in zip(columns, cells):
+                column.content_width = max(column.content_width, _cell_width(value))
+            table.add_row(*cells, key=key)
         # A cursor the user has not moved is on the first row, and stays there.
         if moved and cursor_key in view:
             index = table.get_row_index(cursor_key)

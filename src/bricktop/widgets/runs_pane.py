@@ -18,6 +18,7 @@ from bricktop.widgets.formatting import (
     fmt_started,
     fmt_window,
     join_texts,
+    short_user,
     state_cell,
 )
 from bricktop.widgets.table_pane import TablePane
@@ -50,10 +51,10 @@ RESULT_STYLE = {
 TRUNCATED_NOTE = "Newest runs only: the scan stopped at its limit."
 
 
-def _state_text(row: RunRow) -> Text:
+def _state_text(row: RunRow, with_reason: bool) -> Text:
     shown = row.shown_state
     styles = LIFECYCLE_STYLE if shown == row.lifecycle_state else RESULT_STYLE
-    return state_cell(shown, styles.get(shown, ""), row.reason)
+    return state_cell(shown, styles.get(shown, ""), row.reason if with_reason else "")
 
 
 def _reason_lines(row: RunRow) -> list[str]:
@@ -100,16 +101,22 @@ class RunsPane(TablePane[RunRow]):
 
     def cells(self, row: RunRow) -> tuple:
         return (
-            _state_text(row),
+            # Only a roomy table has the width for the reason; the panel has it.
+            _state_text(row, with_reason=self.roomy),
             cell(row.run_name or "(unnamed)"),
             fmt_ago(row.start_time_ms),
             fmt_duration(row.duration_seconds),
             cell(row.trigger),
-            cell(row.creator.split("@")[0] if row.creator else ""),
+            cell(short_user(row.creator)),
         )
 
     def search_text(self, row: RunRow) -> str:
-        return f"{super().search_text(row)} {row.run_id} {row.job_id or ''}".rstrip()
+        # The state with its reason and the whole creator come from the row,
+        # so the filter finds the same rows whatever the cells have room for.
+        shown = super().search_text(row)
+        state = f"{row.shown_state} {row.reason}"
+        ids = f"{row.run_id} {row.job_id or ''}"
+        return f"{shown} {state} {row.creator} {ids}".rstrip()
 
     def render_detail(self, row: RunRow | None) -> str:
         if row is None:

@@ -53,6 +53,11 @@ def state_cell(state: str, style: str, reason: str) -> Text:
     return text
 
 
+def short_user(user: str) -> str:
+    """Return the part of a user's address before the "@"; a bare name whole."""
+    return user.split("@")[0]
+
+
 def join_texts(*texts: str) -> str:
     """Return the texts that say something as one line, a repeated one once."""
     lines = (" ".join(text.split()) for text in texts)

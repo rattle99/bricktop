@@ -162,10 +162,12 @@ principal instead, and no naming rule is needed.
 Keep bricktop in a pane beside the agent and press `m` until the header shows
 `scope: tagged`. Below 100 columns the detail panel moves under the table and
 the stat cards shrink; below 24 rows both are hidden. A failed run shows its
-reason next to the state and the full message in the detail panel. A queued
-or waiting run shows why it waits. A cluster's idle time shows against its
-auto-stop, in red once past it, or after 30 minutes with auto-stop off. Press
-`y` to copy the link of the selected run and give it to the agent.
+reason and the full message in the detail panel at any width. On a wide
+terminal, from about 175 columns, the reason is next to the state as well. A
+queued or waiting run shows why it waits in the same places. A cluster's idle
+time shows against its auto-stop, in red once past it, or after 30 minutes
+with auto-stop off. Press `y` to copy the link of the selected run and give
+it to the agent.
 
 To try the `tagged` scope on sample data, run `bricktop --demo` and press `m`.
 
