@@ -613,12 +613,17 @@ class BricktopApp(App):
     def _show_summary(self) -> Summary:
         """Sum up the rows in scope as of now and show that on the Now tab.
 
+        The tab waits until the clusters and the runs have each come once:
+        a sum of one kind alone would say, for one, that nothing failed
+        before any run has been read.
+
         Returned for the stat cards: the caller pushes those of its own kind
         of rows, so each card gets one point per fetch of its data.
         """
         now_ms = int(time.time() * 1000)
         summary = summarize(self._cluster_rows, self._run_rows, now_ms)
-        self.query_one(NowPane).update_summary(summary, self._scope.name)
+        if self._clusters is not None and self._runs is not None:
+            self.query_one(NowPane).update_summary(summary, self._scope.name)
         return summary
 
     def _apply_events(self, events: list[ActivityEvent]) -> None:

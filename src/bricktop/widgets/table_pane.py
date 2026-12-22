@@ -54,19 +54,28 @@ FILTER_PLACEHOLDER = "Filter: type text, Enter to keep, Esc to clear"
 ROOMY_TABLE_WIDTH = 120
 
 
-def empty_text(rows_label: str, scope: str | None, needle: str | None = None) -> str:
+def empty_text(
+    rows_label: str,
+    scope: str | None,
+    needle: str | None = None,
+    *,
+    loading: str | None = None,
+    none: str | None = None,
+) -> str:
     """Return the line a table shows in place of its rows, key to press included.
 
     rows_label names the rows, as in "clusters". scope is the scope the rows
     were chosen by, None while the first result is still to come. needle is
     the filter text, given when it is the filter that hides every row.
+    loading, when given, is the whole line before the first result, and none
+    the start of the line for a scope with no rows, in place of "No clusters".
     """
     if scope is None:
-        return f"Loading {rows_label}..."
+        return loading or f"Loading {rows_label}..."
     if needle is not None:
         return f'Nothing matches "{needle}". Press Esc to clear the filter.'
     widen = "" if scope == "everyone" else " Press m to widen the scope."
-    return f"No {rows_label} in scope {scope}.{widen}"
+    return f"{none or f'No {rows_label}'} in scope {scope}.{widen}"
 
 
 def _cell_width(value: object) -> int:
@@ -125,9 +134,11 @@ class TablePane(Horizontal, Generic[R]):
     ``empty_label`` and ``rows_label``; and override ``row_key``, ``cells``, and
     ``render_detail``. One that leaves ``detail_id`` empty has no detail panel
     and needs no ``render_detail``.
-    They may override ``sort_key`` to order the rows, ``search_text`` to let
-    the filter find more than the cells show, and ``above_table`` to put
-    widgets over the table. ``cells`` may show more while ``roomy`` is true.
+    They may set ``loading_text`` and ``none_text`` to word the line shown
+    when there are no rows otherwise. They may override ``sort_key`` to order
+    the rows, ``search_text`` to let the filter find more than the cells show,
+    and ``above_table`` to put widgets over the table. ``cells`` may show more
+    while ``roomy`` is true.
     """
 
     # Also in force while the filter input has the focus: the pane is its ancestor.
@@ -141,6 +152,9 @@ class TablePane(Horizontal, Generic[R]):
     empty_label: str = "No selection"
     # What the rows are, in the line shown when there are none.
     rows_label: str = "rows"
+    # To word that line otherwise: see loading and none of empty_text.
+    loading_text: str | None = None
+    none_text: str | None = None
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -372,7 +386,15 @@ class TablePane(Horizontal, Generic[R]):
         if empty:
             # With rows in store it is the filter that leaves none to show.
             needle = self.query_one(Input).value if self._rows else None
-            line.update(empty_text(self.rows_label, self._scope, needle))
+            line.update(
+                empty_text(
+                    self.rows_label,
+                    self._scope,
+                    needle,
+                    loading=self.loading_text,
+                    none=self.none_text,
+                )
+            )
         line.display = empty
         # The stylesheet cuts an empty table down to its header, so that the
         # line comes where the first row would be.

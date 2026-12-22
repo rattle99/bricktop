@@ -715,12 +715,14 @@ async def test_now_tab_and_cards_show_what_needs_attention_and_what_runs():
         start_time_ms=now - 5 * MINUTE_MS,
         queue_reason="Max concurrent runs",
     )
-    # With auto-stop off, as the helper leaves it.
+    # With auto-stop off, as the helper leaves it. Its last activity is from
+    # before the restart, so it has been idle for as long as it has been up.
     idle = cluster_row(
         "c-1",
         "adhoc",
         start_time_ms=now - 5 * HOUR_MS,
-        last_activity_ms=now - 2 * HOUR_MS,
+        last_restarted_ms=now - 40 * MINUTE_MS,
+        last_activity_ms=now - 3 * HOUR_MS,
     )
     busy = cluster_row(
         "c-2", "shared", start_time_ms=now - 9 * HOUR_MS, last_activity_ms=now
@@ -743,7 +745,8 @@ async def test_now_tab_and_cards_show_what_needs_attention_and_what_runs():
         assert _shown(attention) == ["run load", "cluster adhoc"]
         text = table_text(attention)
         assert "RUN_EXECUTION_ERROR - ValueError: bad input" in text
-        assert "auto-stop off" in text
+        (adhoc,) = [line for line in text.splitlines() if "adhoc" in line]
+        assert "40m ago" in adhoc and "idle 40m, auto-stop off" in adhoc
         # The reason is cut off at the edge of the pane: nothing scrolls sideways.
         assert attention.virtual_size.width > attention.size.width
         assert not attention.show_horizontal_scrollbar
@@ -803,6 +806,32 @@ async def test_now_tab_leaves_the_focus_where_the_user_has_moved_the_cursor():
         await _refresh(pilot)
         assert app.query_one("#now-attention-table", DataTable).row_count == 1
         assert app.focused is app.query_one("#now-running-table", DataTable)
+
+
+@pytest.mark.asyncio
+async def test_now_tab_waits_for_clusters_and_runs_then_says_why_it_is_empty():
+    stopped = cluster_row(state="TERMINATED")
+    client = StubClient([stopped], [])
+    app = make_app(client)
+
+    def line(pane: str) -> str:
+        return str(app.query_one(f"#{pane} .empty-state", Static).visual)
+
+    client.scanning.clear()
+    try:
+        async with app.run_test(size=(140, 40)) as pilot:
+            clusters = app.query_one("#clusters-table", DataTable)
+            await eventually(lambda: clusters.row_count == 1)
+            assert line("now-attention") == line("now-running") == "Loading..."
+            client.scanning.set()
+            await settled(app)
+            mine = " in scope mine. Press m to widen the scope."
+            assert line("now-attention") == f"Nothing needs attention{mine}"
+            assert line("now-running") == f"Nothing is running{mine}"
+            await pilot.press("m")
+            assert line("now-running") == "Nothing is running in scope everyone."
+    finally:
+        client.scanning.set()
 
 
 @pytest.mark.asyncio

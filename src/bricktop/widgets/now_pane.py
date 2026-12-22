@@ -14,6 +14,7 @@ by moving the focus elsewhere or the cursor of the table that has it.
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from textual.app import ComposeResult
@@ -56,6 +57,7 @@ class NowTable(TablePane[Row]):
     """
 
     css_class = "now-table"
+    loading_text = "Loading..."
 
     def row_key(self, row: Row) -> str:
         if isinstance(row, RunRow):
@@ -103,7 +105,7 @@ class AttentionPane(NowTable):
     BORDER_TITLE = "Needs attention"
     COLUMNS = ("What", "Name", "State", "Since", "Why")
     table_id = "now-attention-table"
-    rows_label = "failed or idle work"
+    none_text = "Nothing needs attention"
 
     def run_cells(self, row: RunRow) -> tuple:
         why = join_texts(
@@ -112,8 +114,13 @@ class AttentionPane(NowTable):
         return (fmt_ago(row.end_time_ms or row.start_time_ms), cell(why))
 
     def cluster_cells(self, row: ClusterRow) -> tuple:
+        # From the idle time, not the last activity: that one may predate a
+        # restart, and Why goes by the idle time.
+        idle = row.idle_seconds
+        now_ms = int(time.time() * 1000)
+        since = None if idle is None else now_ms - idle * 1000
         return (
-            fmt_ago(row.last_activity_ms),
+            fmt_ago(since, now_ms),
             cell(_idle_why(row), IDLE_STYLE["alert"]),
         )
 
@@ -124,7 +131,7 @@ class RunningPane(NowTable):
     BORDER_TITLE = "Running"
     COLUMNS = ("What", "Name", "State", "Started", "For", "Note")
     table_id = "now-running-table"
-    rows_label = "running work"
+    none_text = "Nothing is running"
 
     def run_cells(self, row: RunRow) -> tuple:
         waits_for = join_texts(row.queue_reason, row.state_message)
