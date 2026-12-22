@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import logging
+import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -158,10 +159,16 @@ _PARAMETER_FIELDS = (
 )
 
 
+def _by_key(pairs: dict) -> list[tuple]:
+    # The CLI prints a JSON object with its keys sorted and the SDK keeps the
+    # order of the API, so only a sorted dict reads the same on both.
+    return sorted(pairs.items())
+
+
 def _items(value: object) -> list[str]:
-    """A dict as k=v items and a list as its items; anything else has none."""
+    """A dict as k=v items by key and a list as its items; anything else has none."""
     if isinstance(value, dict):
-        return [f"{k}={v}" for k, v in value.items()]
+        return [f"{k}={v}" for k, v in _by_key(value)]
     if isinstance(value, list):
         return [str(item) for item in value]
     return []
@@ -224,10 +231,28 @@ def _run_parameters(run: Run) -> list[tuple[str, str]]:
     # as_dict leaves out the fields that are not set.
     for name, value in (overriding.as_dict() if overriding else {}).items():
         if isinstance(value, dict):
-            pairs.extend((str(k), _plain(v)) for k, v in value.items())
+            pairs.extend((str(k), _plain(v)) for k, v in _by_key(value))
         else:
             pairs.append((name, _plain(value)))
     return pairs
+
+
+# What a terminal obeys instead of showing. Textual passes ESC on, so the
+# colours of a notebook traceback would repaint the card and any output could
+# clear the screen. In turn: a CSI sequence; an OSC string up to its BEL or
+# ST, and no further than its line, so one left open costs only that; any
+# other escape; the control characters but newline and tab.
+_NOT_SHOWN = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]?"
+    r"|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)?"
+    r"|\x1b[ -/]*[0-~]?"
+    r"|[\x00-\x08\x0b-\x1f\x7f-\x9f]"
+)
+
+
+def _printable(text: str) -> str:
+    """text without its escape sequences and control characters."""
+    return _NOT_SHOWN.sub("", text)
 
 
 def _trace_end(trace: str) -> str:
@@ -264,8 +289,11 @@ def load_run_detail(
         except Exception as exc:  # noqa: BLE001
             log.debug("output of task run %d failed: %s", task.run_id, exc)
             continue
+        # Both are program output. The cap counts what is left to show.
         tasks[i] = dataclasses.replace(
-            task, error=output.error or "", trace=_trace_end(output.error_trace or "")
+            task,
+            error=_printable(output.error or ""),
+            trace=_trace_end(_printable(output.error_trace or "")),
         )
     listed: list[BaseRun] = []
     # A one-time run has no job to list the runs of.

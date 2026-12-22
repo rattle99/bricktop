@@ -9,6 +9,7 @@ from textual.app import ComposeResult
 from textual.widgets import Static
 
 from bricktop.services.databricks import RunRow
+from bricktop.services.run_detail import TaskRow
 from bricktop.services.runs import DEFAULT_RUN_WINDOW_MS
 from bricktop.widgets.formatting import (
     cell,
@@ -51,23 +52,28 @@ RESULT_STYLE = {
 TRUNCATED_NOTE = "Newest runs only: the scan stopped at its limit."
 
 
-def state_text(row: RunRow, with_reason: bool) -> Text:
+def state_text(row: RunRow | TaskRow, with_reason: bool) -> Text:
+    """The shown state of a run, or of a task of one, in the style of that state."""
     shown = row.shown_state
     styles = LIFECYCLE_STYLE if shown == row.lifecycle_state else RESULT_STYLE
     return state_cell(shown, styles.get(shown, ""), row.reason if with_reason else "")
 
 
-def _reason_lines(row: RunRow) -> list[str]:
-    """The detail line on why the run failed or is waiting; none otherwise."""
+def why(row: RunRow) -> str:
+    """Why the run failed or is waiting, in full; empty for any other run."""
     if row.is_failed:
-        why = join_texts(
+        return join_texts(
             row.termination_code, row.termination_message, row.state_message
         )
-    elif row.is_waiting:
-        why = join_texts(row.queue_reason, row.state_message)
-    else:
-        why = ""
-    return [f"why: {esc(why)}"] if why else []
+    if row.is_waiting:
+        return join_texts(row.queue_reason, row.state_message)
+    return ""
+
+
+def _reason_lines(row: RunRow) -> list[str]:
+    """The detail line on why the run failed or is waiting; none otherwise."""
+    reason = why(row)
+    return [f"why: {esc(reason)}"] if reason else []
 
 
 class RunsPane(TablePane[RunRow]):

@@ -93,6 +93,12 @@ def _cursor_in_view(table: DataTable) -> bool:
 class PaneTable(DataTable):
     """A DataTable that tells the pane around it how wide it has become."""
 
+    # The footer names a key by the binding nearest the focus, which for Enter
+    # on a table is the table's own, a hidden one. Shown under the label of
+    # the app's binding for Enter, it keeps that label in the footer. The
+    # table still only posts RowSelected: what follows is up to the app.
+    BINDINGS = [Binding("enter", "select_cursor", "Detail")]
+
     @dataclass
     class Resized(Message):
         """The table is width columns wide now; its Resize event does not bubble."""
@@ -223,6 +229,14 @@ class TablePane(Horizontal, Generic[R]):
         """Return the row under the cursor, or None when the table is empty."""
         key = _cursor_key(self.query_one(f"#{self.table_id}", DataTable))
         return self._rows.get(key) if key is not None else None
+
+    def move_cursor_to(self, key: str) -> None:
+        """Put the cursor on the row of key, as the user would; not if it is hidden."""
+        table = self.query_one(f"#{self.table_id}", DataTable)
+        if key in table.rows:
+            table.move_cursor(row=table.get_row_index(key), animate=False)
+            # Also when the cursor was on that row already: it follows it now.
+            self._cursor_moved = True
 
     def focus_table(self) -> None:
         """Give the table the focus, unless the focus is in the pane already.

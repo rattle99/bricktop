@@ -199,17 +199,22 @@ async def test_cursor_stays_on_its_row_through_refreshes():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("keys", "selected"),
+    ("keys", "sent_to", "selected"),
     [
         # Not moved yet: the cursor stays on the first row, whichever it is.
-        ((), ALPHA),
-        (("down",), GAMMA),
+        ((), None, ALPHA),
+        (("down",), None, GAMMA),
         # Moved, if only back to the first row: the cursor is on that row.
-        (("down", "up"), BETA),
+        (("down", "up"), None, BETA),
+        # Sent to a row by the app, if only to the one it is on, counts as moved.
+        ((), "c-3", GAMMA),
+        ((), "c-2", BETA),
+        # A row that is not shown takes no cursor.
+        ((), "c-1", ALPHA),
     ],
 )
 async def test_new_first_row_takes_the_cursor_only_until_the_user_has_moved_it(
-    keys: tuple[str, ...], selected: ClusterRow
+    keys: tuple[str, ...], sent_to: str | None, selected: ClusterRow
 ):
     pane = ClustersPane()
     async with HostApp(pane).run_test(size=(140, 40)) as pilot:
@@ -218,6 +223,8 @@ async def test_new_first_row_takes_the_cursor_only_until_the_user_has_moved_it(
         pane.update_rows([BETA, GAMMA])
         _table(pane).focus()
         await pilot.press(*keys)
+        if sent_to is not None:
+            pane.move_cursor_to(sent_to)
         await _settle(pilot)
 
         pane.update_rows([BETA, GAMMA, ALPHA])

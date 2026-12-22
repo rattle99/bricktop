@@ -284,7 +284,8 @@ Screen.short #now-attention {
 /* Modal screens: Textual leaves their content in the top left corner */
 
 HelpScreen,
-ConfigScreen {
+ConfigScreen,
+RunDetailScreen {
     align: center middle;
 }
 
@@ -328,4 +329,49 @@ ConfigScreen {
     padding: 1 2;
     border: round $primary;
     background: $surface;
+}
+
+/* Run detail: a card over the whole window, of which only the body scrolls */
+
+#run-detail-card {
+    width: 100%;
+    height: 100%;
+    padding: 0 1;
+    border: round $primary;
+    background: $surface;
+}
+
+#run-detail-status {
+    margin-top: 1;
+    color: $text-muted;
+}
+
+#run-detail-status.failed {
+    color: $error;
+    text-style: bold;
+}
+
+#run-detail-body {
+    height: 1fr;
+    margin-top: 1;
+}
+
+/* As tall as its rows, and no scrolling sideways: Parameters ends at the edge */
+
+#run-detail-tasks {
+    height: auto;
+    /* Above any task count: DataTable's own 100% would cut it at the body. */
+    max-height: 1000;
+    overflow-x: hidden;
+}
+
+#run-detail-errors,
+#run-detail-parameters,
+#run-detail-history {
+    margin-top: 1;
+}
+
+#run-detail-keys {
+    height: 1;
+    text-style: dim;
 }

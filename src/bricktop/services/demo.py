@@ -407,8 +407,9 @@ class DemoClient:
         if found is None:
             return None
         row = _run_row(*found, now)
-        others = sorted(
-            (s for s in scripted if s[2].job == found[2].job and s[0] != run_id),
+        # The latest runs of the job, this one among them while it is one.
+        of_job = sorted(
+            (s for s in scripted if s[2].job == found[2].job),
             key=lambda s: s[1],
             reverse=True,
         )
@@ -416,7 +417,7 @@ class DemoClient:
             run=row,
             tasks=_task_rows(*found, row, now),
             parameters=list(PARAMETERS),
-            history=[_run_row(*s, now) for s in others[:HISTORY_RUNS]],
+            history=[_run_row(*s, now) for s in of_job[:HISTORY_RUNS]],
         )
 
     def fetch_cluster_events(

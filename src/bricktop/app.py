@@ -18,7 +18,7 @@ from textual.app import App, ComposeResult
 from textual.containers import Vertical
 from textual.notifications import SeverityLevel
 from textual.reactive import reactive
-from textual.widgets import Footer, Static, TabbedContent, TabPane
+from textual.widgets import DataTable, Footer, Static, TabbedContent, TabPane
 
 from bricktop import clipboard, links, paths
 from bricktop import config as cfg
@@ -33,16 +33,18 @@ from bricktop.activity import (
 from bricktop.scope import Scope, next_scope
 from bricktop.screens.config import ConfigScreen
 from bricktop.screens.help import HelpScreen
+from bricktop.screens.run_detail import RunDetailScreen
 from bricktop.services.cli import is_cli_available
 from bricktop.services.databricks import ClusterRow, RunRow
 from bricktop.services.protocol import Client
+from bricktop.services.run_detail import RunDetail
 from bricktop.services.runs import RunsResult, RunTracker, combine_runs
 from bricktop.summary import Summary, summarize
 from bricktop.widgets.activity_pane import ActivityPane
 from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.formatting import esc
 from bricktop.widgets.header_bar import HeaderBar
-from bricktop.widgets.now_pane import NowPane
+from bricktop.widgets.now_pane import NowPane, NowTable
 from bricktop.widgets.runs_pane import RunsPane
 from bricktop.widgets.stat_cards import StatCardRow
 from bricktop.widgets.table_pane import TablePane
@@ -56,6 +58,12 @@ ONE_HOUR_MS = 60 * 60 * 1000
 # starts and finishes between two ticks is on no list until the next scan, so
 # it shows up to this much later.
 WINDOW_RESCAN_SECONDS = 60
+
+# How many details of runs that have ended are kept, to show again at once.
+DETAILS_KEPT = 20
+
+# Why a run has no detail when the client answers None.
+NO_SUCH_RUN = "the workspace has no such run"
 
 THEMES = (
     "textual-dark",
@@ -96,6 +104,8 @@ class BricktopApp(App):
     VERTICAL_BREAKPOINTS = [(0, "short"), (24, "tall")]
 
     BINDINGS = [
+        # First, which is where the footer has the Enter of a focused table.
+        ("enter", "detail", "Detail"),
         ("q", "quit", "Quit"),
         ("question_mark", "help", "Help"),
         ("f", "freeze", "Freeze"),
@@ -168,6 +178,9 @@ class BricktopApp(App):
         self._run_differ: StateDiffer[RunRow] = StateDiffer(
             key=lambda r: str(r.run_id), state=lambda r: r.shown_state
         )
+        # The details of runs that had ended when they were loaded, by run
+        # id, the latest DETAILS_KEPT of them, oldest first.
+        self._details: dict[int, RunDetail] = {}
         self._error_toast_seen: set[str] = set()
         # What the banner says of each source (identity, clusters, runs,
         # setup) whose last attempt failed, the most recent failure last.
@@ -296,12 +309,22 @@ class BricktopApp(App):
                 if r.state == "RUNNING"
             ][:10]
             self._fetch_events_for_running_clusters(running)
+        screen = self._detail_screen()
+        if screen is not None and screen.run.is_active:
+            # The tasks of the run on show move on as the rows underneath do.
+            self._fetch_run_detail(screen.run_id)
 
     def _active_tab(self) -> str:
         try:
             return self.query_one(TabbedContent).active or ""
         except Exception:  # noqa: BLE001
             return ""
+
+    def _detail_screen(self) -> RunDetailScreen | None:
+        """The detail screen of a run, while it is the screen on top."""
+        # Not self.screen, which raises once a closing app has no screen left.
+        top = self.screen_stack[-1:]
+        return top[0] if top and isinstance(top[0], RunDetailScreen) else None
 
     # worker entry points (run in threads; never touch widgets directly)
 
@@ -462,6 +485,19 @@ class BricktopApp(App):
         if events:
             self.call_from_thread(self._apply_events, events)
 
+    @work(exclusive=True, thread=True, group="detail")
+    def _fetch_run_detail(self, run_id: int) -> None:
+        assert self._client is not None
+        detail: RunDetail | None = None
+        # Why there is no detail, for the screen to say.
+        reason = NO_SUCH_RUN
+        try:
+            detail = self._client.fetch_run_detail(run_id)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("run detail fetch failed")
+            reason = _short_error(exc)
+        self.call_from_thread(self._apply_run_detail, run_id, detail, reason)
+
     # appliers (main thread)
 
     def _apply_client(self, client: Client) -> None:
@@ -589,6 +625,30 @@ class BricktopApp(App):
         for feed in ("#activity", "#now-activity-pane"):
             self.query_one(feed, ActivityPane).merge(events)
 
+    def _apply_run_detail(
+        self, run_id: int, detail: RunDetail | None, reason: str
+    ) -> None:
+        """Hand a loaded detail to the screen of its run, if that is still on top.
+
+        Without a detail the screen is told reason, which says why there is
+        none. That stays out of the banner and the toasts: only this screen
+        asked for the run.
+        """
+        screen = self._detail_screen()
+        if screen is None or screen.run_id != run_id:
+            return
+        if detail is None:
+            screen.show_failure(reason)
+            return
+        # Taken out first: the latest goes last, and a run that is active
+        # again, after a repair, is not kept as it ended.
+        self._details.pop(run_id, None)
+        if not detail.run.is_active:
+            self._details[run_id] = detail
+            if len(self._details) > DETAILS_KEPT:
+                del self._details[next(iter(self._details))]
+        screen.show_detail(detail)
+
     # actions
 
     def action_quit(self) -> None:
@@ -669,6 +729,45 @@ class BricktopApp(App):
         for pane in showing.query(TablePane):
             pane.focus_table()
 
+    def action_detail(self) -> None:
+        """Enter with the focus off the tables: the row of the tab that is showing."""
+        tab = self._active_tab()
+        if tab == "tab-now":
+            self._enter(self.query_one(NowPane).selected_row())
+        elif tab == "tab-runs":
+            self._enter(self.query_one(RunsPane).selected_row())
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        """Enter on a table that has the focus, or a click on its cursor row."""
+        panes = (n for n in event.data_table.ancestors if isinstance(n, TablePane))
+        pane = next(panes, None)
+        # Not the Clusters tab: its panel shows the cluster already.
+        if isinstance(pane, (RunsPane, NowTable)):
+            self._enter(pane.selected_row())
+
+    def _enter(self, row: ClusterRow | RunRow | None) -> None:
+        """Open the detail of a run; show a cluster on the Clusters tab."""
+        # Only from the main screen: a second Enter can be on its way here
+        # while the detail screen of the first one comes up.
+        if row is None or self.screen is not self.default_screen:
+            return
+        if isinstance(row, ClusterRow):
+            self.action_show_tab("tab-clusters")
+            self.query_one(ClustersPane).move_cursor_to(row.cluster_id)
+            return
+        # An active run is loaded anew: it moves on, and a run that had ended
+        # is active again after a repair.
+        kept = None if row.is_active else self._details.get(row.run_id)
+        self.push_screen(RunDetailScreen(row, kept))
+        if kept is None:
+            self._fetch_run_detail(row.run_id)
+
+    def action_reload_detail(self) -> None:
+        """r in the detail screen: load its run again, kept or not."""
+        screen = self._detail_screen()
+        if screen is not None:
+            self._fetch_run_detail(screen.run_id)
+
     def action_open_selected(self) -> None:
         row = self._selected_row()
         if row is None:
@@ -722,7 +821,11 @@ class BricktopApp(App):
 
         On the Now tab that is the cursor of the table NowPane.selected_row
         picks. Without such a row a toast says why, and None is returned.
+        While the detail screen is on top it is the run on show there.
         """
+        screen = self._detail_screen()
+        if screen is not None:
+            return screen.run
         tab = self._active_tab()
         pane: NowPane | ClustersPane | RunsPane
         if tab == "tab-now":

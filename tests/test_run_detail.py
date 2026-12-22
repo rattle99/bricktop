@@ -93,6 +93,20 @@ def _detail(*args: Any, **kwargs: Any) -> RunDetail:
             "etl:load",
             "fast day=mon",
         ),
+        # A dict goes by its keys, whatever order it came in; a list stays.
+        (
+            {
+                "python_wheel_task": {
+                    "package_name": "etl",
+                    "entry_point": "load",
+                    "parameters": ["z", "a"],
+                    "named_parameters": {"mode": "full", "day": "mon"},
+                }
+            },
+            "wheel",
+            "etl:load",
+            "z a day=mon mode=full",
+        ),
         (
             {
                 "sql_task": {
@@ -186,7 +200,12 @@ def test_tasks_keep_their_order_and_only_the_failed_one_gets_its_output():
             },
         ],
     }
-    output = {"error": "ValueError: no rows", "error_trace": "Traceback\nValueError"}
+    # Coloured as a notebook traceback is, under a window title and with a CR:
+    # only the text and its line breaks are kept.
+    output = {
+        "error": "\x1b[31mValueError: no rows\x1b[0m",
+        "error_trace": "\x1b]0;t\x07\x1b[0;31mTraceback\x1b[0m\r\n\x1bcValueError",
+    }
 
     detail, output_calls, _ = _load(run, {72: output})
 
@@ -262,7 +281,8 @@ def test_run_parameters_are_those_of_the_job_and_then_the_overrides():
             {"name": "mode", "default": "full"},
         ],
         "overriding_parameters": {
-            "notebook_params": {"limit": "5"},
+            # A dict goes by its keys, whatever order it came in.
+            "notebook_params": {"limit": "5", "after": "mon"},
             "python_params": ["--fast", "now"],
         },
     }
@@ -270,6 +290,7 @@ def test_run_parameters_are_those_of_the_job_and_then_the_overrides():
     assert _detail(run).parameters == [
         ("day", "tue"),
         ("mode", "full"),
+        ("after", "mon"),
         ("limit", "5"),
         ("python_params", "--fast now"),
     ]
@@ -278,7 +299,9 @@ def test_run_parameters_are_those_of_the_job_and_then_the_overrides():
 def test_trace_over_the_cap_keeps_its_end_under_a_line_that_says_so():
     at_cap = "e" * MAX_TRACE_CHARS
     tasks = [{"task_key": "t", "run_id": n, "state": FAILED} for n in (71, 72)]
-    outputs = {71: {"error_trace": at_cap}, 72: {"error_trace": "s" + at_cap}}
+    # The cap counts what is shown, so a colour code does not put a trace over it.
+    coloured = {"error_trace": "\x1b[0m" + at_cap}
+    outputs = {71: coloured, 72: {"error_trace": "s" + at_cap}}
 
     whole, cut = (t.trace for t in _detail({"tasks": tasks}, outputs).tasks)
 
