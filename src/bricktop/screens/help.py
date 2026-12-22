@@ -18,7 +18,7 @@ HELP_BODY = """[b]bricktop[/b]  keyboard
   [b]/[/b]           Filter clusters or runs; Esc clears
   [b]m[/b]           Cycle scope: mine / tagged / everyone
   [b]t[/b]           Cycle theme
-  [b]1..4[/b]        Jump to Dashboard / Clusters / Runs / Activity
+  [b]1..4[/b]        Jump to Now / Clusters / Runs / Activity
   [b]q[/b]           Quit
 
 [dim]Press Esc to close.[/dim]

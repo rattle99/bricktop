@@ -26,7 +26,8 @@ rows at once: a row stays when the text is a case-insensitive substring of
 its ``search_text``. Enter keeps the filter, Esc clears it.
 
 The detail panel is beside the table on a wide screen, below it on a narrow
-one and hidden on a short one. bricktop.tcss places it.
+one and hidden on a short one. bricktop.tcss places it. A pane with an empty
+``detail_id`` has no panel: the tables of the Now tab are such panes.
 """
 
 from __future__ import annotations
@@ -101,6 +102,12 @@ class PaneTable(DataTable):
     def on_resize(self, event: events.Resize) -> None:
         self.post_message(self.Resized(event.size.width))
 
+    def action_scroll_end(self) -> None:
+        # With a row cursor, End scrolls to the right edge even where the
+        # stylesheet hides the overflow, and no scrollbar would show it.
+        if self.allow_horizontal_scroll:
+            super().action_scroll_end()
+
 
 class TablePane(Horizontal, Generic[R]):
     """A DataTable with a detail panel for the row under the cursor.
@@ -110,7 +117,8 @@ class TablePane(Horizontal, Generic[R]):
 
     Subclasses must set ``COLUMNS``, ``css_class``, ``table_id``, ``detail_id``,
     ``empty_label`` and ``rows_label``; and override ``row_key``, ``cells``, and
-    ``render_detail``.
+    ``render_detail``. One that leaves ``detail_id`` empty has no detail panel
+    and needs no ``render_detail``.
     They may override ``sort_key`` to order the rows, ``search_text`` to let
     the filter find more than the cells show, and ``above_table`` to put
     widgets over the table. ``cells`` may show more while ``roomy`` is true.
@@ -159,8 +167,9 @@ class TablePane(Horizontal, Generic[R]):
             )
             box.display = False
             yield box
-        with VerticalScroll(id=self.detail_id):
-            yield Static(self.empty_label, id=self.detail_content_id, markup=True)
+        if self.detail_id:
+            with VerticalScroll(id=self.detail_id):
+                yield Static(self.empty_label, id=self.detail_content_id, markup=True)
 
     def on_mount(self) -> None:
         table = self.query_one(f"#{self.table_id}", DataTable)
@@ -366,6 +375,8 @@ class TablePane(Horizontal, Generic[R]):
         self._render_selected_into_rail(self.selected_row())
 
     def _render_selected_into_rail(self, row: R | None) -> None:
+        if not self.detail_id:
+            return
         try:
             target = self.query_one(f"#{self.detail_content_id}", Static)
         except Exception:  # noqa: BLE001

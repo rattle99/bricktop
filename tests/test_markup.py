@@ -29,6 +29,10 @@ CLUSTER_ID = "0512-[/id]"
 CLUSTER_NAME = "etl [/prod] [b]x"
 RUN_ID = 884213
 RUN_NAME = "[agent] nightly"
+WAITS_FOR = "[/q] no slot"
+FAILED_ID = 884214
+FAILED_NAME = "[agent] load"
+WHY = "[/why] bad [input]"
 RUN_URL = "https://dbc.example/#job/42/run/884213?tag=[/x]"
 USER_NAME = "a[b]c"
 RUN_CREATOR = "x[/]y@example.com"
@@ -82,7 +86,9 @@ def _cluster() -> ClusterRow:
 def _run() -> RunRow:
     return run_row(
         RUN_ID,
+        "QUEUED",
         run_name=RUN_NAME,
+        queue_reason=WAITS_FOR,
         cluster_id=CLUSTER_ID,
         trigger="[/trig]",
         run_page_url=RUN_URL,
@@ -113,7 +119,15 @@ def _plain(cell: object) -> str:
 @pytest.mark.asyncio
 async def test_workspace_text_shows_literally_in_the_app():
     host = "https://dbc.example/[/b]"
-    client = StubClient([_cluster()], [_run()], host=host, me=USER_NAME)
+    failed = run_row(
+        FAILED_ID,
+        "TERMINATED",
+        "FAILED",
+        run_name=FAILED_NAME,
+        end_time_ms=now_ms(),
+        termination_message=WHY,
+    )
+    client = StubClient([_cluster()], [_run(), failed], host=host, me=USER_NAME)
     client.events = [
         ClusterEventRow(1_700_000_000_000, "EDITED", f"by {USER_NAME}", "")
     ]
@@ -125,18 +139,18 @@ async def test_workspace_text_shows_literally_in_the_app():
         left = str(app.query_one("#header-left", Static).visual)
         assert host in left and USER_NAME in left
 
-        dash_clusters = app.query_one("#dash-clusters-table", DataTable)
-        assert [_plain(c) for c in dash_clusters.get_row_at(0)[:2]] == [
-            CLUSTER_NAME,
-            "RUNNING",
-        ]
-        assert CLUSTER_NAME in table_text(dash_clusters)
-        dash_runs = app.query_one("#dash-runs-table", DataTable)
-        assert [_plain(c) for c in dash_runs.get_row_at(0)[1:3]] == [
-            RUN_NAME,
-            "RUNNING",
-        ]
-        assert RUN_NAME in table_text(dash_runs)
+        table = app.query_one("#now-attention-table", DataTable)
+        key = f"run:{FAILED_ID}"
+        assert _plain(table.get_cell(key, "Name")) == FAILED_NAME
+        assert _plain(table.get_cell(key, "Why")) == WHY
+        for shown in (FAILED_NAME, WHY):
+            assert shown in table_text(table)
+        table = app.query_one("#now-running-table", DataTable)
+        assert _plain(table.get_cell(f"run:{RUN_ID}", "Name")) == RUN_NAME
+        assert _plain(table.get_cell(f"run:{RUN_ID}", "Note")) == WAITS_FOR
+        assert _plain(table.get_cell(f"cluster:{CLUSTER_ID}", "Name")) == CLUSTER_NAME
+        for shown in (RUN_NAME, WAITS_FOR, CLUSTER_NAME):
+            assert shown in table_text(table)
 
         await pilot.press("2")
         await pilot.pause()
@@ -161,8 +175,8 @@ async def test_workspace_text_shows_literally_in_the_app():
         expected = {
             f"[CLUSTER] {CLUSTER_NAME}  first seen as RUNNING",
             f"[CLUSTER] {CLUSTER_NAME}  EDITED by {USER_NAME}",
-            f"[RUN] {RUN_NAME}  first seen as RUNNING",
+            f"[RUN] {RUN_NAME}  first seen as QUEUED",
         }
-        # The feed on the Activity tab and the one on the dashboard.
-        for pane in ("#activity", "#dash-activity-pane"):
+        # The feed on the Activity tab and the one on the Now tab.
+        for pane in ("#activity", "#now-activity-pane"):
             assert set(feed_lines(app, pane)) == expected, pane

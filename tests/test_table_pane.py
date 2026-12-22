@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from rich.text import Text
 from textual.app import App, ComposeResult
+from textual.containers import VerticalScroll
 from textual.widget import Widget
 from textual.widgets import DataTable, Input, Static, TabbedContent, TabPane
 from textual.widgets.data_table import ColumnKey
@@ -77,6 +78,12 @@ class PlainPane(TablePane[tuple[str, str]]):
 
     def render_detail(self, row: tuple[str, str] | None) -> str:
         return "" if row is None else f"{row[0]}={row[1]}"
+
+
+class BarePane(PlainPane):
+    """A pane that goes without the detail panel."""
+
+    detail_id = ""
 
 
 class HostApp(App):
@@ -499,6 +506,17 @@ async def test_pane_without_a_sort_key_keeps_arrival_order():
         assert _cursor_key(pane) == "a"
         assert pane.selected_row() == ("a", "5")
         assert _detail(pane) == ["a=5"]
+
+
+@pytest.mark.asyncio
+async def test_pane_with_an_empty_detail_id_is_a_table_over_its_whole_width():
+    pane = BarePane()
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        pane.update_rows([("a", "1"), ("b", "2")])
+        await _settle(pilot)
+        assert _table(pane).size.width == 140
+        assert not pane.query(VerticalScroll)
+        assert pane.selected_row() == ("a", "1")
 
 
 @pytest.mark.asyncio

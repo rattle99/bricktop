@@ -37,11 +37,12 @@ from bricktop.services.cli import is_cli_available
 from bricktop.services.databricks import ClusterRow, RunRow
 from bricktop.services.protocol import Client
 from bricktop.services.runs import RunsResult, RunTracker, combine_runs
+from bricktop.summary import Summary, summarize
 from bricktop.widgets.activity_pane import ActivityPane
 from bricktop.widgets.clusters_pane import ClustersPane
-from bricktop.widgets.dashboard import DashboardPane
 from bricktop.widgets.formatting import esc
 from bricktop.widgets.header_bar import HeaderBar
+from bricktop.widgets.now_pane import NowPane
 from bricktop.widgets.runs_pane import RunsPane
 from bricktop.widgets.stat_cards import StatCardRow
 from bricktop.widgets.table_pane import TablePane
@@ -106,7 +107,7 @@ class BricktopApp(App):
         ("plus,equals_sign", "bump_rate(1)", "Slower"),
         ("minus", "bump_rate(-1)", "Faster"),
         ("t", "cycle_theme", "Theme"),
-        ("1", "show_tab('tab-dashboard')", "Dashboard"),
+        ("1", "show_tab('tab-now')", "Now"),
         ("2", "show_tab('tab-clusters')", "Clusters"),
         ("3", "show_tab('tab-runs')", "Runs"),
         ("4", "show_tab('tab-activity')", "Activity"),
@@ -157,8 +158,10 @@ class BricktopApp(App):
         self._window_at = 0.0
         self._window_scans = 0
         self._window_lock = threading.Lock()
-        # The clusters in scope, for the events fetch.
+        # The clusters and the runs in scope as last shown. The Now tab and
+        # the stat cards sum up both; the events fetch goes by the clusters.
         self._cluster_rows: list[ClusterRow] = []
+        self._run_rows: list[RunRow] = []
         self._cluster_differ: StateDiffer[ClusterRow] = StateDiffer(
             key=lambda r: r.cluster_id, state=lambda r: r.state
         )
@@ -180,9 +183,9 @@ class BricktopApp(App):
         yield HeaderBar(id="header-bar")
         yield Static("", id="error-banner", markup=True)
         yield StatCardRow(id="stat-row")
-        with TabbedContent(id="tabs", initial="tab-dashboard"):
-            with TabPane("Dashboard", id="tab-dashboard"):
-                yield DashboardPane(id="dashboard")
+        with TabbedContent(id="tabs", initial="tab-now"):
+            with TabPane("Now", id="tab-now"):
+                yield NowPane(id="now")
             with TabPane("Clusters", id="tab-clusters"):
                 yield ClustersPane(id="clusters")
             with TabPane("Runs", id="tab-runs"):
@@ -278,7 +281,7 @@ class BricktopApp(App):
         """Start the fetches; rescan_window also scans the run window anew."""
         if self._client is None:
             return
-        # Stat cards and the dashboard always need clusters+runs, so fetch
+        # Stat cards and the Now tab always need clusters+runs, so fetch
         # both every tick regardless of the active tab.
         self._fetch_me()
         self._fetch_clusters()
@@ -528,13 +531,7 @@ class BricktopApp(App):
         """Put the clusters of fetched that are in scope on every view of them."""
         rows = [r for r in fetched if self._scope.matches_cluster(r)]
         self._cluster_rows = rows
-        alive = [r for r in rows if r.is_alive]
-        cards = self.query_one(StatCardRow)
-        cards.push_clusters(len(alive))
-        cards.push_workers(sum(r.workers for r in alive))
-
         self.query_one(ClustersPane).update_rows(rows, self._scope.name)
-        self.query_one(DashboardPane).update_clusters(rows)
 
         now_ms = int(time.time() * 1000)
         labels = cluster_labels(rows)
@@ -546,6 +543,7 @@ class BricktopApp(App):
         ]
         if events:
             self._apply_events(events)
+        self.query_one(StatCardRow).push_clusters(self._show_summary())
 
     def _apply_runs(self, result: RunsResult, rows: list[RunRow], scope: Scope) -> None:
         """Take a fetch of the runs: rows are those of result in scope, settled."""
@@ -561,20 +559,10 @@ class BricktopApp(App):
 
     def _show_runs(self, rows: list[RunRow]) -> None:
         """Put rows, the runs in scope, on every view of them."""
-        now_ms = int(time.time() * 1000)
-        active = [r for r in rows if r.is_active]
-        failed_recent = [
-            r
-            for r in rows
-            if r.is_failed and r.end_time_ms and now_ms - r.end_time_ms <= ONE_HOUR_MS
-        ]
-        cards = self.query_one(StatCardRow)
-        cards.push_runs(len(active))
-        cards.push_failed(len(failed_recent))
-
+        self._run_rows = rows
         self.query_one(RunsPane).update_rows(rows, self._scope.name)
-        self.query_one(DashboardPane).update_runs(rows)
 
+        now_ms = int(time.time() * 1000)
         labels = run_labels(rows)
         transitions = self._run_differ.diff(rows)
         events = [
@@ -584,10 +572,22 @@ class BricktopApp(App):
         ]
         if events:
             self._apply_events(events)
+        self.query_one(StatCardRow).push_runs(self._show_summary())
+
+    def _show_summary(self) -> Summary:
+        """Sum up the rows in scope as of now and show that on the Now tab.
+
+        Returned for the stat cards: the caller pushes those of its own kind
+        of rows, so each card gets one point per fetch of its data.
+        """
+        now_ms = int(time.time() * 1000)
+        summary = summarize(self._cluster_rows, self._run_rows, now_ms)
+        self.query_one(NowPane).update_summary(summary, self._scope.name)
+        return summary
 
     def _apply_events(self, events: list[ActivityEvent]) -> None:
-        self.query_one("#activity", ActivityPane).merge(events)
-        self.query_one(DashboardPane).merge_activity(events)
+        for feed in ("#activity", "#now-activity-pane"):
+            self.query_one(feed, ActivityPane).merge(events)
 
     # actions
 
@@ -660,9 +660,14 @@ class BricktopApp(App):
         # The pane showing now: after two quick switches that is not the pane
         # of the event, and focusing a hidden table switches back to its tab.
         showing = event.tabbed_content.active_pane
-        if showing is not None:
-            for pane in showing.query(TablePane):
-                pane.focus_table()
+        if showing is None:
+            return
+        if showing.id == "tab-now":
+            # Two tables: the pane knows which of them the focus belongs on.
+            self.query_one(NowPane).focus_table()
+            return
+        for pane in showing.query(TablePane):
+            pane.focus_table()
 
     def action_open_selected(self) -> None:
         row = self._selected_row()
@@ -713,18 +718,23 @@ class BricktopApp(App):
             self.query_one(RunsPane).open_filter()
 
     def _selected_row(self) -> ClusterRow | RunRow | None:
-        """The row under the cursor of the Clusters or Runs tab, if it is showing.
+        """The row under the cursor of the Now, Clusters or Runs tab, if showing.
 
-        Without such a row a toast says why, and None is returned.
+        On the Now tab that is the cursor of the table NowPane.selected_row
+        picks. Without such a row a toast says why, and None is returned.
         """
         tab = self._active_tab()
-        pane: ClustersPane | RunsPane
-        if tab == "tab-clusters":
+        pane: NowPane | ClustersPane | RunsPane
+        if tab == "tab-now":
+            pane = self.query_one(NowPane)
+        elif tab == "tab-clusters":
             pane = self.query_one(ClustersPane)
         elif tab == "tab-runs":
             pane = self.query_one(RunsPane)
         else:
-            self._toast("Select a row on the Clusters or Runs tab first", "warning")
+            self._toast(
+                "Select a row on the Now, Clusters or Runs tab first", "warning"
+            )
             return None
         row = pane.selected_row()
         if row is None:

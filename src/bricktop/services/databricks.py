@@ -39,7 +39,7 @@ log = logging.getLogger(__name__)
 ALL_PURPOSE_SOURCES = {ClusterSource.UI, ClusterSource.API}
 
 # Cluster states where the cluster is alive and running compute (or briefly
-# cycling). Used by the dashboard, stat cards, and uptime calculation.
+# cycling). Used by the Now tab, stat cards, and uptime calculation.
 ALIVE_CLUSTER_STATES = frozenset({"RUNNING", "RESIZING", "RESTARTING"})
 
 ACTIVE_LIFECYCLE_STATES = {

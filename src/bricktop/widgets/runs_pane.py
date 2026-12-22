@@ -51,7 +51,7 @@ RESULT_STYLE = {
 TRUNCATED_NOTE = "Newest runs only: the scan stopped at its limit."
 
 
-def _state_text(row: RunRow, with_reason: bool) -> Text:
+def state_text(row: RunRow, with_reason: bool) -> Text:
     shown = row.shown_state
     styles = LIFECYCLE_STYLE if shown == row.lifecycle_state else RESULT_STYLE
     return state_cell(shown, styles.get(shown, ""), row.reason if with_reason else "")
@@ -102,7 +102,7 @@ class RunsPane(TablePane[RunRow]):
     def cells(self, row: RunRow) -> tuple:
         return (
             # Only a roomy table has the width for the reason; the panel has it.
-            _state_text(row, with_reason=self.roomy),
+            state_text(row, with_reason=self.roomy),
             cell(row.run_name or "(unnamed)"),
             fmt_ago(row.start_time_ms),
             fmt_duration(row.duration_seconds),

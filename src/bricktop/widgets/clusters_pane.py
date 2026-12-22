@@ -51,20 +51,20 @@ def _started_lines(row: ClusterRow) -> list[str]:
     return [f"started: {fmt_started(row.started_ms)}"] if row.is_alive else []
 
 
-def _auto_stop(row: ClusterRow) -> str:
+def auto_stop(row: ClusterRow) -> str:
     """The auto-stop setting in minutes, as the workspace has it, or "off"."""
     limit = row.auto_stop_seconds
     return "off" if limit is None else f"{limit // 60}m"
 
 
-def _idle_cell(row: ClusterRow) -> Text:
+def idle_cell(row: ClusterRow) -> Text:
     """Idle time against the auto-stop setting; "-" for a cluster not alive."""
     if not row.is_alive:
         return cell("-")
     idle = row.idle_seconds
     # Whole minutes below an hour: the setting next to it is in minutes too.
     shown = fmt_duration(idle) if idle is None or idle >= 3600 else f"{idle // 60}m"
-    return cell(f"{shown} / {_auto_stop(row)}", IDLE_STYLE.get(row.idle_level, ""))
+    return cell(f"{shown} / {auto_stop(row)}", IDLE_STYLE.get(row.idle_level, ""))
 
 
 def _idle_lines(row: ClusterRow) -> list[str]:
@@ -73,7 +73,7 @@ def _idle_lines(row: ClusterRow) -> list[str]:
     style = IDLE_STYLE.get(row.idle_level)
     if style:
         idle = f"[{style}]{idle}[/]"
-    return [idle, f"auto-stop: {_auto_stop(row)}"]
+    return [idle, f"auto-stop: {auto_stop(row)}"]
 
 
 class ClustersPane(TablePane[ClusterRow]):
@@ -99,7 +99,7 @@ class ClustersPane(TablePane[ClusterRow]):
             state_cell(row.state, STATE_STYLE.get(row.state, ""), reason),
             fmt_workers(row),
             fmt_duration(row.uptime_seconds),
-            _idle_cell(row),
+            idle_cell(row),
             cell(short_user(row.creator)),
         )
 

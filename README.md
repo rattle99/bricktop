@@ -12,7 +12,7 @@ Recorded from `bricktop --demo`, which runs on sample data.
 
 ## Features
 
-- Dashboard with longest-running clusters, active runs, and a merged activity feed.
+- Now tab: what needs attention (runs that failed in the last 24 hours and clusters idling past their limit), what is running, and the recent activity.
 - Clusters tab: your all-purpose clusters with state, uptime, workers, and idle time.
 - Runs tab: your runs started in the last 3 days by default, plus anything still active, with state, start time, and duration.
 - Activity tab: live merged feed of cluster events and run state transitions.
@@ -98,7 +98,7 @@ a profile.
 | `/` | Filter the Clusters or Runs table by text or id; Enter keeps the filter, Esc clears it |
 | `m` | Cycle the scope: mine, tagged, everyone |
 | `t` | Cycle theme |
-| `1` `2` `3` `4` | Jump to Dashboard, Clusters, Runs, Activity |
+| `1` `2` `3` `4` | Jump to Now, Clusters, Runs, Activity |
 | `q` | Quit |
 
 ## Scope
@@ -163,12 +163,13 @@ principal instead, and no naming rule is needed.
 Keep bricktop in a pane beside the agent and press `m` until the header shows
 `scope: tagged`. Below 100 columns the detail panel moves under the table and
 the stat cards shrink; below 24 rows both are hidden. A failed run shows its
-reason and the full message in the detail panel at any width. On a wide
-terminal, from about 175 columns, the reason is next to the state as well. A
-queued or waiting run shows why it waits in the same places. A cluster's idle
-time shows against its auto-stop, in red once past it, or after 30 minutes
-with auto-stop off. Press `y` to copy the link of the selected run and give
-it to the agent.
+reason and the full message in the detail panel at any width, and the Now tab
+lists each failure with its reason at any width. On a wide terminal, from
+about 175 columns, the reason is next to the state as well. A queued or
+waiting run shows why it waits in the same places. A cluster's idle time
+shows against its auto-stop, in red once past it, or after 30 minutes with
+auto-stop off. Press `y` to copy the link of the selected run and give it to
+the agent.
 
 A script or an agent can read the same summary without the interface, with
 `bricktop status --json --scope tagged`. Each failed run comes with its id,
