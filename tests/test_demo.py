@@ -72,7 +72,9 @@ def test_equal_clocks_give_equal_rows_and_a_finished_run_keeps_its_result():
     def answers(client: DemoClient) -> tuple:
         clusters = client.fetch_all_purpose_clusters()
         events = [client.fetch_cluster_events(c.cluster_id) for c in clusters]
-        return clusters, events, client.fetch_recent_runs(WEEK_MS)
+        runs = client.fetch_recent_runs(WEEK_MS)
+        details = [client.fetch_run_detail(r.run_id) for r in runs.rows]
+        return clusters, events, runs, details
 
     def active() -> set[int]:
         return {r.run_id for r in first.fetch_active_runs().rows}
@@ -90,6 +92,40 @@ def test_equal_clocks_give_equal_rows_and_a_finished_run_keeps_its_result():
         row = first.fetch_run(run_id)
         assert row is not None and row.result_state, run_id
     assert first.fetch_run(0) is None
+
+
+def test_detail_of_the_failing_run_has_its_error_and_the_other_runs_of_the_job():
+    # In the fourth round, after its run of the job has failed.
+    client = _client_at(3 * 120 + 25)
+    run = _named(client, "feature-backfill")
+
+    detail = client.fetch_run_detail(run.run_id)
+
+    assert detail is not None and detail.run == run
+    assert [t.shown_state for t in detail.tasks] == ["SUCCESS", "FAILED", "SKIPPED"]
+    done, failed, not_run = detail.tasks
+    assert failed.is_failed and failed.error == run.state_message
+    assert 8 <= len(failed.trace.splitlines()) <= 12 and failed.trace.isascii()
+    assert (done.error, done.trace) == ("", "") == (not_run.error, not_run.trace)
+    assert not_run.start_time_ms is None
+    assert 2 <= len(detail.parameters) <= 3
+    # The runs of the three rounds before, newest first.
+    starts = [r.start_time_ms for r in detail.history]
+    assert starts == sorted(starts, reverse=True) and len(set(starts)) == 3
+    assert {r.run_name for r in detail.history} == {"feature-backfill"}
+    assert run.run_id not in {r.run_id for r in detail.history}
+
+
+def test_detail_of_an_active_run_has_a_running_task_between_done_and_waiting():
+    client = _client_at(60)
+    run = _named(client, "churn-model-train")
+
+    detail = client.fetch_run_detail(run.run_id)
+
+    assert run.is_active and detail is not None
+    states = [t.shown_state for t in detail.tasks]
+    assert states == ["SUCCESS", "SUCCESS", "RUNNING", "BLOCKED"]
+    assert client.fetch_run_detail(0) is None
 
 
 def test_each_scope_shows_runs_and_clusters_of_its_own():

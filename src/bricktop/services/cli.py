@@ -19,7 +19,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from databricks.sdk.service.compute import ClusterEvent
-from databricks.sdk.service.jobs import BaseRun
+from databricks.sdk.service.jobs import BaseRun, Run, RunOutput
 
 from bricktop.services.databricks import (
     ALL_PURPOSE_SOURCES,
@@ -30,6 +30,7 @@ from bricktop.services.databricks import (
     to_event_row,
     to_run_row,
 )
+from bricktop.services.run_detail import RunDetail, load_run_detail
 from bricktop.services.runs import MAX_RUNS_SCANNED, RunsResult
 
 log = logging.getLogger(__name__)
@@ -198,6 +199,28 @@ class CliDatabricksClient:
         """One run by id; None when the CLI prints nothing for it."""
         data = self._run("jobs", "get-run", str(run_id))
         return to_run_row(BaseRun.from_dict(data)) if data else None
+
+    def fetch_run_detail(self, run_id: int) -> RunDetail | None:
+        """One run with its tasks; None when the CLI prints nothing for it."""
+
+        def get_run(run_id: int) -> Run | None:
+            # One page: the first 100 tasks, and a token when there are more.
+            data = self._run("jobs", "get-run", str(run_id))
+            return Run.from_dict(data) if data else None
+
+        def get_output(task_run_id: int) -> RunOutput:
+            data = self._run("jobs", "get-run-output", str(task_run_id))
+            return RunOutput.from_dict(data or {})
+
+        def list_job_runs(job_id: int, limit: int) -> list[BaseRun]:
+            # The CLI's --limit caps the whole result; it is not the page size.
+            data = self._run(
+                "jobs", "list-runs", "--job-id", str(job_id), "--limit", str(limit)
+            )
+            runs = data if isinstance(data, list) else (data or {}).get("runs", [])
+            return [BaseRun.from_dict(item) for item in runs]
+
+        return load_run_detail(run_id, get_run, get_output, list_job_runs)
 
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20

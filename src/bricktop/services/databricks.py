@@ -16,7 +16,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.core import Config
@@ -30,9 +30,18 @@ from databricks.sdk.service.compute import (
     ListClustersFilterBy,
     State,
 )
-from databricks.sdk.service.jobs import BaseRun, Run, RunLifeCycleState, RunResultState
+from databricks.sdk.service.jobs import (
+    BaseRun,
+    Run,
+    RunLifeCycleState,
+    RunOutput,
+    RunResultState,
+)
 
 from bricktop.services.runs import MAX_RUNS_SCANNED, RunsResult
+
+if TYPE_CHECKING:
+    from bricktop.services.run_detail import RunDetail
 
 log = logging.getLogger(__name__)
 
@@ -367,6 +376,29 @@ class DatabricksClient:
             return to_run_row(self._w.jobs.get_run(run_id))
         except (NotFound, InvalidParameterValue):
             return None
+
+    def fetch_run_detail(self, run_id: int) -> RunDetail | None:
+        """One run with its tasks; None when the workspace has no such run."""
+        # Imported here because run_detail imports the rows of this module.
+        from bricktop.services.run_detail import load_run_detail
+
+        jobs = self._w.jobs
+
+        def get_run(run_id: int) -> Run | None:
+            try:
+                return jobs.get_run(run_id)
+            except (NotFound, InvalidParameterValue):
+                return None
+
+        def get_output(task_run_id: int) -> RunOutput:
+            return jobs.get_run_output(task_run_id)
+
+        def list_job_runs(job_id: int, limit: int) -> list[BaseRun]:
+            # limit is the page size here; islice is what stops the paging.
+            runs = jobs.list_runs(job_id=job_id, limit=limit, expand_tasks=False)
+            return list(itertools.islice(runs, limit))
+
+        return load_run_detail(run_id, get_run, get_output, list_job_runs)
 
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20
