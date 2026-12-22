@@ -21,7 +21,8 @@ Screen {
 }
 
 #error-banner.visible {
-    height: 1;
+    height: auto;
+    max-height: 3;
 }
 
 #header-row {
@@ -259,6 +260,13 @@ Screen.short #runs-detail {
     display: none;
 }
 
+/* Modal screens: Textual leaves their content in the top left corner */
+
+HelpScreen,
+ConfigScreen {
+    align: center middle;
+}
+
 /* Config modal */
 
 #config-card {
@@ -275,8 +283,10 @@ Screen.short #runs-detail {
     margin-bottom: 1;
 }
 
-#config-card Input {
-    margin: 0 0 1 0;
+/* The line under the host field: empty until Save finds no host. */
+#config-message {
+    height: 1;
+    color: $error;
 }
 
 #config-buttons {

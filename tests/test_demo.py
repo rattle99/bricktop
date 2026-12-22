@@ -1,0 +1,135 @@
+"""Tests for the demo client: a scripted workspace that follows its clock."""
+
+from __future__ import annotations
+
+import pytest
+
+from bricktop.scope import SCOPES, Scope
+from bricktop.services.databricks import IDLE_ALERT_SECONDS, ClusterRow, RunRow
+from bricktop.services.demo import TAG_PREFIX, TAG_USER, DemoClient
+from tests.helpers import DAY_MS, HOUR_MS, FakeClock
+
+T0 = 1_750_000_000.0
+WEEK_MS = 7 * DAY_MS
+
+
+def _client_at(seconds: float) -> DemoClient:
+    """A client asked seconds after it was built."""
+    clock = FakeClock(T0)
+    client = DemoClient(clock)
+    clock.now += seconds
+    return client
+
+
+def _named(client: DemoClient, name: str) -> ClusterRow | RunRow:
+    """The cluster of that name, else the run of that name that started last."""
+    for row in client.fetch_all_purpose_clusters():
+        if row.name == name:
+            return row
+    runs = [r for r in client.fetch_recent_runs(WEEK_MS).rows if r.run_name == name]
+    return max(runs, key=lambda r: r.start_time_ms or 0)
+
+
+@pytest.mark.parametrize(
+    ("seconds", "name", "state", "why"),
+    [
+        (1, "ci-integration-tests", "PENDING", False),
+        (10, "ci-integration-tests", "RUNNING", False),
+        (28, "ci-integration-tests", "SUCCESS", False),
+        (25, "feature-backfill", "FAILED", True),
+        (15, "sessions-rollup", "QUEUED", True),
+        # The next round goes the same way, with runs of its own.
+        (145, "feature-backfill", "FAILED", True),
+        (3, "feature-eng", "TERMINATED", False),
+        (10, "feature-eng", "PENDING", True),
+        (40, "feature-eng", "RUNNING", False),
+        (15, "ci-integration-runner", "RESIZING", False),
+    ],
+)
+def test_script_reaches_each_state_on_time(seconds, name, state, why):
+    row = _named(_client_at(seconds), name)
+
+    if isinstance(row, ClusterRow):
+        assert row.state == state
+    else:
+        assert (row.result_state or row.lifecycle_state) == state
+    assert bool(row.reason) is why
+
+
+def test_resizing_cluster_ends_with_another_worker_count():
+    before, after = (
+        _named(_client_at(seconds), "ci-integration-runner") for seconds in (5, 30)
+    )
+
+    assert before.state == after.state == "RUNNING"
+    assert before.workers != after.workers
+
+
+def test_equal_clocks_give_equal_rows_and_a_finished_run_keeps_its_result():
+    clocks = FakeClock(T0), FakeClock(T0)
+    first, second = (DemoClient(clock) for clock in clocks)
+
+    def answers(client: DemoClient) -> tuple:
+        clusters = client.fetch_all_purpose_clusters()
+        events = [client.fetch_cluster_events(c.cluster_id) for c in clusters]
+        return clusters, events, client.fetch_recent_runs(WEEK_MS)
+
+    def active() -> set[int]:
+        return {r.run_id for r in first.fetch_active_runs().rows}
+
+    for clock in clocks:
+        clock.now += 1
+    was_active = active()
+    for clock in clocks:
+        clock.now += 5 * 60
+
+    assert answers(first) == answers(second)
+    finished = was_active - active()
+    assert finished
+    for run_id in finished:
+        row = first.fetch_run(run_id)
+        assert row is not None and row.result_state, run_id
+    assert first.fetch_run(0) is None
+
+
+def test_each_scope_shows_runs_and_clusters_of_its_own():
+    client = _client_at(30)
+    runs = client.fetch_recent_runs(WEEK_MS).rows
+    clusters = client.fetch_all_purpose_clusters()
+
+    run_sets, cluster_sets = set(), set()
+    for name in SCOPES:
+        scope = Scope(name, client.me(), TAG_PREFIX, TAG_USER)
+        run_ids = frozenset(r.run_id for r in runs if scope.matches_run(r))
+        cluster_ids = frozenset(
+            c.cluster_id for c in clusters if scope.matches_cluster(c)
+        )
+        assert run_ids and cluster_ids, name
+        run_sets.add(run_ids)
+        cluster_sets.add(cluster_ids)
+
+    assert len(run_sets) == len(cluster_sets) == len(SCOPES)
+    # The default scope must show the idle flag; idle_seconds reads the real clock.
+    mine = Scope("mine", client.me(), TAG_PREFIX, TAG_USER)
+    assert any(
+        c.state == "RUNNING"
+        and not c.autotermination_minutes
+        and c.last_activity_ms is not None
+        and T0 + 30 - c.last_activity_ms / 1000 >= IDLE_ALERT_SECONDS
+        for c in clusters
+        if mine.matches_cluster(c)
+    )
+
+
+def test_runs_stay_bounded_and_their_ids_unique():
+    clock = FakeClock(T0)
+    client = DemoClient(clock)
+
+    counts = []
+    for hours in (1, 10):
+        clock.now = T0 + hours * HOUR_MS / 1000
+        ids = [r.run_id for r in client.fetch_recent_runs(WEEK_MS).rows]
+        assert len(ids) == len(set(ids))
+        counts.append(len(ids))
+
+    assert counts[0] == counts[1]

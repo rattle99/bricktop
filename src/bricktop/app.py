@@ -33,6 +33,7 @@ from bricktop.activity import (
 from bricktop.scope import Scope, next_scope
 from bricktop.screens.config import ConfigScreen
 from bricktop.screens.help import HelpScreen
+from bricktop.services.cli import is_cli_available
 from bricktop.services.databricks import ClusterRow, RunRow
 from bricktop.services.protocol import Client
 from bricktop.services.runs import RunsResult, RunTracker, combine_runs
@@ -121,12 +122,18 @@ class BricktopApp(App):
         client_factory: Callable[..., Client],
         config_path: Path | None = None,
         clock: Callable[[], float] = time.monotonic,
+        sign_in: str = "",
+        demo: bool = False,
     ) -> None:
         super().__init__()
         self._config = config
         self._config_path = config_path
         self._client_factory = client_factory
         self._client: Client | None = None
+        # The command that signs this session in; empty when it has a token.
+        self._sign_in = sign_in
+        # Over sample data: nothing is saved and no browser is opened.
+        self._demo = demo
         self._connecting = False
         self._early_transport = ""
         self._host = config.workspace.host
@@ -190,12 +197,20 @@ class BricktopApp(App):
         except Exception:  # noqa: BLE001
             return
         if new:
+            details = f"see `bricktop doctor` or {esc(paths.LOG_FILE)} for details"
             # Without a client the error is a failed setup, which r tries again.
-            retry = "press r to retry; " if self._client is None else ""
-            banner.update(
-                f"[b red]! {esc(new)}[/]  [dim]{retry}see `bricktop doctor` "
-                f"or {esc(paths.LOG_FILE)} for details[/]"
-            )
+            if self._client is None and self._sign_in:
+                # A session without a token gets out by signing in, so that
+                # leads and the reason follows.
+                steps = f"run `{esc(self._sign_in)}` in another terminal, then press r"
+                if not is_cli_available():
+                    steps = f"install the Databricks CLI first, then {steps}"
+                banner.update(
+                    f"[b red]! To sign in, {steps}[/]  [dim]{esc(new)}; {details}[/]"
+                )
+            else:
+                retry = "press r to retry; " if self._client is None else ""
+                banner.update(f"[b red]! {esc(new)}[/]  [dim]{retry}{details}[/]")
             banner.add_class("visible")
         else:
             banner.update("")
@@ -205,6 +220,7 @@ class BricktopApp(App):
         self.title = "bricktop"
         header = self.query_one(HeaderBar)
         header.user_name = "..."
+        header.is_demo = self._demo
         header.scope = self._scope.name
         header.refresh_seconds = self.refresh_seconds
         self._show_host(self._config.workspace.host)
@@ -576,7 +592,8 @@ class BricktopApp(App):
     # actions
 
     def action_quit(self) -> None:
-        self._persist_ui_state()
+        if not self._demo:
+            self._persist_ui_state()
         self.exit()
 
     def action_help(self) -> None:
@@ -654,6 +671,10 @@ class BricktopApp(App):
         what, url = self._page_of(row)
         if url is None:
             self._toast(f"No page to open for {what}", "warning")
+            return
+        if self._demo:
+            # The sample workspace has no pages to show.
+            self._toast(f"Demo: would open {url}")
             return
         try:
             self.open_url(url)
@@ -746,6 +767,8 @@ def run(
     config: cfg.Config,
     client_factory: Callable[..., Client],
     config_path: Path | None = None,
+    sign_in: str = "",
+    demo: bool = False,
     **run_options: Any,
 ) -> None:
     """Run the app, then end the process; run_options go to App.run_async."""
@@ -753,6 +776,8 @@ def run(
         config=config,
         client_factory=client_factory,
         config_path=config_path,
+        sign_in=sign_in,
+        demo=demo,
     )
 
     async def run_then_exit() -> None:
@@ -773,25 +798,25 @@ def run(
     asyncio.run(run_then_exit())
 
 
+class _PromptApp(App[dict | None]):
+    """One-shot app whose only job is the ConfigScreen; exits with its answer."""
+
+    CSS_PATH = "bricktop.tcss"
+
+    def __init__(self, initial_host: str = "", initial_token: str = "") -> None:
+        super().__init__()
+        self._initial_host = initial_host
+        self._initial_token = initial_token
+
+    def on_mount(self) -> None:
+        self.push_screen(
+            ConfigScreen(
+                initial_host=self._initial_host, initial_token=self._initial_token
+            ),
+            self.exit,
+        )
+
+
 def prompt_for_config(initial_host: str = "", initial_token: str = "") -> dict | None:
-    """Run a one-shot Textual app whose only job is the ConfigScreen."""
-    captured: dict[str, Any] = {}
-
-    class _PromptApp(App):
-        def on_mount(self) -> None:
-            def _done(result: dict | None) -> None:
-                if result:
-                    captured.update(result)
-                self.exit()
-
-            self.push_screen(
-                ConfigScreen(initial_host=initial_host, initial_token=initial_token),
-                _done,
-            )
-
-    _PromptApp().run()
-    return captured or None
-
-
-def cfg_path_arg(arg: str | None) -> Path | None:
-    return Path(arg).expanduser() if arg else None
+    """Run the setup dialog on its own; None when it was cancelled."""
+    return _PromptApp(initial_host, initial_token).run()

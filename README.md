@@ -6,6 +6,10 @@
 
 A Textual TUI system monitor for Databricks. Think `btop` or `k9s`, but for your Databricks workspace.
 
+![bricktop over sample data: the Dashboard, Clusters, Runs and Activity tabs, a failed run with its reason, the scope widening to everyone and a filter on the runs](https://raw.githubusercontent.com/rattle99/bricktop/master/assets/demo.gif)
+
+Recorded from `bricktop --demo`, which runs on sample data.
+
 ## Features
 
 - Dashboard with longest-running clusters, active runs, and a merged activity feed.
@@ -13,6 +17,7 @@ A Textual TUI system monitor for Databricks. Think `btop` or `k9s`, but for your
 - Runs tab: your runs started in the last 3 days by default, plus anything still active, with state, start time, and duration.
 - Activity tab: live merged feed of cluster events and run state transitions.
 - The default view is your own clusters and runs. Press `m` to widen it to tagged work or to everyone's.
+- Work launched by a script, CI or a coding agent can be watched as its own scope. See [Using with coding agents](#using-with-coding-agents).
 - Interactive refresh control. Press `+` and `-` to tune the polling interval.
 - Reads `~/.databrickscfg` transparently if you already use the Databricks CLI.
 
@@ -29,23 +34,55 @@ Or run without installing:
 uvx bricktop
 ```
 
-Requires Python 3.11 or newer, a Databricks workspace, and a Personal Access Token. Linux and macOS only.
+Requires Python 3.11 or newer and a Databricks workspace you can sign in to,
+with the Databricks CLI or a Personal Access Token. Linux and macOS only.
 
 ## Quick start
 
+To look around first, `bricktop --demo` shows sample data without a workspace.
+
+Sign in with the Databricks CLI, then start bricktop with the profile the
+login was saved under (the CLI asks for its name):
+
 ```sh
-bricktop
+databricks auth login --host <workspace url>
+bricktop --profile NAME
 ```
 
-On first launch a modal asks for your workspace URL (e.g.
-`https://dbc-xxxxxxxx.cloud.databricks.com`) and a Personal Access Token.
-Both are saved to `~/.config/bricktop/config.toml` with permission `600`.
-If you already have `~/.databrickscfg` from the Databricks CLI, the modal
-is skipped and the existing credentials are used.
+A login saved as `DEFAULT` needs no `--profile`.
 
-To generate a Personal Access Token, open the Databricks UI and go to
-**User Settings > Developer > Access tokens > Generate new token**.
-Copy the token immediately; the UI will not show it again.
+Or run `bricktop` alone: when it finds no workspace, a dialog asks for the
+workspace URL (e.g. `https://dbc-xxxxxxxx.cloud.databricks.com`). Leave the
+token empty there to use the login you made for that workspace. A Personal
+Access Token is the alternative; to create one, open the Databricks UI and
+go to **User Settings > Developer > Access tokens > Generate new token**.
+What you enter is saved to `~/.config/bricktop/config.toml` with permission
+`600`.
+
+When the sign-in fails, the banner names the command to run. See
+[Credentials](#credentials) for where bricktop looks for a workspace.
+
+## Credentials
+
+bricktop takes the workspace from the first of these that names a host:
+
+1. The profile named with `--profile`. When given, nothing else is consulted.
+2. `DATABRICKS_HOST`, with `DATABRICKS_TOKEN` when it is set.
+3. The workspace saved in `config.toml`.
+4. The `DEFAULT` profile of `~/.databrickscfg`.
+
+Profiles are read from `~/.databrickscfg`, or from the file that
+`--databricks-cfg` or `DATABRICKS_CONFIG_FILE` names.
+
+A token is optional. Without one the Databricks SDK signs in the way the
+profile or the environment is set up, for example with a login made by
+`databricks auth login`, which needs the Databricks CLI installed. A profile
+with `auth_type = external-browser` is not supported.
+
+When the credentials do not come from the environment, the `DATABRICKS_*`
+variables are ignored (all but `DATABRICKS_CONFIG_FILE` and
+`DATABRICKS_CLI_PATH`), so a token exported in the shell is never mixed into
+a profile.
 
 ## Keys
 
@@ -96,6 +133,42 @@ tag_user = "ci-bot@example.com"
 Setting one of the two tag keys is enough. While both are empty, `m` skips
 `tagged`.
 
+## Using with coding agents
+
+A coding agent can submit runs and start clusters for you while you do
+something else. bricktop can keep that work in view.
+
+When the agent signs in with your login, its runs are created as you, so
+`mine` mixes them with everything else you launched. A run submitted once,
+rather than from a defined job, cannot carry tags, so the name is what tells
+them apart. Tell the agent to start every run name, and the name of any
+cluster it creates, with a fixed prefix. For example, in its instructions:
+
+```
+Start the name of every Databricks run and cluster you create with "agent-".
+```
+
+Then set the same prefix in `config.toml` and restart bricktop (see
+[Scope](#scope)):
+
+```toml
+[ui]
+tag_prefix = "agent-"
+```
+
+When the agent runs as its own service principal, set `tag_user` to that
+principal instead, and no naming rule is needed.
+
+Keep bricktop in a pane beside the agent and press `m` until the header shows
+`scope: tagged`. Below 100 columns the detail panel moves under the table and
+the stat cards shrink; below 24 rows both are hidden. A failed run shows its
+reason next to the state and the full message in the detail panel. A queued
+or waiting run shows why it waits. A cluster's idle time shows against its
+auto-stop, in red once past it, or after 30 minutes with auto-stop off. Press
+`y` to copy the link of the selected run and give it to the agent.
+
+To try the `tagged` scope on sample data, run `bricktop --demo` and press `m`.
+
 ## Run window
 
 By default the Runs tab lists the runs started in the last 72 hours, plus
@@ -127,7 +200,9 @@ bricktop doctor
 ```
 
 It prints the resolved paths, the credential source, and runs a
-`current-user me` call to verify connectivity. Detailed traces of every
+`current-user me` call to verify connectivity. It takes the same
+`--profile`, `--config`, `--databricks-cfg` and `--transport` options as
+the app, so it checks the same credentials. Detailed traces of every
 refresh tick land in `~/.local/state/bricktop/bricktop.log`.
 
 bricktop falls back to the `databricks` CLI automatically when the
@@ -138,7 +213,8 @@ permission error on a single resource does not switch transports. A
 one-time toast notifies you and the active transport appears in the
 header subtitle. To force a specific transport, pass `--transport sdk` or
 `--transport cli`. The fallback is developed against Databricks CLI 1.28;
-older versions may lack flags it uses.
+older versions may lack flags it uses. Without a token, a sign-in that
+fails at start-up is reported and does not switch to the CLI.
 
 The fallback requires the official Databricks CLI on `PATH`:
 
@@ -156,8 +232,10 @@ for other methods.
 bricktop                                # launches TUI (auto-fallback by default)
 bricktop configure                      # opens the config modal in a one-shot run
 bricktop doctor                         # prints resolved paths and connectivity
+bricktop doctor --profile staging       # options also work after the subcommand
 bricktop --debug                        # enables debug logging
 bricktop --reset-config                 # deletes config.toml and relaunches
+bricktop --demo                         # sample data, no workspace or credentials
 bricktop --config /path/to/cfg.toml     # alternate bricktop config file
 bricktop --databricks-cfg /path/to/cfg  # alternate ~/.databrickscfg path
 bricktop --profile staging              # use this profile of the databricks cfg
@@ -166,7 +244,8 @@ bricktop --transport cli                # force the databricks CLI transport
 ```
 
 An explicit `--profile` wins over `DATABRICKS_HOST` and `DATABRICKS_TOKEN`, and
-over credentials saved in `config.toml`.
+over credentials saved in `config.toml`. The profile needs a host; a token is
+optional (see [Credentials](#credentials)).
 
 ## Development
 
@@ -177,6 +256,8 @@ uv sync --dev
 uv run pytest
 uv run bricktop
 ```
+
+Re-record the animation at the top with `vhs assets/demo.tape` (needs vhs).
 
 ## License
 

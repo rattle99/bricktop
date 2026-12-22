@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,3 +40,17 @@ def build_client(
     if spec.transport is None:
         return AutoFallbackClient(**kwargs, on_transport_change=on_transport_change)
     raise ValueError(f"unknown transport: {spec.transport!r}")
+
+
+def sign_in_command(spec: ClientSpec) -> str:
+    """The command that signs a session built from spec in.
+
+    Empty when the spec has a token, or names neither a profile nor a host.
+    """
+    if spec.token:
+        return ""
+    if spec.profile:
+        return f"databricks auth login --profile {shlex.quote(spec.profile)}"
+    if spec.host:
+        return f"databricks auth login --host {shlex.quote(spec.host)}"
+    return ""

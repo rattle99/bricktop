@@ -22,6 +22,7 @@ from bricktop.widgets.formatting import esc
 
 PROD_COLOR = "bold red"
 NONPROD_COLOR = "yellow"
+DEMO_COLOR = "bold magenta"
 
 PAUSE_LABEL = "||"
 PLAY_LABEL = "|>"
@@ -59,6 +60,7 @@ class HeaderBar(Static):
     workspace_host: reactive[str] = reactive("...")
     user_name: reactive[str] = reactive("...")
     is_prod: reactive[bool] = reactive(False)
+    is_demo: reactive[bool] = reactive(False)
     scope: reactive[str] = reactive("mine")
     refresh_seconds: reactive[int] = reactive(10)
     paused: reactive[bool] = reactive(False)
@@ -95,11 +97,12 @@ class HeaderBar(Static):
         return tuple(self._left_text(h) for h in host_forms(self.workspace_host))
 
     def _left_text(self, host: str) -> str:
-        env = (
-            f"[{PROD_COLOR}]PROD[/]"
-            if self.is_prod
-            else f"[{NONPROD_COLOR}]non-prod[/]"
-        )
+        if self.is_demo:
+            env = f"[{DEMO_COLOR}]DEMO[/]"
+        elif self.is_prod:
+            env = f"[{PROD_COLOR}]PROD[/]"
+        else:
+            env = f"[{NONPROD_COLOR}]non-prod[/]"
         return (
             f"[b]bricktop[/b]  ws: [b]{esc(host)}[/b]"
             f"  {esc(self.user_name)}  {env}"
@@ -121,6 +124,9 @@ class HeaderBar(Static):
         self._refresh_left()
 
     def watch_is_prod(self, _old: bool, _new: bool) -> None:
+        self._refresh_left()
+
+    def watch_is_demo(self, _old: bool, _new: bool) -> None:
         self._refresh_left()
 
     def watch_scope(self, _old: str, _new: str) -> None:

@@ -1,4 +1,4 @@
-"""Tests for the CLI transport, the auto-fallback wrapper and the client protocol."""
+"""Tests for the transports, the auto-fallback wrapper and the client protocol."""
 
 from __future__ import annotations
 
@@ -17,12 +17,18 @@ from typing import Any
 import pytest
 from databricks.sdk.errors import PermissionDenied
 
+from bricktop.services import databricks as databricks_mod
 from bricktop.services.auto import AutoFallbackClient
 from bricktop.services.cli import CliCallError, CliDatabricksClient, CliNotFoundError
-from bricktop.services.databricks import ClusterRow, DatabricksClient
+from bricktop.services.databricks import (
+    ClusterRow,
+    DatabricksClient,
+    NoBrowserCredentials,
+)
+from bricktop.services.demo import DemoClient
 from bricktop.services.protocol import Client
 from bricktop.services.runs import DEFAULT_RUN_WINDOW_MS
-from tests.helpers import ME, FakeCli, StubClient
+from tests.helpers import HOST, ME, FakeCli, StubClient, sdk_client
 
 AUTO = "bricktop.services.auto"
 
@@ -60,6 +66,12 @@ CFG_FILE = {"DATABRICKS_CONFIG_FILE": "databrickscfg"}
             },
         ),
         ({}, None, ENV),
+        # A host without a token replaces the host alone: bricktop adds no token.
+        (
+            {"host": "https://dbc.example"},
+            None,
+            {**ENV, "DATABRICKS_HOST": "https://dbc.example"},
+        ),
     ],
 )
 def test_cli_hands_the_subprocess_the_credentials_it_was_given(
@@ -85,6 +97,47 @@ def test_cli_exit_with_an_error_raises_with_its_stderr(monkeypatch):
     FakeCli(monkeypatch, lambda cmd: RuntimeError("boom"))
     with pytest.raises(CliCallError, match="boom"):
         CliDatabricksClient(cli_path="databricks").me()
+
+
+@pytest.mark.parametrize(
+    ("token", "sign_in"),
+    [
+        ("token-given", {"token": "token-given", "auth_type": "pat"}),
+        # Without a token the SDK is left to sign in the way the profile says.
+        (None, {}),
+    ],
+)
+def test_sdk_config_gets_the_token_or_is_left_to_sign_in(monkeypatch, token, sign_in):
+    monkeypatch.setattr(databricks_mod, "Config", lambda **kwargs: kwargs)
+    monkeypatch.setattr(
+        databricks_mod, "WorkspaceClient", lambda config: SimpleNamespace(config=config)
+    )
+
+    client = DatabricksClient(**{**GIVEN, "token": token}, profile="staging")
+
+    sent = dict(client.workspace.config)
+    strategy = sent.pop("credentials_strategy", None)
+    assert sent == {
+        "http_timeout_seconds": 15,
+        "retry_timeout_seconds": 10,
+        "host": "https://dbc.example",
+        "config_file": "databrickscfg",
+        "profile": "staging",
+        **sign_in,
+    }
+    assert isinstance(strategy, NoBrowserCredentials) is (token is None)
+
+
+def test_sdk_reports_the_sign_in_its_config_settled_on(monkeypatch):
+    config = SimpleNamespace(host=HOST, workspace_id=None, auth_type="pat")
+    assert sdk_client(monkeypatch, config=config).auth_type == "pat"
+
+
+def test_sdk_refuses_the_sign_in_that_opens_a_browser():
+    with pytest.raises(ValueError, match="databricks auth login") as excinfo:
+        NoBrowserCredentials()(SimpleNamespace(auth_type="external-browser"))
+    # The error banner shows a message up to its first full stop.
+    assert ". " not in str(excinfo.value)
 
 
 class _FakeSdk:
@@ -168,13 +221,17 @@ def test_auto_switches_to_cli_for_good_when_the_sdk_cannot_be_used(
     monkeypatch, cli_commands, errors, sdk_calls
 ):
     sdk = _FakeSdk(**errors)
+    sdk.auth_type = "pat"
     notified: list[str] = []
     c = _auto_over(monkeypatch, sdk, notified)
+    assert c.auth_type == "pat"
 
     assert [r.cluster_id for r in c.fetch_all_purpose_clusters()] == ["0512-abc"]
     assert c.me() == ME
 
     assert c.active_transport == "cli"
+    # How the SDK signed in says nothing about the CLI.
+    assert c.auth_type == ""
     assert sdk.calls == sdk_calls
     assert cli_commands == [["api", "get"], ["current-user", "me"]]
     assert notified == ["cli"]
@@ -263,9 +320,7 @@ def test_auto_sdk_constructor_failure_starts_on_cli(monkeypatch, cli_commands, c
     notified: list[str] = []
 
     with caplog.at_level(logging.WARNING, logger=AUTO):
-        c = AutoFallbackClient(
-            host="https://dbc.example", on_transport_change=notified.append
-        )
+        c = AutoFallbackClient(**GIVEN, on_transport_change=notified.append)
 
     assert c.active_transport == "cli"
     assert c.host == "https://dbc.example"
@@ -283,13 +338,29 @@ def test_auto_sdk_constructor_failure_without_cli_names_both_problems(
     monkeypatch.setattr(f"{AUTO}.is_cli_available", lambda *_: False)
 
     with pytest.raises(CliNotFoundError) as excinfo:
-        AutoFallbackClient()
+        AutoFallbackClient(**GIVEN)
 
     message = str(excinfo.value)
     assert "cannot configure default credentials" in message
     assert "`databricks` CLI is not installed" in message
     assert isinstance(excinfo.value.__cause__, ValueError)
     assert cli_commands == []
+
+
+def test_auto_sdk_constructor_failure_without_a_token_is_raised_as_it_is(
+    monkeypatch, cli_commands
+):
+    monkeypatch.setattr(f"{AUTO}.DatabricksClient", _no_sdk)
+    built: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        f"{AUTO}.CliDatabricksClient", lambda **kwargs: built.append(kwargs)
+    )
+
+    # A sign-in problem, which the CLI that is installed would hit as well.
+    with pytest.raises(ValueError, match="cannot configure default credentials"):
+        AutoFallbackClient(host="https://dbc.example", profile="staging")
+
+    assert built == []
 
 
 def _run_together(workers: int, work: Callable[[], object]) -> list[Exception]:
@@ -415,12 +486,15 @@ def test_protocol_names_the_calls_the_app_makes():
         "self",
         "window_ms",
     ]
-    for cls in (Client, DatabricksClient, CliDatabricksClient, AutoFallbackClient):
+    clients = (DatabricksClient, CliDatabricksClient, AutoFallbackClient, DemoClient)
+    for cls in (Client, *clients):
         assert isinstance(vars(cls)["host"], property), cls
 
 
-# The stand-in of the app tests keeps to the protocol as well.
-@pytest.mark.parametrize("cls", [DatabricksClient, CliDatabricksClient, StubClient])
+# The stand-in of the app tests and the demo keep to the protocol as well.
+@pytest.mark.parametrize(
+    "cls", [DatabricksClient, CliDatabricksClient, StubClient, DemoClient]
+)
 @pytest.mark.parametrize("name", PROTOCOL_METHODS)
 def test_clients_implement_the_protocol_methods(cls, name):
     method = getattr(cls, name)
