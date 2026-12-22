@@ -18,6 +18,7 @@ Recorded from `bricktop --demo`, which runs on sample data.
 - Activity tab: live merged feed of cluster events and run state transitions.
 - The default view is your own clusters and runs. Press `m` to widen it to tagged work or to everyone's.
 - Work launched by a script, CI or a coding agent can be watched as its own scope. See [Using with coding agents](#using-with-coding-agents).
+- `bricktop status` prints one line of running, failed and idle work for a tmux or shell status bar, or JSON for scripts. See [Status line](#status-line).
 - Interactive refresh control. Press `+` and `-` to tune the polling interval.
 - Reads `~/.databrickscfg` transparently if you already use the Databricks CLI.
 
@@ -169,7 +170,35 @@ time shows against its auto-stop, in red once past it, or after 30 minutes
 with auto-stop off. Press `y` to copy the link of the selected run and give
 it to the agent.
 
+A script or an agent can read the same summary without the interface, with
+`bricktop status --json --scope tagged`. Each failed run comes with its id,
+name, reason and link, so it can be followed up without a search.
+
 To try the `tagged` scope on sample data, run `bricktop --demo` and press `m`.
+
+## Status line
+
+`bricktop status` prints one line, such as `2 running, 1 failed, 1 idle, 3 up`,
+and exits:
+
+- running: runs in scope that are active now.
+- failed: runs in scope that failed in the last 24 hours.
+- idle: running clusters idle past their auto-stop, or for 30 minutes with
+  auto-stop off.
+- up: running clusters.
+
+It counts the scope saved in `config.toml` unless `--scope` names another, and
+it looks at runs started in the last 24 hours. In tmux:
+
+```
+set -g status-interval 30
+set -g status-right "#(bricktop status)"
+```
+
+When it cannot answer within 10 seconds, or at all, it prints `bricktop ?` and
+exits with a non-zero code. `bricktop status --json` prints the counts with
+the failed runs, idle clusters and active runs for scripts. To see it on
+sample data, run `bricktop --demo status`.
 
 ## Run window
 
@@ -235,6 +264,8 @@ bricktop                                # launches TUI (auto-fallback by default
 bricktop configure                      # opens the config modal in a one-shot run
 bricktop doctor                         # prints resolved paths and connectivity
 bricktop doctor --profile staging       # options also work after the subcommand
+bricktop status                         # one line for a status bar, then exits
+bricktop status --json                  # the same summary as JSON for scripts
 bricktop --debug                        # enables debug logging
 bricktop --reset-config                 # deletes config.toml and relaunches
 bricktop --demo                         # sample data, no workspace or credentials

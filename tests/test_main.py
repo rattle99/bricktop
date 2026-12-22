@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
+import re
 import tomllib
 from types import SimpleNamespace
+from unittest.mock import ANY
 
 import pytest
 
@@ -14,6 +17,7 @@ from bricktop import config as cfg
 from bricktop import paths
 from bricktop.services.demo import DEMO_HOST, DemoClient
 from bricktop.services.factory import ClientSpec, sign_in_command
+from tests.helpers import HOUR_MS, OTHER, StubClient, now_ms, run_row
 
 INVALID_TOML = b'[workspace\nhost = "https://dbc.example"\n'
 
@@ -70,6 +74,11 @@ DOCTOR_VALUES = {
         (["configure", "--config", "c.toml"], {"cmd": "configure", "config": "c.toml"}),
         (["configure", "--profile", "x"], None),
         (["doctor", "--demo"], None),
+        (["status", *DOCTOR_OPTIONS], {**DOCTOR_VALUES, "cmd": "status"}),
+        (["--json", "status"], None),
+        (["status", "--scope", "nobody"], None),
+        # No abbreviations, on any Python version.
+        (["status", "--prof", "p"], None),
     ],
 )
 def test_options_mean_the_same_before_and_after_the_subcommand(argv, expected):
@@ -453,3 +462,83 @@ def test_doctor_reports_a_client_that_cannot_be_built(
     command = "  sign in    : databricks auth login --host https://dbc-env.example"
     assert (command in out) is sign_in
     assert ("install" in out) is (sign_in and not cli_installed)
+
+
+def _status_client() -> StubClient:
+    """One cluster up, two runs running (one another user's) and one failed."""
+    failed = run_row(3, "TERMINATED", "FAILED", end_time_ms=now_ms() - HOUR_MS)
+    return StubClient(runs=[run_row(1), run_row(2, creator=OTHER), failed])
+
+
+@pytest.mark.parametrize(
+    ("argv", "client_state", "code", "out", "err"),
+    [
+        (["status"], "", 0, "1 running, 1 failed, 0 idle, 1 up\n", ""),
+        (
+            ["status", "--scope", "everyone"],
+            "",
+            0,
+            "2 running, 1 failed, 0 idle, 1 up\n",
+            "",
+        ),
+        (
+            ["status", "--json"],
+            "",
+            0,
+            {"scope": "mine", "running": 1, "failed": 1, "idle": 0, "clusters_up": 1},
+            "",
+        ),
+        (["status"], "no credentials", 1, "bricktop ?\n", "bricktop: "),
+        (["status", "--scope", "tagged"], "", 1, "bricktop ?\n", "bricktop: "),
+        (["status"], "raising", 2, "bricktop ?\n", "boom"),
+        (["status", "--json"], "raising", 2, {"error": ANY}, "boom"),
+        (["status"], "hanging", 2, "bricktop ?\n", "timed out"),
+        (
+            ["--demo", "status"],
+            "no credentials",
+            0,
+            re.compile(r"\d+ running, \d+ failed, \d+ idle, \d+ up\n"),
+            "",
+        ),
+    ],
+)
+def test_status_prints_a_summary_or_a_placeholder(
+    monkeypatch, started, tmp_path, capsys, argv, client_state, code, out, err
+):
+    def fail(*_args, **_kwargs):
+        raise AssertionError("status asked for what it must not")
+
+    client = _status_client()
+    monkeypatch.setattr(main_mod, "build_client", lambda spec, **_: client)
+    monkeypatch.setattr(main_mod, "prompt_for_config", fail)
+    if client_state == "no credentials":
+        if "--demo" in argv:
+            monkeypatch.setattr(main_mod, "_resolve", fail)
+    else:
+        _env_credentials(monkeypatch)
+    if client_state == "raising":
+        client.errors["fetch_all_purpose_clusters"] = RuntimeError("boom")
+    if client_state == "hanging":
+        client.answering.clear()
+        monkeypatch.setattr(main_mod, "STATUS_TIMEOUT_SECONDS", 0.05)
+    # Never the real cfg file in the home directory.
+    argv = [*argv, "--databricks-cfg", str(tmp_path / "none.cfg")]
+
+    try:
+        assert main_mod.main(argv) == code
+    finally:
+        client.answering.set()
+
+    captured = capsys.readouterr()
+    if isinstance(out, dict):
+        answer = json.loads(captured.out)
+        assert {key: answer[key] for key in out} == out
+    elif isinstance(out, re.Pattern):
+        assert out.fullmatch(captured.out)
+    else:
+        assert captured.out == out
+    if code == 0:
+        assert captured.err == ""
+    else:
+        assert captured.err.startswith("bricktop: ") and err in captured.err
+        assert captured.err.count("\n") == 1

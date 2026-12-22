@@ -1,0 +1,154 @@
+"""What needs attention in a workspace: running, failed and idle work.
+
+One pure function decides what counts as each, for the status command and the
+interface alike. Imports nothing from the widgets or Textual, so code outside
+the interface can use it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from bricktop import links
+from bricktop.services.databricks import ClusterRow, RunRow
+
+# How far back a failed run still counts.
+FAILED_WINDOW_MS = 24 * 60 * 60 * 1000
+
+
+@dataclass(frozen=True)
+class Summary:
+    """The rows of one scope sorted into what is running, failed, idle and up.
+
+    running: active runs, newest start first. failed: runs that failed inside
+    FAILED_WINDOW_MS, newest end first. idle: clusters whose idle level is
+    alert, longest idle first. up: alive clusters.
+    """
+
+    running: list[RunRow]
+    failed: list[RunRow]
+    idle: list[ClusterRow]
+    up: list[ClusterRow]
+
+
+def _ended_ms(row: RunRow) -> int | None:
+    """When the run ended, or started when the end is unknown."""
+    return row.end_time_ms or row.start_time_ms
+
+
+def summarize(
+    clusters: Iterable[ClusterRow], runs: Iterable[RunRow], now_ms: int
+) -> Summary:
+    """Sort rows that are already filtered by scope into a Summary."""
+    clusters, runs = list(clusters), list(runs)
+    running = sorted(
+        (r for r in runs if r.is_active),
+        key=lambda r: (r.start_time_ms is not None, r.start_time_ms or 0, r.run_id),
+        reverse=True,
+    )
+    failed = sorted(
+        (
+            r
+            for r in runs
+            if r.is_failed
+            and (ended := _ended_ms(r)) is not None
+            and now_ms - ended <= FAILED_WINDOW_MS
+        ),
+        key=lambda r: (_ended_ms(r) or 0, r.run_id),
+        reverse=True,
+    )
+    idle = sorted(
+        (c for c in clusters if c.idle_level == "alert"),
+        key=lambda c: c.idle_seconds or 0,
+        reverse=True,
+    )
+    up = [c for c in clusters if c.is_alive]
+    return Summary(running=running, failed=failed, idle=idle, up=up)
+
+
+def one_line(summary: Summary) -> str:
+    """The summary as one short line, all four counts always present."""
+    return (
+        f"{len(summary.running)} running, {len(summary.failed)} failed, "
+        f"{len(summary.idle)} idle, {len(summary.up)} up"
+    )
+
+
+def _iso(ms: int | None) -> str | None:
+    if ms is None:
+        return None
+    moment = datetime.fromtimestamp(ms // 1000, tz=UTC)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _idle_reason(row: ClusterRow) -> str:
+    idle = f"idle {(row.idle_seconds or 0) // 60}m"
+    limit = row.auto_stop_seconds
+    if limit is None:
+        return f"{idle}, auto-stop off"
+    return f"{idle}, auto-stop {limit // 60}m"
+
+
+def _failed_entry(row: RunRow) -> dict[str, Any]:
+    return {
+        "kind": "run",
+        "id": row.run_id,
+        "name": row.run_name,
+        "state": row.shown_state,
+        "reason": row.reason,
+        "message": row.termination_message or row.state_message,
+        "url": links.run_url(row),
+    }
+
+
+def _idle_entry(row: ClusterRow, host: str) -> dict[str, Any]:
+    return {
+        "kind": "cluster",
+        "id": row.cluster_id,
+        "name": row.name,
+        "state": row.state,
+        "reason": _idle_reason(row),
+        "message": "",
+        "url": links.cluster_url(row, host),
+    }
+
+
+def _run_entry(row: RunRow) -> dict[str, Any]:
+    return {
+        "id": row.run_id,
+        "name": row.run_name,
+        "state": row.shown_state,
+        "reason": row.reason,
+        "started": _iso(row.start_time_ms),
+        "url": links.run_url(row),
+    }
+
+
+def as_json(
+    summary: Summary,
+    *,
+    host: str,
+    user: str,
+    scope: str,
+    truncated: bool,
+    now_ms: int,
+) -> dict[str, Any]:
+    """The summary as a dict for json.dumps, built from named row fields only."""
+    attention = [_failed_entry(r) for r in summary.failed]
+    attention += [_idle_entry(c, host) for c in summary.idle]
+    return {
+        "at": _iso(now_ms),
+        "host": host,
+        "user": user,
+        "scope": scope,
+        "truncated": truncated,
+        "running": len(summary.running),
+        "failed": len(summary.failed),
+        "idle": len(summary.idle),
+        "clusters_up": len(summary.up),
+        "attention": attention,
+        "runs": [_run_entry(r) for r in summary.running],
+    }

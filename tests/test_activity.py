@@ -272,11 +272,12 @@ def test_feed_line_keeps_its_colour_when_its_label_changes(monkeypatch):
     assert colours == [_entity_color("0512-aaaa1111")] * 2
 
 
-def test_module_imports_neither_the_widgets_nor_textual():
+@pytest.mark.parametrize("module", ["bricktop.activity", "bricktop.summary"])
+def test_module_imports_neither_the_widgets_nor_textual(module):
     # Other tests have already imported both, so ask a fresh interpreter.
     code = (
         "import sys\n"
-        "import bricktop.activity\n"
+        f"import {module}\n"
         "print(sorted(m for m in sys.modules"
         " if m.split('.')[0] == 'textual' or m.startswith('bricktop.widgets')))\n"
     )
