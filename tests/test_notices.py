@@ -136,7 +136,8 @@ def _ended(result: str) -> RunRow:
 
 
 ENDED = Notice("information", "Run ended: nightly-etl: SUCCESS in 12m00s")
-GONE = Notice("information", "Run ended: run 9: no longer in the workspace")
+GONE = Notice("information", "Run ended: nightly-etl: no longer in the workspace")
+DROPPED = Notice("warning", "Watch dropped: nightly-etl: could not be read (denied)")
 
 
 @pytest.mark.parametrize(
@@ -190,6 +191,19 @@ GONE = Notice("information", "Run ended: run 9: no longer in the workspace")
             ("gone", [9], [GONE]),
             ("gone", [9], []),
         ],
+        # A run that cannot be read is given up on the third lookup in a row,
+        # with the last reason; one read in between starts again.
+        [
+            ("feed", [], []),
+            ("watch", [WATCHED], ["watched"]),
+            ("unreadable", {9: "timed out"}, []),
+            ("unreadable", {9: "timed out"}, []),
+            ("feed", [WATCHED], []),
+            ("unreadable", {9: "timed out"}, []),
+            ("unreadable", {9: "timed out"}, []),
+            ("unreadable", {9: "denied"}, [DROPPED]),
+            ("watch", [WATCHED], ["watched"]),
+        ],
     ],
 )
 def test_a_watched_run_is_told_once_when_it_ends(steps):
@@ -199,5 +213,7 @@ def test_a_watched_run_is_told_once_when_it_ends(steps):
             assert [tracker.toggle_watch(row) for row in arg] == expected
         elif call == "feed":
             assert tracker.for_runs(arg) == expected
+        elif call == "unreadable":
+            assert tracker.for_runs([], unreadable=arg) == expected
         else:
             assert tracker.for_runs([], gone=arg) == expected

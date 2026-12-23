@@ -218,6 +218,28 @@ async def test_watched_run_of_anyone_is_told_once_when_it_ends(
 
 
 @pytest.mark.asyncio
+async def test_watched_run_that_cannot_be_read_is_given_up_on_the_third_lookup():
+    client = StubClient([], [run_row(1, creator=OTHER)])
+    app = make_app(client, scope="everyone")
+    async with app.run_test(size=(140, 40), notifications=True) as pilot:
+        await settled(app)
+        await pilot.press("3", "w")
+        # Scope mine leaves the run out, so its tracker never looks it up.
+        await pilot.press("m")
+        await settled(app)
+        client.runs = []
+        client.errors["fetch_run"] = RuntimeError("permission denied")
+        for _ in range(4):
+            await pilot.press("r")
+            await settled(app)
+        await pilot.pause()
+        dropped = [toast for toast in toasts(app) if "Watch dropped: " in toast]
+        assert len(dropped) == 1 and "permission denied" in dropped[0]
+        assert client.lookups == [1, 1, 1]
+        assert not app.query_one(RunsPane).watched
+
+
+@pytest.mark.asyncio
 async def test_w_watches_runs_only_and_in_the_detail_screen_too():
     client = StubClient(sample_clusters(), [run_row(1)])
     app = make_app(client)

@@ -455,7 +455,8 @@ class BricktopApp(App):
         began. rescan_window asks for a new scan of the window even when the
         one held is not due yet or another scan is in flight. watched holds
         the ids of the watched runs: each that neither the lists nor tracker
-        has is looked up by id.
+        has is looked up by id, and a lookup that raises is handed over with
+        its reason.
         """
         assert self._client is not None
         me = self._user_name()
@@ -483,18 +484,24 @@ class BricktopApp(App):
         listed = {r.run_id for r in result.rows} | {r.run_id for r in rows}
         looked_up: list[RunRow] = []
         gone: list[int] = []
+        unreadable: dict[int, str] = {}
         for run_id in sorted(watched - listed):
             try:
                 run = self._client.fetch_run(run_id)
-            except Exception:  # noqa: BLE001
-                # The watch stays, for the next refresh to try again.
-                log.exception("lookup of watched run %s failed", run_id)
+            except Exception as exc:  # noqa: BLE001
+                # The tracker gives the watch up once this keeps happening.
+                unreadable[run_id] = _short_error(exc)
+                log.warning(
+                    "lookup of watched run %s failed: %s", run_id, unreadable[run_id]
+                )
                 continue
             if run is None:
                 gone.append(run_id)
             else:
                 looked_up.append(run)
-        self.call_from_thread(self._apply_runs, result, rows, scope, looked_up, gone)
+        self.call_from_thread(
+            self._apply_runs, result, rows, scope, looked_up, gone, unreadable
+        )
 
     def _recent_runs(self, rescan: bool) -> RunsResult | None:
         """The scan of the run window that is held, or a new one when it is due.
@@ -706,11 +713,13 @@ class BricktopApp(App):
         scope: Scope,
         looked_up: list[RunRow],
         gone: list[int],
+        unreadable: dict[int, str],
     ) -> None:
         """Take a fetch of the runs: rows are those of result in scope, settled.
 
-        looked_up holds the watched runs that were looked up by id, and gone
-        the ids of those the workspace no longer has.
+        looked_up holds the watched runs that were looked up by id, gone the
+        ids of those the workspace no longer has, and unreadable the ids of
+        those whose lookup raised, with the reason.
         """
         self._set_error("runs", None)
         if scope.name != self._scope.name:
@@ -736,6 +745,7 @@ class BricktopApp(App):
                 if r.run_id in watched or any(s.matches_run(r) for s in ours)
             ),
             gone=gone,
+            unreadable=unreadable,
         )
         if self._notices.watched != watched:
             self._show_watched()

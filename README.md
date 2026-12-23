@@ -223,7 +223,8 @@ when bricktop started is not announced.
 To follow one run, press `w` on it on the Now or Runs tab or in its detail;
 any run can be watched, whoever started it. When it ends you are told once,
 with its result. Press `w` again to stop watching. Watches last until
-bricktop quits, and at most 20 runs are watched at once.
+bricktop quits, and at most 20 runs are watched at once. A watched run that
+bricktop cannot read three times in a row is dropped, with a notification.
 
 A notification is a toast in bricktop and the terminal bell, which a
 terminal or tmux can turn into a visual flag or mute.

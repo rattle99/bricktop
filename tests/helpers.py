@@ -124,8 +124,9 @@ class StubClient:
     its name, and is recorded in calls. The scan of the window lists every
     run, records the window it was given, and then waits while scanning is
     cleared. The list of the active runs is marked as cut off when truncated
-    is set. fetch_run answers from finished and fetch_run_detail from details,
-    noting the id in detail_requests. Every cluster has the events in events.
+    is set. fetch_run answers from finished, or raises what errors holds under
+    its name, and fetch_run_detail from details, noting the id in
+    detail_requests. Every cluster has the events in events.
     """
 
     def __init__(
@@ -181,6 +182,8 @@ class StubClient:
 
     def fetch_run(self, run_id: int) -> RunRow | None:
         self.lookups.append(run_id)
+        if "fetch_run" in self.errors:
+            raise self.errors["fetch_run"]
         return self.finished.get(run_id)
 
     def fetch_run_detail(self, run_id: int) -> RunDetail | None:

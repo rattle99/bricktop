@@ -6,10 +6,11 @@ nothing from the widgets or Textual, so code outside the interface can use it.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
+from bricktop.services.runs import MAX_LOOKUP_FAILURES
 from bricktop.summary import idle_reason
 
 if TYPE_CHECKING:
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
 RUN_FAILED = "Run failed: "
 CLUSTER_IDLE = "Cluster idle: "
 RUN_ENDED = "Run ended: "
+WATCH_DROPPED = "Watch dropped: "
 
 # What a watched run that the workspace no longer has is told with.
 GONE = "no longer in the workspace"
@@ -90,14 +92,18 @@ class NoticeTracker:
     is no news.
 
     It also holds the runs the user watches, by id, until each has ended and
-    been told. Only in memory: a quit forgets them.
+    been told, or could not be read MAX_LOOKUP_FAILURES times in a row. Only
+    in memory: a quit forgets them.
     """
 
     def __init__(self) -> None:
         # None until the first fetch of the kind.
         self._failed: set[int] | None = None
         self._idle: set[str] | None = None
-        self._watched: set[int] = set()
+        # The name each watched run is told by, as it was when watched.
+        self._watched: dict[int, str] = {}
+        # The lookups in a row that raised, per watched run.
+        self._lookup_failures: dict[int, int] = {}
 
     @property
     def watched(self) -> frozenset[int]:
@@ -107,22 +113,28 @@ class NoticeTracker:
     def toggle_watch(self, row: RunRow) -> WatchChange:
         """Watch the run of row, or stop watching it; say which, or why not."""
         if row.run_id in self._watched:
-            self._watched.discard(row.run_id)
+            del self._watched[row.run_id]
+            self._lookup_failures.pop(row.run_id, None)
             return "unwatched"
         if not row.is_active:
             return "ended"
         if len(self._watched) >= MAX_WATCHED:
             return "full"
-        self._watched.add(row.run_id)
+        self._watched[row.run_id] = _run_name(row)
         return "watched"
 
     def for_runs(
-        self, rows: Iterable[RunRow], gone: Iterable[int] = ()
+        self,
+        rows: Iterable[RunRow],
+        gone: Iterable[int] = (),
+        unreadable: Mapping[int, str] | None = None,
     ) -> list[Notice]:
         """A notice for each watched run that has ended, and each new failure.
 
-        gone holds the ids of watched runs the workspace no longer has. A
-        watched run is told once, when it ends, and its watch is dropped. Any
+        gone holds the ids of watched runs the workspace no longer has, and
+        unreadable those whose lookup raised, with the reason. A
+        watched run is told once, when it ends, and its watch is dropped; so
+        is one whose lookup raised in MAX_LOOKUP_FAILURES calls in a row. Any
         other run gives a notice when it was not seen failed before; more
         than MAX_RUN_NOTICES of those share one. A failed run is remembered
         for good, so it is never told twice.
@@ -136,10 +148,13 @@ class NoticeTracker:
         told = [_ended_run(row) for row in ended.values()]
         lost = {run_id for run_id in gone if run_id in watched} - set(ended)
         told += [
-            Notice("information", f"{RUN_ENDED}run {run_id}: {GONE}")
+            Notice("information", f"{RUN_ENDED}{self._watched[run_id]}: {GONE}")
             for run_id in sorted(lost)
         ]
-        self._watched -= {*ended, *lost}
+        read = {r.run_id for r in fetched} | lost
+        told += self._count_failures(unreadable or {}, read)
+        for run_id in {*ended, *lost}:
+            del self._watched[run_id]
         failed = {row.run_id: row for row in fetched if row.is_failed}
         if self._failed is None:
             # Silent for the failures only: a watch placed before this call
@@ -157,6 +172,32 @@ class NoticeTracker:
             text = f"{RUN_FAILED}{len(new)} runs, among them {names}"
             return [*told, Notice("error", text)]
         return told + [_failed_run(row) for row in new]
+
+    def _count_failures(
+        self, unreadable: Mapping[int, str], read: set[int]
+    ) -> list[Notice]:
+        """Count the lookups that raised; give up the watches at the most.
+
+        A watched run whose lookup did not raise in this call, as one that
+        was read, starts again from none.
+        """
+        counts = {
+            run_id: self._lookup_failures.get(run_id, 0) + 1
+            for run_id in unreadable
+            if run_id in self._watched and run_id not in read
+        }
+        given_up = sorted(r for r, n in counts.items() if n >= MAX_LOOKUP_FAILURES)
+        self._lookup_failures = {
+            r: n for r, n in counts.items() if n < MAX_LOOKUP_FAILURES
+        }
+        return [
+            Notice(
+                "warning",
+                f"{WATCH_DROPPED}{self._watched.pop(run_id)}: "
+                f"could not be read ({unreadable[run_id]})",
+            )
+            for run_id in given_up
+        ]
 
     def for_clusters(self, rows: Iterable[ClusterRow]) -> list[Notice]:
         """A notice for each cluster of a fetch that has reached the idle alert.
