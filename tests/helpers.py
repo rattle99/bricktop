@@ -34,6 +34,8 @@ ME = "me@example.com"
 OTHER = "other@example.com"
 HOST = "https://dbc.example"
 TOKEN = "token-from-env"
+# What a name in the workspace could carry to clear the user's terminal.
+CLEAR = "\x1b[2J"
 SECOND_MS = 1000
 MINUTE_MS = 60 * SECOND_MS
 HOUR_MS = 60 * MINUTE_MS

@@ -39,6 +39,7 @@ from databricks.sdk.service.jobs import (
 )
 
 from bricktop.services.runs import MAX_RUNS_SCANNED, RunsResult
+from bricktop.services.text import printable, printable_row
 
 if TYPE_CHECKING:
     from bricktop.services.run_detail import RunDetail
@@ -321,7 +322,8 @@ class DatabricksClient:
     def me(self) -> str:
         if self._me_cache is None:
             user = self._w.current_user.me()
-            self._me_cache = user.user_name or ""
+            # Compared with creators, which the rows have made printable.
+            self._me_cache = printable(user.user_name or "")
         return self._me_cache
 
     def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
@@ -443,7 +445,7 @@ def to_cluster_row(
     executors = c.executors if not getattr(c, "is_single_node", False) else None
     current_workers = len(executors) if executors else int(c.num_workers or 0)
     termination = c.termination_reason
-    return ClusterRow(
+    row = ClusterRow(
         cluster_id=c.cluster_id or "",
         name=c.cluster_name or "(unnamed)",
         state=_state_str(c.state),
@@ -466,6 +468,7 @@ def to_cluster_row(
         # so the pairs are sorted to be the same on both.
         custom_tags=tuple(sorted((c.custom_tags or {}).items())),
     )
+    return printable_row(row)
 
 
 def cluster_row_from_json(item: dict[str, Any]) -> ClusterRow:
@@ -503,7 +506,7 @@ def to_run_row(r: BaseRun | Run) -> RunRow:
     trigger = ""
     if r.trigger is not None:
         trigger = r.trigger.value if hasattr(r.trigger, "value") else str(r.trigger)
-    return RunRow(
+    row = RunRow(
         run_id=int(r.run_id or 0),
         job_id=r.job_id,
         run_name=r.run_name or "",
@@ -526,6 +529,7 @@ def to_run_row(r: BaseRun | Run) -> RunRow:
         termination_code=_enum_str(termination.code) if termination else "",
         termination_message=(termination.message or "") if termination else "",
     )
+    return printable_row(row)
 
 
 def format_event_details(details: EventDetails | None) -> str:
@@ -548,9 +552,10 @@ def format_event_details(details: EventDetails | None) -> str:
 
 
 def to_event_row(e: ClusterEvent, cluster_id: str) -> ClusterEventRow:
-    return ClusterEventRow(
+    row = ClusterEventRow(
         timestamp_ms=int(e.timestamp or 0),
         type=e.type.value if e.type is not None else "",
         details=format_event_details(e.details),
         cluster_id=cluster_id,
     )
+    return printable_row(row)

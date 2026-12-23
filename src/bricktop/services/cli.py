@@ -32,6 +32,7 @@ from bricktop.services.databricks import (
 )
 from bricktop.services.run_detail import RunDetail, load_run_detail
 from bricktop.services.runs import MAX_RUNS_SCANNED, RunsResult
+from bricktop.services.text import printable
 
 log = logging.getLogger(__name__)
 
@@ -117,7 +118,8 @@ class CliDatabricksClient:
     def me(self) -> str:
         if self._me_cache is None:
             data = self._run("current-user", "me")
-            self._me_cache = (data or {}).get("userName") or ""
+            # Compared with creators, which the rows have made printable.
+            self._me_cache = printable((data or {}).get("userName") or "")
         return self._me_cache or ""
 
     def fetch_all_purpose_clusters(self) -> list[ClusterRow]:

@@ -43,6 +43,7 @@ from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
 from bricktop.services.protocol import Client
 from bricktop.services.run_detail import RunDetail
 from bricktop.services.runs import RunsResult, RunTracker, combine_runs, merge_runs
+from bricktop.services.text import printable
 from bricktop.summary import Summary, summarize
 from bricktop.widgets.activity_pane import ActivityPane
 from bricktop.widgets.clusters_pane import RECENT_EVENTS, ClustersPane
@@ -100,7 +101,8 @@ def _is_prod_host(host: str, patterns: list[str]) -> bool:
 
 def _short_error(exc: BaseException) -> str:
     """Trim a long SDK exception to the first sentence for the UI banner."""
-    text = str(exc).strip().replace("\n", " ")
+    # An API error can quote workspace text, such as a name.
+    text = printable(str(exc)).strip().replace("\n", " ")
     # SDK errors often append a Config dump after the first sentence.
     cut = text.find(". ")
     if 0 < cut < 200:

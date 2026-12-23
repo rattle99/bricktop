@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from databricks.sdk.service.compute import ClusterEvent, EventDetails
+from databricks.sdk.service.compute import ClusterDetails, ClusterEvent, EventDetails
 from databricks.sdk.service.jobs import BaseRun
 
 from bricktop.services.cli import CliDatabricksClient
@@ -16,11 +17,12 @@ from bricktop.services.databricks import (
     DatabricksClient,
     cluster_row_from_json,
     format_event_details,
+    to_cluster_row,
     to_event_row,
     to_run_row,
 )
 from bricktop.services.runs import DEFAULT_RUN_WINDOW_MS
-from tests.helpers import ME, FakeCli, sdk_client
+from tests.helpers import CLEAR, ME, FakeCli, sdk_client
 
 CLUSTER = {
     "cluster_id": "0512-abc",
@@ -377,6 +379,71 @@ def test_event_row_is_the_same_on_both_transports(monkeypatch, wrapped):
         details=f"AUTOSCALE, workers 2->4, by {ME}",
         cluster_id="0512-abc",
     )
+
+
+@pytest.mark.parametrize(
+    ("to_row", "item", "expected"),
+    [
+        (
+            to_cluster_row,
+            ClusterDetails.from_dict(
+                {
+                    **CLUSTER,
+                    "cluster_name": f"eng-{CLEAR}shared",
+                    "creator_user_name": f"{CLEAR}{ME}",
+                    "state_message": "Finding\x1b]0;x\x07\ninstances",
+                    "custom_tags": {"team": f"data{CLEAR}"},
+                }
+            ),
+            {
+                "name": "eng-shared",
+                "creator": ME,
+                "state_message": "Finding\ninstances",
+                "custom_tags": (("team", "data"),),
+            },
+        ),
+        # Nothing to drop.
+        (
+            to_cluster_row,
+            ClusterDetails.from_dict({**CLUSTER, "state_message": "Finding\tit\n"}),
+            {"name": "eng-shared", "creator": ME, "state_message": "Finding\tit\n"},
+        ),
+        (
+            to_run_row,
+            BaseRun.from_dict(
+                {
+                    **RUN,
+                    "run_name": f"nightly{CLEAR}-etl",
+                    "creator_user_name": f"{CLEAR}{ME}",
+                    "state": {"state_message": f"Workload {CLEAR}failed"},
+                    "status": {
+                        "termination_details": {"message": f"{CLEAR}Task failed"}
+                    },
+                }
+            ),
+            {
+                "run_name": "nightly-etl",
+                "job_name": "nightly-etl",
+                "creator": ME,
+                "state_message": "Workload failed",
+                "termination_message": "Task failed",
+            },
+        ),
+        (
+            functools.partial(to_event_row, cluster_id="0512-abc"),
+            ClusterEvent.from_dict(
+                {**EVENT, "details": {**EVENT["details"], "user": f"{CLEAR}{ME}"}}
+            ),
+            {"details": f"AUTOSCALE, workers 2->4, by {ME}"},
+        ),
+    ],
+)
+def test_row_text_comes_without_what_a_terminal_would_obey(to_row, item, expected):
+    row = to_row(item)
+
+    assert {name: getattr(row, name) for name in expected} == expected
+    # An event row keeps no SDK object.
+    assert getattr(row, "raw", item) is item
 
 
 def test_event_row_without_a_known_type_details_or_timestamp():

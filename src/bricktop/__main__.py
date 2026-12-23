@@ -25,6 +25,7 @@ from bricktop.services.demo import DEMO_HOST, TAG_PREFIX, TAG_USER, DemoClient
 from bricktop.services.factory import ClientSpec, build_client, sign_in_command
 from bricktop.services.protocol import Client
 from bricktop.services.runs import combine_runs
+from bricktop.services.text import printable
 from bricktop.summary import FAILED_WINDOW_MS, as_json, one_line, summarize
 
 _INVALID_TOML = (tomllib.TOMLDecodeError, UnicodeDecodeError)
@@ -297,7 +298,8 @@ class _StatusError(Exception):
 
 
 def _one_line_reason(reason: str) -> str:
-    line = " ".join(reason.split())
+    # An API error can quote workspace text, such as a name.
+    line = " ".join(printable(reason).split())
     return line if len(line) <= _MAX_REASON else line[: _MAX_REASON - 3] + "..."
 
 

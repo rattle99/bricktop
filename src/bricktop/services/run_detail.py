@@ -10,7 +10,6 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import logging
-import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -32,6 +31,7 @@ from bricktop.services.databricks import (
     RunRow,
     to_run_row,
 )
+from bricktop.services.text import printable, printable_row
 
 log = logging.getLogger(__name__)
 
@@ -205,14 +205,14 @@ def _task_row(task: RunTask) -> TaskRow:
         parameters=parameters,
     )
     if not (row.is_failed or row.lifecycle_state in WAITING_LIFECYCLE_STATES):
-        return row
+        return printable_row(row)
     ended = task.status.termination_details if task.status else None
     why = _text(
         _enum(ended.code) if ended else "",
         ended.message if ended else "",
         state.state_message if state else "",
     )
-    return dataclasses.replace(row, reason=why)
+    return printable_row(dataclasses.replace(row, reason=why))
 
 
 def _plain(value: object) -> str:
@@ -234,25 +234,7 @@ def _run_parameters(run: Run) -> list[tuple[str, str]]:
             pairs.extend((str(k), _plain(v)) for k, v in _by_key(value))
         else:
             pairs.append((name, _plain(value)))
-    return pairs
-
-
-# What a terminal obeys instead of showing. Textual passes ESC on, so the
-# colours of a notebook traceback would repaint the card and any output could
-# clear the screen. In turn: a CSI sequence; an OSC string up to its BEL or
-# ST, and no further than its line, so one left open costs only that; any
-# other escape; the control characters but newline and tab.
-_NOT_SHOWN = re.compile(
-    r"\x1b\[[0-?]*[ -/]*[@-~]?"
-    r"|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)?"
-    r"|\x1b[ -/]*[0-~]?"
-    r"|[\x00-\x08\x0b-\x1f\x7f-\x9f]"
-)
-
-
-def _printable(text: str) -> str:
-    """text without its escape sequences and control characters."""
-    return _NOT_SHOWN.sub("", text)
+    return [(printable(name), printable(value)) for name, value in pairs]
 
 
 def _trace_end(trace: str) -> str:
@@ -292,8 +274,8 @@ def load_run_detail(
         # Both are program output. The cap counts what is left to show.
         tasks[i] = dataclasses.replace(
             task,
-            error=_printable(output.error or ""),
-            trace=_trace_end(_printable(output.error_trace or "")),
+            error=printable(output.error or ""),
+            trace=_trace_end(printable(output.error_trace or "")),
         )
     listed: list[BaseRun] = []
     # A one-time run has no job to list the runs of.

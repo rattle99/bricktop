@@ -30,6 +30,7 @@ from bricktop.widgets.header_bar import HeaderBar, host_forms
 from bricktop.widgets.runs_pane import RunsPane
 from bricktop.widgets.stat_cards import StatCard
 from tests.helpers import (
+    CLEAR,
     DAY_MS,
     HOST,
     HOUR_MS,
@@ -596,8 +597,9 @@ async def test_fetch_error_stays_on_the_banner_until_its_own_source_succeeds():
         assert app.last_error == ""
         assert not banner.has_class("visible")
 
-        # Every fetch asks who the user is first, and the failure is one toast.
-        client.errors["me"] = RuntimeError("who are you")
+        # Every fetch asks who the user is first, and the failure is one toast,
+        # without what a terminal would obey.
+        client.errors["me"] = RuntimeError(f"who {CLEAR}are you")
         await _refresh(pilot)
         assert "identity: who are you" in str(banner.visual)
         assert sum("who are you" in t for t in toasts(app)) == 1

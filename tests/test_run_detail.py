@@ -15,6 +15,7 @@ from bricktop.services.run_detail import (
     RunDetail,
     load_run_detail,
 )
+from tests.helpers import CLEAR
 
 FAILED = {"life_cycle_state": "TERMINATED", "result_state": "FAILED"}
 OF_JOB = {"run_type": "JOB_RUN", "job_id": 42}
@@ -166,11 +167,25 @@ def _detail(*args: Any, **kwargs: Any) -> RunDetail:
         ),
         # A task object the loader does not know.
         ({"dashboard_task": {"dashboard_id": "d1"}}, "", "", ""),
+        # Without what a terminal would obey.
+        (
+            {
+                "task_key": f"t{CLEAR}",
+                "notebook_task": {
+                    "notebook_path": f"/Workspace/{CLEAR}Shared/etl/load",
+                    "base_parameters": {"day": f"mon{CLEAR}"},
+                },
+            },
+            "notebook",
+            "/Workspace/Shared/etl/load",
+            "day=mon",
+        ),
     ],
 )
 def test_task_says_what_it_runs_and_with_which_parameters(work, kind, code, parameters):
     (task,) = _detail({"tasks": [{"task_key": "t", **work}]}).tasks
 
+    assert task.task_key == "t"
     assert (task.kind, task.code, task.parameters) == (kind, code, parameters)
 
 
@@ -278,7 +293,8 @@ def test_run_parameters_are_those_of_the_job_and_then_the_overrides():
     run = {
         "job_parameters": [
             {"name": "day", "default": "mon", "value": "tue"},
-            {"name": "mode", "default": "full"},
+            # Without what a terminal would obey.
+            {"name": "mode", "default": f"full{CLEAR}"},
         ],
         "overriding_parameters": {
             # A dict goes by its keys, whatever order it came in.

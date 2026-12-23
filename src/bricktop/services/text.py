@@ -1,0 +1,66 @@
+"""Workspace text made safe for the terminal bricktop draws in.
+
+Whoever can name a run or a cluster can put an escape sequence in that name.
+Imports nothing from the widgets or Textual, so the transports can use it.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import re
+from typing import Any, TypeVar
+
+R = TypeVar("R")
+
+# What a terminal obeys instead of showing. Neither Rich nor Textual drops ESC,
+# so a name could clear the screen and the colours of a notebook traceback
+# would repaint the card. In turn: a CSI sequence; an OSC string up to its BEL
+# or ST, and no further than its line, so one left open costs only that; any
+# other escape; the control characters but newline and tab.
+_NOT_SHOWN = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]?"
+    r"|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)?"
+    r"|\x1b[ -/]*[0-~]?"
+    r"|[\x00-\x08\x0b-\x1f\x7f-\x9f]"
+)
+
+# isprintable counts these out, but they are kept.
+_KEPT = str.maketrans("", "", "\n\t")
+
+
+def printable(text: str) -> str:
+    """text without its escape sequences and control characters.
+
+    text itself when it has none.
+    """
+    # Most text has none, and isprintable is far quicker than the pattern.
+    if text.isprintable() or text.translate(_KEPT).isprintable():
+        return text
+    shown, removed = _NOT_SHOWN.subn("", text)
+    return shown if removed else text
+
+
+def _printable_value(value: Any) -> Any:
+    """A str made printable, or a tuple with its strings made so; else value."""
+    if isinstance(value, str):
+        return printable(value)
+    if isinstance(value, tuple):
+        items = tuple(_printable_value(item) for item in value)
+        return value if items == value else items
+    return value
+
+
+def printable_row(row: R) -> R:
+    """A frozen row dataclass with its text made printable; row itself when it was.
+
+    raw, the SDK object the row was made from, is passed on as it is.
+    """
+    changed: dict[str, Any] = {}
+    for field in dataclasses.fields(row):
+        if field.name == "raw":
+            continue
+        value = getattr(row, field.name)
+        shown = _printable_value(value)
+        if shown is not value:
+            changed[field.name] = shown
+    return dataclasses.replace(row, **changed) if changed else row

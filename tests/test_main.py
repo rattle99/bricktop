@@ -17,7 +17,7 @@ from bricktop import config as cfg
 from bricktop import paths
 from bricktop.services.demo import DEMO_HOST, DemoClient
 from bricktop.services.factory import ClientSpec, sign_in_command
-from tests.helpers import HOUR_MS, OTHER, StubClient, now_ms, run_row
+from tests.helpers import CLEAR, HOUR_MS, OTHER, StubClient, now_ms, run_row
 
 INVALID_TOML = b'[workspace\nhost = "https://dbc.example"\n'
 
@@ -518,7 +518,8 @@ def test_status_prints_a_summary_or_a_placeholder(
     else:
         _env_credentials(monkeypatch)
     if client_state == "raising":
-        client.errors["fetch_all_purpose_clusters"] = RuntimeError("boom")
+        # The reason comes without what a terminal would obey.
+        client.errors["fetch_all_purpose_clusters"] = RuntimeError(f"bo{CLEAR}om")
     if client_state == "hanging":
         client.answering.clear()
         monkeypatch.setattr(main_mod, "STATUS_TIMEOUT_SECONDS", 0.05)

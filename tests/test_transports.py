@@ -30,7 +30,7 @@ from bricktop.services.demo import DemoClient
 from bricktop.services.protocol import Client
 from bricktop.services.run_detail import HISTORY_RUNS
 from bricktop.services.runs import DEFAULT_RUN_WINDOW_MS
-from tests.helpers import HOST, ME, FakeCli, StubClient, sdk_client
+from tests.helpers import CLEAR, HOST, ME, FakeCli, StubClient, sdk_client
 
 AUTO = "bricktop.services.auto"
 
@@ -133,6 +133,12 @@ def test_sdk_config_gets_the_token_or_is_left_to_sign_in(monkeypatch, token, sig
 def test_sdk_reports_the_sign_in_its_config_settled_on(monkeypatch):
     config = SimpleNamespace(host=HOST, workspace_id=None, auth_type="pat")
     assert sdk_client(monkeypatch, config=config).auth_type == "pat"
+
+
+def test_sdk_user_name_comes_without_what_a_terminal_would_obey(monkeypatch):
+    user = SimpleNamespace(user_name=f"{CLEAR}{ME}")
+    current_user = SimpleNamespace(me=lambda: user)
+    assert sdk_client(monkeypatch, current_user=current_user).me() == ME
 
 
 def test_sdk_refuses_the_sign_in_that_opens_a_browser():
