@@ -110,6 +110,8 @@ class ClusterRow:
     termination_code: str = ""
     termination_type: str = ""
     autotermination_minutes: int | None = None
+    # (key, value) pairs in key order: a tuple keeps the row hashable.
+    custom_tags: tuple[tuple[str, str], ...] = ()
 
     @property
     def is_alive(self) -> bool:
@@ -460,6 +462,9 @@ def to_cluster_row(
         termination_code=_enum_str(termination.code) if termination else "",
         termination_type=_enum_str(termination.type) if termination else "",
         autotermination_minutes=c.autotermination_minutes,
+        # The CLI prints the keys sorted and the SDK keeps the API's order,
+        # so the pairs are sorted to be the same on both.
+        custom_tags=tuple(sorted((c.custom_tags or {}).items())),
     )
 
 

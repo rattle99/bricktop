@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
-from rich.text import Text
+from collections.abc import Sequence
+from typing import Any, Literal
 
-from bricktop.services.databricks import TERMINATED_CLUSTER_STATES, ClusterRow
+from rich.text import Text
+from textual.message import Message
+
+from bricktop.services.databricks import (
+    TERMINATED_CLUSTER_STATES,
+    ClusterEventRow,
+    ClusterRow,
+)
 from bricktop.widgets.formatting import (
     cell,
     esc,
+    fmt_ago,
     fmt_duration,
     fmt_started,
     fmt_workers,
@@ -30,6 +39,12 @@ STATE_STYLE = {
 
 IDLE_STYLE = {"warn": "yellow", "alert": "bold red"}
 
+# How many of a cluster's latest events the panel shows.
+RECENT_EVENTS = 5
+
+# The events of a cluster as the panel knows them: read, or the state of the read.
+Events = Sequence[ClusterEventRow] | Literal["reading", "failed"]
+
 
 def _reason_lines(row: ClusterRow) -> list[str]:
     """The detail line on why the cluster is in its state; none for most."""
@@ -44,6 +59,29 @@ def _reason_lines(row: ClusterRow) -> list[str]:
         # A normal end, such as INACTIVITY, is worth a line but is no problem.
         return [f"terminated: {esc(row.termination_code)}"]
     return []
+
+
+def _tag_lines(row: ClusterRow) -> list[str]:
+    """The detail line with the custom tags of the cluster; none without tags."""
+    if not row.custom_tags:
+        return []
+    return ["tags: " + ", ".join(f"{esc(k)}={esc(v)}" for k, v in row.custom_tags)]
+
+
+def _event_lines(events: Events) -> list[str]:
+    """The section on the latest events of a cluster, newest first."""
+    if events == "reading":
+        shown = ["[dim]reading...[/dim]"]
+    elif events == "failed":
+        shown = ["[dim]the events could not be read[/dim]"]
+    elif not events:
+        shown = ["[dim]no recent events[/dim]"]
+    else:
+        shown = [
+            f"[dim]{fmt_ago(e.timestamp_ms)}[/dim] {esc(e.type)} {esc(e.details)}"
+            for e in events[:RECENT_EVENTS]
+        ]
+    return ["", "[b]recent events[/b]", *shown]
 
 
 def _started_lines(row: ClusterRow) -> list[str]:
@@ -85,6 +123,35 @@ class ClustersPane(TablePane[ClusterRow]):
     empty_label = "Select a cluster"
     rows_label = "clusters"
 
+    class ClusterSelected(Message):
+        """Another cluster, or none, is under the cursor now.
+
+        Posted by the pane itself: a RowHighlighted posted by a rebuild that
+        the pane began in a handler of its own stops at the pane.
+        """
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        # The one cluster whose events the panel knows, and those events.
+        self._events_of: str | None = None
+        self._events: Events = ()
+        # The cluster last told to be under the cursor.
+        self._told: str | None = None
+
+    def show_events(self, cluster_id: str, events: Events) -> None:
+        """Keep events as those of the cluster, in place of any kept before."""
+        self._events_of, self._events = cluster_id, events
+        if self.is_mounted:
+            self._refresh_selected_detail()
+
+    def _refresh_selected_detail(self) -> None:
+        super()._refresh_selected_detail()
+        row = self.selected_row()
+        key = row.cluster_id if row is not None else None
+        if key != self._told:
+            self._told = key
+            self.post_message(self.ClusterSelected())
+
     def row_key(self, row: ClusterRow) -> str:
         return row.cluster_id
 
@@ -124,8 +191,14 @@ class ClustersPane(TablePane[ClusterRow]):
                 f"node: {esc(row.node_type)}",
                 f"creator: {esc(row.creator)}",
                 f"source: {esc(row.source)}",
+                *_tag_lines(row),
                 *_started_lines(row),
                 f"uptime: {fmt_duration(row.uptime_seconds)}",
                 *_idle_lines(row),
+                *(
+                    _event_lines(self._events)
+                    if row.cluster_id == self._events_of
+                    else []
+                ),
             ]
         )

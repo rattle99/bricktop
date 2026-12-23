@@ -138,6 +138,7 @@ CLUSTER_ROW = {
     "termination_code": "",
     "termination_type": "",
     "autotermination_minutes": None,
+    "custom_tags": (),
 }
 
 
@@ -233,6 +234,10 @@ LAUNCH_FAILURE = "Cluster terminated. Reason: Cloud provider launch failure"
         # Zero is how a cluster says that auto-stop is off; it is not "unset".
         ({"autotermination_minutes": 0}, {"autotermination_minutes": 0}),
         ({"last_activity_time": None}, {"last_activity_ms": None}),
+        (
+            {"custom_tags": {"team": "data", "env": "dev"}},
+            {"custom_tags": (("env", "dev"), ("team", "data"))},
+        ),
     ],
 )
 def test_cluster_fields_reach_the_row_on_both_transports(monkeypatch, fields, expected):

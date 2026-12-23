@@ -178,7 +178,8 @@ class _Cluster(NamedTuple):
     The seconds count from the start of the demo, or of each round when it
     loops. up is when it last started; idle is how long it had been idle at
     the start and how often it is used (0 for never); ended is the code and
-    type of its termination; events are (seconds, type, details).
+    type of its termination; events are (seconds, type, details); tags are
+    its custom tags, in key order.
     """
 
     cluster_id: str
@@ -194,12 +195,14 @@ class _Cluster(NamedTuple):
     ended: tuple[str, str] = ("", "")
     events: tuple[tuple[int, str, str], ...] = ()
     dbr: str = "15.4.x-scala2.12"
+    tags: tuple[tuple[str, str], ...] = ()
 
 
 CLUSTERS = (
     _Cluster(
         "1104-081455-a1b2c3d4", "orders-etl-dev", ME, "i3.xlarge", 60,
         ((0, "RUNNING", 4, ""),), up=-2 * HOUR, idle=(7 * MINUTE, 15 * MINUTE),
+        tags=(("env", "dev"), ("team", "orders")),
     ),
     _Cluster(
         "1021-140212-e5f6g7h8", "analytics-adhoc", ME, "r5d.2xlarge", 0,
@@ -216,6 +219,7 @@ CLUSTERS = (
         ),
         up=6, idle=(0, 5 * MINUTE), ended=("USER_REQUEST", "SUCCESS"),
         events=((6, "STARTING", f"by {ME}"), (36, "RUNNING", "workers 3->3")),
+        tags=(("project", "churn"), ("team", "ml")),
     ),
     _Cluster(
         "0918-120044-q4r5s6t7", "ci-integration-runner", TAG_USER, "c5.2xlarge", 30,
@@ -247,6 +251,7 @@ CLUSTERS = (
     _Cluster(
         "0630-101010-c6d7e8f9", "clickstream-streaming", DATA_ENG, "i3.2xlarge", 0,
         ((0, "RUNNING", 6, ""),), up=-40 * HOUR, idle=(0, 30),
+        tags=(("env", "prod"), ("team", "data-eng")),
     ),
 )
 
@@ -367,6 +372,7 @@ def _cluster_row(c: _Cluster, start: float, now: float) -> ClusterRow:
         termination_code=c.ended[0] if terminated else "",
         termination_type=c.ended[1] if terminated else "",
         autotermination_minutes=c.auto_stop,
+        custom_tags=c.tags,
     )
 
 

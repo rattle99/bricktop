@@ -20,6 +20,7 @@ from textual.app import App, ComposeResult
 from textual.containers import Vertical
 from textual.notifications import SeverityLevel
 from textual.reactive import reactive
+from textual.timer import Timer
 from textual.widgets import DataTable, Footer, Static, TabbedContent, TabPane
 
 from bricktop import clipboard, links, paths
@@ -38,13 +39,13 @@ from bricktop.screens.config import ConfigScreen
 from bricktop.screens.help import HelpScreen
 from bricktop.screens.run_detail import RunDetailScreen
 from bricktop.services.cli import is_cli_available
-from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
 from bricktop.services.protocol import Client
 from bricktop.services.run_detail import RunDetail
 from bricktop.services.runs import RunsResult, RunTracker, combine_runs, merge_runs
 from bricktop.summary import Summary, summarize
 from bricktop.widgets.activity_pane import ActivityPane
-from bricktop.widgets.clusters_pane import ClustersPane
+from bricktop.widgets.clusters_pane import RECENT_EVENTS, ClustersPane
 from bricktop.widgets.formatting import esc
 from bricktop.widgets.header_bar import HeaderBar
 from bricktop.widgets.now_pane import NowPane, NowTable
@@ -61,6 +62,13 @@ ONE_HOUR_MS = 60 * 60 * 1000
 # starts and finishes between two ticks is on no list until the next scan, so
 # it shows up to this much later.
 WINDOW_RESCAN_SECONDS = 60
+
+# How long the cursor of the Clusters table rests on a cluster before its
+# events are read, so that moving over several rows reads the last one only.
+EVENTS_DEBOUNCE_SECONDS = 0.3
+
+# How long the events read for a cluster are shown again without a request.
+EVENTS_HOLD_SECONDS = 60
 
 # How many details of runs that have ended are kept, to show again at once.
 DETAILS_KEPT = 20
@@ -188,6 +196,13 @@ class BricktopApp(App):
         # The details of runs that had ended when they were loaded, by run
         # id, the latest DETAILS_KEPT of them, oldest first.
         self._details: dict[int, RunDetail] = {}
+        # The events last read for each cluster, with when by the clock that
+        # read began; entries older than EVENTS_HOLD_SECONDS go as others come.
+        self._cluster_events: dict[str, tuple[float, tuple[ClusterEventRow, ...]]] = {}
+        # The cluster whose events are being read, and the wait for the
+        # cursor to rest before a read.
+        self._events_reading: str | None = None
+        self._events_timer: Timer | None = None
         # What has been announced. It is fed what a fetch holds, never what
         # is on show, so a change of scope is no news to it.
         self._notices = NoticeTracker()
@@ -335,6 +350,9 @@ class BricktopApp(App):
                 if r.state == "RUNNING"
             ][:10]
             self._fetch_events_for_running_clusters(running)
+        if self._events_timer is None:
+            # Not while the cursor is on its way: the wait ends in a read.
+            self._load_cluster_events()
         screen = self._detail_screen()
         if screen is not None and screen.run.is_active:
             # The tasks of the run on show move on as the rows underneath do.
@@ -532,6 +550,20 @@ class BricktopApp(App):
                 )
         if events:
             self.call_from_thread(self._apply_events, events)
+
+    @work(exclusive=True, thread=True, group="cluster-events")
+    def _fetch_cluster_events(self, cluster_id: str, began: float) -> None:
+        """Read the latest events of one cluster; a failure is told as None."""
+        assert self._client is not None
+        events: tuple[ClusterEventRow, ...] | None = None
+        try:
+            events = tuple(
+                self._client.fetch_cluster_events(cluster_id, limit=RECENT_EVENTS)
+            )
+        except Exception:  # noqa: BLE001
+            # Like the events of the Activity feed: no banner and no toast.
+            log.exception("events fetch of cluster %s failed", cluster_id)
+        self.call_from_thread(self._apply_cluster_events, cluster_id, events, began)
 
     @work(exclusive=True, thread=True, group="detail")
     def _fetch_run_detail(self, run_id: int) -> None:
@@ -777,6 +809,80 @@ class BricktopApp(App):
         for feed in ("#activity", "#now-activity-pane"):
             self.query_one(feed, ActivityPane).merge(events)
 
+    def _apply_cluster_events(
+        self,
+        cluster_id: str,
+        events: tuple[ClusterEventRow, ...] | None,
+        began: float,
+    ) -> None:
+        """Keep the events read for a cluster; show them if it is still selected.
+
+        events is None when the read failed. A read that began before the one
+        held for the cluster is dropped: a thread worker cannot be cancelled.
+        """
+        if self._events_reading == cluster_id:
+            self._events_reading = None
+        held = self._cluster_events.get(cluster_id)
+        if held is not None and held[0] > began:
+            return
+        if events is not None:
+            now = self._clock()
+            self._cluster_events = {
+                cid: kept
+                for cid, kept in self._cluster_events.items()
+                if now - kept[0] <= EVENTS_HOLD_SECONDS
+            }
+            self._cluster_events[cluster_id] = (began, events)
+        pane = self.query_one(ClustersPane)
+        row = pane.selected_row()
+        if row is not None and row.cluster_id == cluster_id:
+            pane.show_events(cluster_id, "failed" if events is None else events)
+
+    def _fresh_events(self, cluster_id: str) -> bool:
+        """Whether the events held for the cluster are recent enough to show."""
+        held = self._cluster_events.get(cluster_id)
+        return held is not None and self._clock() - held[0] <= EVENTS_HOLD_SECONDS
+
+    def _load_cluster_events(self, force: bool = False) -> None:
+        """Read the events of the selected cluster, unless held or being read.
+
+        Only while the Clusters tab is showing; force reads them regardless.
+        """
+        if self._client is None or self._active_tab() != "tab-clusters":
+            return
+        row = self.query_one(ClustersPane).selected_row()
+        if row is None:
+            return
+        cid = row.cluster_id
+        if not force and (cid == self._events_reading or self._fresh_events(cid)):
+            return
+        self._events_reading = cid
+        self._fetch_cluster_events(cid, self._clock())
+
+    def _events_wait_over(self) -> None:
+        self._events_timer = None
+        self._load_cluster_events()
+
+    def _cluster_selected(self) -> None:
+        """Show what is held for the selected cluster; read the rest once it rests."""
+        if self._events_timer is not None:
+            self._events_timer.stop()
+            self._events_timer = None
+        if self._active_tab() != "tab-clusters":
+            return
+        pane = self.query_one(ClustersPane)
+        row = pane.selected_row()
+        if row is None:
+            return
+        cid = row.cluster_id
+        held = self._cluster_events.get(cid)
+        # Events held too long stay on show until the new ones come.
+        pane.show_events(cid, "reading" if held is None else held[1])
+        if cid != self._events_reading and not self._fresh_events(cid):
+            self._events_timer = self.set_timer(
+                EVENTS_DEBOUNCE_SECONDS, self._events_wait_over
+            )
+
     def _apply_run_detail(
         self, run_id: int, detail: RunDetail | None, reason: str
     ) -> None:
@@ -820,6 +926,8 @@ class BricktopApp(App):
             # A successful attempt starts the first refresh itself.
             self._connect()
         else:
+            # First, so the refresh finds the read under way and starts no other.
+            self._load_cluster_events(force=True)
             self.refresh_now(rescan_window=True)
 
     def action_bump_rate(self, delta: int) -> None:
@@ -880,6 +988,11 @@ class BricktopApp(App):
             return
         for pane in showing.query(TablePane):
             pane.focus_table()
+        if showing.id == "tab-clusters":
+            self._cluster_selected()
+
+    def on_clusters_pane_cluster_selected(self) -> None:
+        self._cluster_selected()
 
     def action_detail(self) -> None:
         """Enter with the focus off the tables: the row of the tab that is showing."""

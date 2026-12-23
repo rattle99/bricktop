@@ -17,7 +17,7 @@ from textual.widgets import DataTable, Input, Static, TabbedContent, TabPane
 from textual.widgets.data_table import ColumnKey
 
 import bricktop.app
-from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
 from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.formatting import cell
 from bricktop.widgets.runs_pane import RunsPane
@@ -467,6 +467,43 @@ def test_cluster_cells_and_panel(set_zone):
     assert started in map(str, panel(pane, alive))
     ended = dataclasses.replace(alive, state="TERMINATED")
     assert not any(str(line).startswith("started:") for line in panel(pane, ended))
+
+    # Tags in key order on one line, and none without tags.
+    assert not any(str(line).startswith("tags:") for line in panel(pane, ALPHA))
+    tagged = dataclasses.replace(ALPHA, custom_tags=(("env", "dev"), ("team", "[/x]")))
+    assert "tags: env=dev, team=[/x]" in map(str, panel(pane, tagged))
+
+
+@pytest.mark.parametrize(
+    ("of", "events", "shown"),
+    [
+        ("c-1", "reading", 1),
+        ("c-1", "failed", 1),
+        ("c-1", 0, ["no recent events"]),
+        ("c-1", 6, [f"{n}m ago TYPE{n} [/d{n}]" for n in range(1, 6)]),
+        # Events of another cluster are no part of this one's panel.
+        ("c-2", 0, None),
+    ],
+)
+def test_cluster_panel_ends_with_its_latest_events_or_how_their_read_went(
+    of, events, shown
+):
+    if isinstance(events, int):
+        # Newest first, as the clients give them.
+        events = tuple(
+            ClusterEventRow(now_ms() - n * MINUTE_MS, f"TYPE{n}", f"[/d{n}]", of)
+            for n in range(1, events + 1)
+        )
+    pane = ClustersPane()
+    pane.show_events(of, events)
+
+    lines = [str(line) for line in panel(pane, ALPHA)]
+
+    if shown is None:
+        assert "recent events" not in lines
+        return
+    tail = lines[lines.index("recent events") + 1 :]
+    assert tail == shown if isinstance(shown, list) else len(tail) == shown
 
 
 def test_run_start_is_relative_in_the_table_and_has_the_clock_in_the_panel(

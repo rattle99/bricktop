@@ -15,7 +15,12 @@ import pytest_asyncio
 from textual.widgets import DataTable, Input, RichLog, Static, Tab, TabbedContent
 
 from bricktop import paths
-from bricktop.app import WINDOW_RESCAN_SECONDS, BricktopApp, _PromptApp
+from bricktop.app import (
+    EVENTS_HOLD_SECONDS,
+    WINDOW_RESCAN_SECONDS,
+    BricktopApp,
+    _PromptApp,
+)
 from bricktop.screens.help import HELP_BODY
 from bricktop.services.databricks import ClusterEventRow
 from bricktop.services.demo import DEMO_HOST, TAG_PREFIX, TAG_USER, DemoClient
@@ -686,6 +691,77 @@ async def test_events_are_fetched_for_the_first_ten_running_clusters():
         await pilot.press("4")
         await _refresh(pilot)
         assert client.event_requests == [f"0512-{n:02d}" for n in range(10)]
+
+
+def _cluster_panel(app: BricktopApp) -> str:
+    return str(app.query_one("#cluster-detail-content", Static).visual)
+
+
+@pytest.mark.asyncio
+async def test_events_of_the_cluster_under_the_cursor_are_read_once_it_rests(
+    monkeypatch,
+):
+    monkeypatch.setattr("bricktop.app.EVENTS_DEBOUNCE_SECONDS", 0.1)
+    names = ("alpha", "beta", "gamma")
+    client = StubClient([cluster_row(f"c-{n}", m) for n, m in enumerate(names)], [])
+    client.events = [ClusterEventRow(now_ms(), "RESIZING", "workers 2->4", "")]
+    clock = FakeClock(1000.0)
+    app = make_app(client, clock=clock)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await settled(app)
+        await pilot.pause(0.2)
+        assert client.event_requests == []
+
+        await pilot.press("2")
+        await eventually(lambda: client.event_requests == ["c-0"])
+        await settled(app)
+        assert "RESIZING workers 2->4" in _cluster_panel(app)
+        # Over a row on the way: only the row the cursor rests on is read. The
+        # wait is longer than the pilot's spacing between two keys can be.
+        monkeypatch.setattr("bricktop.app.EVENTS_DEBOUNCE_SECONDS", 0.5)
+        await pilot.press("down", "down")
+        await eventually(lambda: len(client.event_requests) == 2)
+        await settled(app)
+        assert client.event_requests == ["c-0", "c-2"]
+        monkeypatch.setattr("bricktop.app.EVENTS_DEBOUNCE_SECONDS", 0.1)
+        # Back within the hold, the events held are shown with no request.
+        await pilot.press("ctrl+home")
+        await pilot.pause(0.2)
+        assert client.event_requests == ["c-0", "c-2"]
+        assert "RESIZING workers 2->4" in _cluster_panel(app)
+
+        # Held longer than that, a tick reads them again; r reads at once.
+        clock.now += EVENTS_HOLD_SECONDS + 1
+        app._tick()
+        await settled(app)
+        assert client.event_requests == ["c-0", "c-2", "c-0"]
+        await _refresh(pilot)
+        assert client.event_requests == ["c-0", "c-2", "c-0", "c-0"]
+        # A filter that leaves another cluster under the cursor reads that one.
+        await pilot.press("/", *"gam")
+        await eventually(lambda: len(client.event_requests) == 5)
+        await settled(app)
+        assert client.event_requests == ["c-0", "c-2", "c-0", "c-0", "c-2"]
+        assert "RESIZING workers 2->4" in _cluster_panel(app)
+
+
+@pytest.mark.asyncio
+async def test_events_that_cannot_be_read_are_one_dim_line_and_no_error():
+    client = StubClient()
+
+    def fail(cluster_id: str, limit: int) -> list[ClusterEventRow]:
+        raise RuntimeError("no events today")
+
+    client.fetch_cluster_events = fail
+    app = make_app(client)
+    async with app.run_test(size=(140, 40), notifications=True) as pilot:
+        await settled(app)
+        await pilot.press("2")
+        await _refresh(pilot)
+        lines = _cluster_panel(app).splitlines()
+        tail = lines[lines.index("recent events") + 1 :]
+        assert len(tail) == 1 and "could not be read" in tail[0]
+        assert app.last_error == "" and toasts(app) == []
 
 
 def _shown(table: DataTable) -> list[str]:

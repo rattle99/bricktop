@@ -155,6 +155,8 @@ def test_each_scope_shows_runs_and_clusters_of_its_own():
         for c in clusters
         if mine.matches_cluster(c)
     )
+    # And the detail panel has tags to show.
+    assert any(c.custom_tags for c in clusters if mine.matches_cluster(c))
 
 
 def test_runs_stay_bounded_and_their_ids_unique():

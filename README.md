@@ -13,7 +13,7 @@ Recorded from `bricktop --demo`, which runs on sample data.
 ## Features
 
 - Now tab: what needs attention (runs that failed in the last 24 hours and clusters idling past their limit), what is running, and the recent activity.
-- Clusters tab: your all-purpose clusters with state, uptime, workers, and idle time.
+- Clusters tab: your all-purpose clusters with state, uptime, workers, and idle time; the detail panel adds the tags of the selected cluster and its five most recent events.
 - Runs tab: your runs started in the last 3 days by default, plus anything still active, with state, start time, and duration.
 - Run detail: press `Enter` on a run for its tasks and their states, the error and stack trace of a failed task, its parameters and the last runs of the same job.
 - Activity tab: live merged feed of cluster events and run state transitions.
