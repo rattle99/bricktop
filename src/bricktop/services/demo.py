@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator
 from typing import NamedTuple
 
 from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
+from bricktop.services.run_detail import HISTORY_RUNS, RunDetail, TaskRow
 from bricktop.services.runs import RunsResult
 
 DEMO_HOST = "https://demo.dbc.example"
@@ -61,6 +62,69 @@ WHY = {
     "inventory-snapshot": ("", "Timed out after 2h, the limit set on the job."),
     "ci-integration-tests": ("USER_CANCELED", f"Canceled by {TAG_USER}."),
 }
+
+# What each job runs, task by task: key, kind and code. A run that does not
+# succeed stops at its second task, the one WHY names.
+TASKS = {
+    "nightly-orders-etl": (
+        ("extract_orders", "python", "/Workspace/Shared/etl/extract_orders.py"),
+        ("load_orders", "notebook", "/Workspace/Shared/etl/load_orders"),
+        ("refresh_marts", "sql", "/Workspace/Shared/etl/refresh_marts.sql"),
+    ),
+    "feature-backfill": (
+        ("read_events", "notebook", "/Workspace/Shared/features/read_events"),
+        ("backfill_users", "python", "/Workspace/Shared/features/backfill_users.py"),
+        ("check_counts", "sql", "/Workspace/Shared/features/check_counts.sql"),
+    ),
+    "churn-model-train": (
+        ("build_features", "notebook", "/Workspace/Shared/churn/build_features"),
+        ("train", "wheel", "churn_model:train"),
+        ("evaluate", "wheel", "churn_model:evaluate"),
+        ("register", "python", "/Workspace/Shared/churn/register.py"),
+    ),
+    "customer-360-rebuild": (
+        ("stage_sources", "notebook", "/Workspace/Shared/customers/stage_sources"),
+        ("merge_profiles", "dbt", "dbt deps; dbt run --select customer_360"),
+    ),
+    "ci-integration-tests": (
+        ("build_wheel", "python", "/Workspace/Shared/ci/build_wheel.py"),
+        ("run_suite", "wheel", "integration_tests:main"),
+        ("publish_report", "notebook", "/Workspace/Shared/ci/publish_report"),
+    ),
+    "sessions-rollup": (
+        ("rollup", "sql", "/Workspace/Shared/sessions/rollup.sql"),
+        ("publish", "notebook", "/Workspace/Shared/sessions/publish"),
+    ),
+    "clickstream-ingest": (
+        ("compact", "python", "/Workspace/Shared/clickstream/compact.py"),
+        ("ingest", "jar", "org.example.clickstream.Ingest"),
+    ),
+    "inventory-snapshot": (
+        ("snapshot", "notebook", "/Workspace/Shared/inventory/snapshot"),
+        ("reconcile", "python", "/Workspace/Shared/inventory/reconcile.py"),
+        ("export", "sql", "/Workspace/Shared/inventory/export.sql"),
+    ),
+    "marketing-attribution": (
+        ("load_touches", "notebook", "/Workspace/Shared/marketing/load_touches"),
+        ("attribute", "dbt", "dbt run --select attribution"),
+        ("refresh_report", "sql", "/Workspace/Shared/marketing/refresh_report.sql"),
+    ),
+}
+
+PARAMETERS = (("environment", "demo"), ("lookback_days", "3"), ("full_refresh", "no"))
+
+# What a task that raised leaves behind; the last line is its error.
+TRACE = """\
+Traceback (most recent call last):
+  File "{code}", line 64, in <module>
+    main(spark, run_date)
+  File "{code}", line 41, in main
+    tables.append(build(spark, run_date), target)
+  File "/Workspace/Shared/lib/tables.py", line 118, in append
+    check_schema(frame, target)
+  File "/Workspace/Shared/lib/tables.py", line 73, in check_schema
+    frame.sparkSession.table(target).select(*frame.columns)
+{error}"""
 
 # (seconds after the run started, state), the first at 0.
 Steps = tuple[tuple[int, str], ...]
@@ -114,7 +178,8 @@ class _Cluster(NamedTuple):
     The seconds count from the start of the demo, or of each round when it
     loops. up is when it last started; idle is how long it had been idle at
     the start and how often it is used (0 for never); ended is the code and
-    type of its termination; events are (seconds, type, details).
+    type of its termination; events are (seconds, type, details); tags are
+    its custom tags, in key order.
     """
 
     cluster_id: str
@@ -130,12 +195,14 @@ class _Cluster(NamedTuple):
     ended: tuple[str, str] = ("", "")
     events: tuple[tuple[int, str, str], ...] = ()
     dbr: str = "15.4.x-scala2.12"
+    tags: tuple[tuple[str, str], ...] = ()
 
 
 CLUSTERS = (
     _Cluster(
         "1104-081455-a1b2c3d4", "orders-etl-dev", ME, "i3.xlarge", 60,
         ((0, "RUNNING", 4, ""),), up=-2 * HOUR, idle=(7 * MINUTE, 15 * MINUTE),
+        tags=(("env", "dev"), ("team", "orders")),
     ),
     _Cluster(
         "1021-140212-e5f6g7h8", "analytics-adhoc", ME, "r5d.2xlarge", 0,
@@ -152,6 +219,7 @@ CLUSTERS = (
         ),
         up=6, idle=(0, 5 * MINUTE), ended=("USER_REQUEST", "SUCCESS"),
         events=((6, "STARTING", f"by {ME}"), (36, "RUNNING", "workers 3->3")),
+        tags=(("project", "churn"), ("team", "ml")),
     ),
     _Cluster(
         "0918-120044-q4r5s6t7", "ci-integration-runner", TAG_USER, "c5.2xlarge", 30,
@@ -183,6 +251,7 @@ CLUSTERS = (
     _Cluster(
         "0630-101010-c6d7e8f9", "clickstream-streaming", DATA_ENG, "i3.2xlarge", 0,
         ((0, "RUNNING", 6, ""),), up=-40 * HOUR, idle=(0, 30),
+        tags=(("env", "prod"), ("team", "data-eng")),
     ),
 )
 
@@ -215,7 +284,6 @@ def _run_row(run_id: int, began: float, run: _Run, now: float) -> RunRow:
         run_id=run_id,
         job_id=job_id,
         run_name=run.job,
-        job_name=run.job,
         lifecycle_state="TERMINATED" if ended else state,
         result_state=state if ended else "",
         start_time_ms=_ms(began),
@@ -232,6 +300,47 @@ def _run_row(run_id: int, began: float, run: _Run, now: float) -> RunRow:
         queue_reason=QUEUE_REASON if state == "QUEUED" else "",
         termination_code=code,
     )
+
+
+def _task_rows(
+    run_id: int, began: float, run: _Run, row: RunRow, now: float
+) -> list[TaskRow]:
+    """The tasks of a run: those done, the one the run is at, those after it."""
+    table = TASKS[run.job]
+    final, outcome = run.steps[-1]
+    ran = len(table) if outcome in ("RUNNING", "SUCCESS") else 2
+    # The tasks that run share the time of the run. A run that never ends
+    # moves on by a task each time its setup has passed once more.
+    span = final / ran if outcome in OUTCOMES else final
+    at = min(ran - 1, int((now - began) // span))
+    rows = []
+    for i, (key, kind, code) in enumerate(table):
+        if i < at:
+            states, stop = ("TERMINATED", "SUCCESS"), _ms(began + (i + 1) * span)
+        elif i == at:
+            states, stop = (row.lifecycle_state, row.result_state), row.end_time_ms
+        else:
+            states, stop = ("BLOCKED" if row.is_active else "SKIPPED", ""), None
+        error = row.state_message if i == at and row.is_failed else ""
+        # Only a task that raised leaves a trace; one that timed out has none.
+        raised = error.split("failed: ")[-1] if row.result_state == "FAILED" else ""
+        rows.append(
+            TaskRow(
+                task_key=key,
+                run_id=run_id * 10 + i,
+                lifecycle_state=states[0],
+                result_state=states[1],
+                start_time_ms=_ms(began + i * span) if i <= at else None,
+                end_time_ms=stop,
+                reason=row.reason if i == at else "",
+                kind=kind,
+                code=code,
+                parameters="",
+                error=error,
+                trace=TRACE.format(code=code, error=raised) if raised else "",
+            )
+        )
+    return rows
 
 
 def _cluster_row(c: _Cluster, start: float, now: float) -> ClusterRow:
@@ -262,6 +371,7 @@ def _cluster_row(c: _Cluster, start: float, now: float) -> ClusterRow:
         termination_code=c.ended[0] if terminated else "",
         termination_type=c.ended[1] if terminated else "",
         autotermination_minutes=c.auto_stop,
+        custom_tags=c.tags,
     )
 
 
@@ -294,6 +404,26 @@ class DemoClient:
         now = self._clock()
         found = (s for s in self._scripted(now) if s[0] == run_id)
         return next((_run_row(*s, now) for s in found), None)
+
+    def fetch_run_detail(self, run_id: int) -> RunDetail | None:
+        now = self._clock()
+        scripted = list(self._scripted(now))
+        found = next((s for s in scripted if s[0] == run_id), None)
+        if found is None:
+            return None
+        row = _run_row(*found, now)
+        # The latest runs of the job, this one among them while it is one.
+        of_job = sorted(
+            (s for s in scripted if s[2].job == found[2].job),
+            key=lambda s: s[1],
+            reverse=True,
+        )
+        return RunDetail(
+            run=row,
+            tasks=_task_rows(*found, row, now),
+            parameters=list(PARAMETERS),
+            history=[_run_row(*s, now) for s in of_job[:HISTORY_RUNS]],
+        )
 
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20

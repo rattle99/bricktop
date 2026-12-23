@@ -7,7 +7,6 @@ import dataclasses
 import logging
 import os
 import sys
-import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -18,7 +17,8 @@ from textual.app import App, ComposeResult
 from textual.containers import Vertical
 from textual.notifications import SeverityLevel
 from textual.reactive import reactive
-from textual.widgets import Footer, Static, TabbedContent, TabPane
+from textual.timer import Timer
+from textual.widgets import DataTable, Footer, Static, TabbedContent, TabPane
 
 from bricktop import clipboard, links, paths
 from bricktop import config as cfg
@@ -30,31 +30,49 @@ from bricktop.activity import (
     run_activity,
     run_labels,
 )
+from bricktop.notices import MAX_WATCHED, Notice, NoticeTracker
+from bricktop.notify_command import run_command, split_command
 from bricktop.scope import Scope, next_scope
-from bricktop.screens.config import ConfigScreen
 from bricktop.screens.help import HelpScreen
+from bricktop.screens.run_detail import RunDetailScreen
 from bricktop.services.cli import is_cli_available
-from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
+from bricktop.services.events import HeldEvents
 from bricktop.services.protocol import Client
-from bricktop.services.runs import RunsResult, RunTracker, combine_runs
+from bricktop.services.run_detail import KeptDetails, RunDetail
+from bricktop.services.runs import (
+    WINDOW_RESCAN_SECONDS,
+    RunLookups,
+    RunsResult,
+    RunTracker,
+    WindowScan,
+    combine_runs,
+    look_up_runs,
+    merge_runs,
+)
+from bricktop.services.text import short_error
+from bricktop.summary import Summary, summarize
 from bricktop.widgets.activity_pane import ActivityPane
-from bricktop.widgets.clusters_pane import ClustersPane
-from bricktop.widgets.dashboard import DashboardPane
+from bricktop.widgets.clusters_pane import RECENT_EVENTS, ClustersPane
 from bricktop.widgets.formatting import esc
 from bricktop.widgets.header_bar import HeaderBar
+from bricktop.widgets.now_pane import NowPane, NowTable
 from bricktop.widgets.runs_pane import RunsPane
 from bricktop.widgets.stat_cards import StatCardRow
 from bricktop.widgets.table_pane import TablePane
 
 log = logging.getLogger(__name__)
 
-ONE_HOUR_MS = 60 * 60 * 1000
+# How long the cursor of the Clusters table rests on a cluster before its
+# events are read for the panel, so that moving over several rows reads the
+# last one only.
+PANEL_EVENTS_DEBOUNCE_SECONDS = 0.3
 
-# How long a scan of the run window is held. Finished runs do not change, so
-# only the active runs are read on every tick. Known and accepted: a run that
-# starts and finishes between two ticks is on no list until the next scan, so
-# it shows up to this much later.
-WINDOW_RESCAN_SECONDS = 60
+# How long the events read for a cluster are shown again without a request.
+PANEL_EVENTS_HOLD_SECONDS = 60
+
+# Why a run has no detail when the client answers None.
+NO_SUCH_RUN = "the workspace has no such run"
 
 THEMES = (
     "textual-dark",
@@ -75,16 +93,6 @@ def _is_prod_host(host: str, patterns: list[str]) -> bool:
     return any(p.lower() in h for p in patterns)
 
 
-def _short_error(exc: BaseException) -> str:
-    """Trim a long SDK exception to the first sentence for the UI banner."""
-    text = str(exc).strip().replace("\n", " ")
-    # SDK errors often append a Config dump after the first sentence.
-    cut = text.find(". ")
-    if 0 < cut < 200:
-        return text[:cut].strip()
-    return text[:240]
-
-
 class BricktopApp(App):
     CSS_PATH = "bricktop.tcss"
 
@@ -95,18 +103,21 @@ class BricktopApp(App):
     VERTICAL_BREAKPOINTS = [(0, "short"), (24, "tall")]
 
     BINDINGS = [
+        # First, which is where the footer has the Enter of a focused table.
+        ("enter", "detail", "Detail"),
         ("q", "quit", "Quit"),
         ("question_mark", "help", "Help"),
         ("f", "freeze", "Freeze"),
         ("r", "refresh_now", "Refresh"),
         ("o", "open_selected", "Open"),
         ("y", "copy_link", "Copy link"),
+        ("w", "watch", "Watch"),
         ("slash", "filter", "Filter"),
         ("m", "cycle_scope", "Scope"),
         ("plus,equals_sign", "bump_rate(1)", "Slower"),
         ("minus", "bump_rate(-1)", "Faster"),
         ("t", "cycle_theme", "Theme"),
-        ("1", "show_tab('tab-dashboard')", "Dashboard"),
+        ("1", "show_tab('tab-now')", "Now"),
         ("2", "show_tab('tab-clusters')", "Clusters"),
         ("3", "show_tab('tab-runs')", "Runs"),
         ("4", "show_tab('tab-activity')", "Activity"),
@@ -143,28 +154,39 @@ class BricktopApp(App):
         self._scope = Scope(ui.scope, "", ui.tag_prefix, ui.tag_user)
         # The fetch, each tracker and the Runs tab all go by this one value. It
         # stays the same while the app runs, so a worker may read it.
-        self._run_window_ms = ui.run_window_hours * ONE_HOUR_MS
+        self._run_window_ms = ui.run_window_ms
         self._run_tracker = RunTracker(self._run_window_ms)
         # The latest fetches as they came, whatever the scope; None before the
         # first. A scope change shows them again without waiting for a fetch.
         self._clusters: list[ClusterRow] | None = None
         self._runs: RunsResult | None = None
-        self._clock = clock
-        # The latest scan of the run window, None before the first, when by
-        # the clock it began, and how many scans are in flight. The runs
-        # workers share the three and can overlap, hence the lock.
-        self._window: RunsResult | None = None
-        self._window_at = 0.0
-        self._window_scans = 0
-        self._window_lock = threading.Lock()
-        # The clusters in scope, for the events fetch.
+        # The latest scan of the run window. The runs workers share it and can
+        # overlap, and it has a lock of its own, so a worker may use it.
+        self._window_scan = WindowScan(WINDOW_RESCAN_SECONDS, clock)
+        # The clusters and the runs in scope as last shown. The Now tab and
+        # the stat cards sum up both; the fetch of feed events goes by the
+        # clusters.
         self._cluster_rows: list[ClusterRow] = []
+        self._run_rows: list[RunRow] = []
         self._cluster_differ: StateDiffer[ClusterRow] = StateDiffer(
             key=lambda r: r.cluster_id, state=lambda r: r.state
         )
         self._run_differ: StateDiffer[RunRow] = StateDiffer(
-            key=lambda r: str(r.run_id), state=lambda r: r.lifecycle_state
+            key=lambda r: str(r.run_id), state=lambda r: r.shown_state
         )
+        # The details of runs that had ended when they were loaded.
+        self._details = KeptDetails()
+        # The events of the Clusters panel: those held for each cluster, and
+        # the read under way.
+        self._panel_events = HeldEvents(PANEL_EVENTS_HOLD_SECONDS, clock)
+        # The wait for the cursor to rest before a read of panel events.
+        self._panel_events_timer: Timer | None = None
+        # What has been announced. It is fed what a fetch holds, never what
+        # is on show, so a change of scope is no news to it.
+        self._notices = NoticeTracker()
+        # notify_command as arguments, split when the app starts; empty when
+        # there is no command to run.
+        self._notify_argv: list[str] = []
         self._error_toast_seen: set[str] = set()
         # What the banner says of each source (identity, clusters, runs,
         # setup) whose last attempt failed, the most recent failure last.
@@ -180,9 +202,9 @@ class BricktopApp(App):
         yield HeaderBar(id="header-bar")
         yield Static("", id="error-banner", markup=True)
         yield StatCardRow(id="stat-row")
-        with TabbedContent(id="tabs", initial="tab-dashboard"):
-            with TabPane("Dashboard", id="tab-dashboard"):
-                yield DashboardPane(id="dashboard")
+        with TabbedContent(id="tabs", initial="tab-now"):
+            with TabPane("Now", id="tab-now"):
+                yield NowPane(id="now")
             with TabPane("Clusters", id="tab-clusters"):
                 yield ClustersPane(id="clusters")
             with TabPane("Runs", id="tab-runs"):
@@ -224,6 +246,7 @@ class BricktopApp(App):
         header.scope = self._scope.name
         header.refresh_seconds = self.refresh_seconds
         self._show_host(self._config.workspace.host)
+        self._split_notify_command()
         self._connect()
 
     def _show_host(self, host: str) -> None:
@@ -232,6 +255,13 @@ class BricktopApp(App):
         header = self.query_one(HeaderBar)
         header.workspace_host = host or "(no host)"
         header.is_prod = _is_prod_host(host, self._config.ui.prod_host_patterns)
+
+    def _split_notify_command(self) -> None:
+        """Split notify_command into its arguments, once for the session."""
+        self._notify_argv, ignored = split_command(self._config.ui.notify_command)
+        if ignored:
+            log.warning("notify_command ignored: %s", ignored)
+            self._toast(f"notify_command ignored: {ignored}", "warning")
 
     def _connect(self) -> None:
         """Start building the client, unless an attempt is already in flight."""
@@ -278,11 +308,13 @@ class BricktopApp(App):
         """Start the fetches; rescan_window also scans the run window anew."""
         if self._client is None:
             return
-        # Stat cards and the dashboard always need clusters+runs, so fetch
+        # Stat cards and the Now tab always need clusters+runs, so fetch
         # both every tick regardless of the active tab.
         self._fetch_me()
         self._fetch_clusters()
-        self._fetch_runs(self._scope, self._run_tracker, rescan_window)
+        self._fetch_runs(
+            self._scope, self._run_tracker, rescan_window, self._notices.watched
+        )
         if self._active_tab() == "tab-activity":
             # Chosen and labelled here because a worker thread must not read
             # app state.
@@ -292,13 +324,32 @@ class BricktopApp(App):
                 for r in self._cluster_rows
                 if r.state == "RUNNING"
             ][:10]
-            self._fetch_events_for_running_clusters(running)
+            self._fetch_feed_events(running)
+        if self._panel_events_timer is None:
+            # Not while the cursor is on its way: the wait ends in a read.
+            self._load_panel_events()
+        screen = self._detail_screen()
+        if screen is not None and screen.run.is_active:
+            # The tasks of the run on show move on as the rows underneath do.
+            self._fetch_run_detail(screen.run_id)
 
     def _active_tab(self) -> str:
         try:
             return self.query_one(TabbedContent).active or ""
         except Exception:  # noqa: BLE001
             return ""
+
+    def _detail_screen(self, on_top: bool = False) -> RunDetailScreen | None:
+        """The detail screen of a run while it is open; on_top: while it is on top.
+
+        Another screen, such as the help or the command palette, can be over
+        it. The keys go to the screen on top, so whatever acts on a key asks
+        for on_top.
+        """
+        # Not self.screen, which raises once a closing app has no screen left.
+        stack = self.screen_stack
+        screens = stack[-1:] if on_top else reversed(stack)
+        return next((s for s in screens if isinstance(s, RunDetailScreen)), None)
 
     # worker entry points (run in threads; never touch widgets directly)
 
@@ -325,7 +376,7 @@ class BricktopApp(App):
                 raise
 
     def _report_error(self, source: str, exc: BaseException) -> None:
-        self.call_from_thread(self._apply_error, source, _short_error(exc))
+        self.call_from_thread(self._apply_error, source, short_error(exc))
 
     @work(exclusive=True, thread=True, group="connect")
     def _build_client(self) -> None:
@@ -333,7 +384,7 @@ class BricktopApp(App):
             client = self._client_factory(on_transport_change=self._on_transport_change)
         except Exception as exc:  # noqa: BLE001
             log.exception("client setup failed")
-            self._call_from_worker(self._apply_setup_error, _short_error(exc))
+            self._call_from_worker(self._apply_setup_error, short_error(exc))
             return
         self._call_from_worker(self._apply_client, client)
 
@@ -373,15 +424,23 @@ class BricktopApp(App):
 
     @work(exclusive=True, thread=True, group="runs")
     def _fetch_runs(
-        self, scope: Scope, tracker: RunTracker, rescan_window: bool
+        self,
+        scope: Scope,
+        tracker: RunTracker,
+        rescan_window: bool,
+        watched: frozenset[int],
     ) -> None:
         """Fetch the runs and settle the ones in scope through tracker.
 
         scope and tracker are the app's own as they were when the refresh
         began. rescan_window asks for a new scan of the window even when the
-        one held is not due yet or another scan is in flight.
+        one held is not due yet or another scan is in flight. watched holds
+        the ids of the watched runs: each that neither the lists nor tracker
+        has is looked up by id, and a lookup that raises is handed over with
+        its reason.
         """
-        assert self._client is not None
+        client = self._client
+        assert client is not None
         me = self._user_name()
         if me is None:
             return
@@ -389,62 +448,42 @@ class BricktopApp(App):
         try:
             # The window first: combine_runs needs the active runs to be the
             # later of the two.
-            window = self._recent_runs(rescan_window)
+            window = self._window_scan.get(
+                lambda: client.fetch_recent_runs(self._run_window_ms), rescan_window
+            )
             if window is None:
                 # The first scan is still in flight, and the worker that
                 # started it shows the runs once it lands.
                 return
-            result = combine_runs(window, self._client.fetch_active_runs())
+            result = combine_runs(window, client.fetch_active_runs())
             now_ms = int(time.time() * 1000)
             in_scope = [r for r in result.rows if scope.matches_run(r)]
-            rows = tracker.settle(in_scope, self._client.fetch_run, now_ms)
+            rows = tracker.settle(in_scope, client.fetch_run, now_ms)
         except Exception as exc:  # noqa: BLE001
             log.exception("runs fetch failed")
             self._report_error("runs", exc)
             return
-        self.call_from_thread(self._apply_runs, result, rows, scope)
+        # A watched run that ended can be on neither list: it started before
+        # the window, or the scan is not due yet.
+        listed = {r.run_id for r in result.rows} | {r.run_id for r in rows}
+        lookups = look_up_runs(sorted(watched - listed), client.fetch_run)
+        for run_id, reason in lookups.unreadable.items():
+            # The tracker gives the watch up once this keeps happening.
+            log.warning("lookup of watched run %s failed: %s", run_id, reason)
+        self.call_from_thread(self._apply_runs, result, rows, scope, lookups)
 
-    def _recent_runs(self, rescan: bool) -> RunsResult | None:
-        """The scan of the run window that is held, or a new one when it is due.
-
-        For worker threads. A scan is due when none is held or the one held is
-        older than WINDOW_RESCAN_SECONDS, and starts unless another is in
-        flight; rescan starts one regardless. None means that no scan is held
-        yet and the one in flight is another worker's.
-        """
-        assert self._client is not None
-        began = self._clock()
-        with self._window_lock:
-            held = self._window
-            due = held is None or began - self._window_at > WINDOW_RESCAN_SECONDS
-            if not rescan and (self._window_scans or not due):
-                return held
-            self._window_scans += 1
-        try:
-            scan = self._client.fetch_recent_runs(self._run_window_ms)
-        except BaseException:
-            with self._window_lock:
-                self._window_scans -= 1
-            raise
-        with self._window_lock:
-            self._window_scans -= 1
-            # A thread worker cannot be cancelled, so one that began later
-            # may have stored its scan by now. The later scan is kept.
-            if self._window is None or self._window_at <= began:
-                self._window, self._window_at = scan, began
-        return scan
-
-    @work(exclusive=True, thread=True, group="events")
-    def _fetch_events_for_running_clusters(
-        self, running: list[tuple[str, str]]
-    ) -> None:
+    @work(exclusive=True, thread=True, group="feed-events")
+    def _fetch_feed_events(self, running: list[tuple[str, str]]) -> None:
         """Fetch the events of each (cluster id, feed label) pair in running."""
         assert self._client is not None
         events: list[ActivityEvent] = []
         for cid, label in running:
             try:
                 raw = self._client.fetch_cluster_events(cid, limit=10)
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                # No banner and no toast: the feed goes on without them.
+                reason = short_error(exc)
+                log.warning("events fetch of cluster %s failed: %s", cid, reason)
                 continue
             for r in raw:
                 events.append(
@@ -453,11 +492,49 @@ class BricktopApp(App):
                         key=cid,
                         entity=label,
                         kind="CLUSTER",
-                        summary=f"{r.type} {r.details}".strip(),
+                        summary=r.line,
                     )
                 )
         if events:
-            self.call_from_thread(self._apply_events, events)
+            self.call_from_thread(self._apply_feed_events, events)
+
+    @work(exclusive=True, thread=True, group="panel-events")
+    def _fetch_panel_events(self, cluster_id: str, began: float) -> None:
+        """Read the latest events of one cluster; a failure is told as None."""
+        assert self._client is not None
+        events: tuple[ClusterEventRow, ...] | None = None
+        try:
+            events = tuple(
+                self._client.fetch_cluster_events(cluster_id, limit=RECENT_EVENTS)
+            )
+        except Exception as exc:  # noqa: BLE001
+            # Like the events of the Activity feed: no banner and no toast.
+            reason = short_error(exc)
+            log.warning("events fetch of cluster %s failed: %s", cluster_id, reason)
+        self.call_from_thread(self._apply_panel_events, cluster_id, events, began)
+
+    @work(exclusive=True, thread=True, group="detail")
+    def _fetch_run_detail(self, run_id: int) -> None:
+        assert self._client is not None
+        detail: RunDetail | None = None
+        # Why there is no detail, for the screen to say.
+        reason = NO_SUCH_RUN
+        try:
+            detail = self._client.fetch_run_detail(run_id)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("run detail fetch failed")
+            reason = short_error(exc)
+        self.call_from_thread(self._apply_run_detail, run_id, detail, reason)
+
+    # Not exclusive: the command of one notice must not cancel another's.
+    @work(thread=True, group="notify")
+    def _run_notify_command(self, argv: list[str]) -> None:
+        """Run the user's command for one notice; a failure is told, not raised."""
+        reason = run_command(argv)
+        if reason:
+            log.warning("notify_command failed: %s", reason)
+            # The command can outlive the app by its whole timeout.
+            self._call_from_worker(self._apply_notify_failure, reason)
 
     # appliers (main thread)
 
@@ -523,18 +600,18 @@ class BricktopApp(App):
         self._scope = dataclasses.replace(self._scope, me=me)
         self._clusters = rows
         self._show_clusters(rows)
+        ours = self._notice_scopes()
+        self._announce(
+            self._notices.for_clusters(
+                r for r in rows if any(s.matches_cluster(r) for s in ours)
+            )
+        )
 
     def _show_clusters(self, fetched: list[ClusterRow]) -> None:
         """Put the clusters of fetched that are in scope on every view of them."""
         rows = [r for r in fetched if self._scope.matches_cluster(r)]
         self._cluster_rows = rows
-        alive = [r for r in rows if r.is_alive]
-        cards = self.query_one(StatCardRow)
-        cards.push_clusters(len(alive))
-        cards.push_workers(sum(r.workers for r in alive))
-
         self.query_one(ClustersPane).update_rows(rows, self._scope.name)
-        self.query_one(DashboardPane).update_clusters(rows)
 
         now_ms = int(time.time() * 1000)
         labels = cluster_labels(rows)
@@ -545,10 +622,20 @@ class BricktopApp(App):
             if (e := cluster_activity(t, labels[t.key], now_ms)) is not None
         ]
         if events:
-            self._apply_events(events)
+            self._apply_feed_events(events)
+        self.query_one(StatCardRow).push_clusters(self._show_summary())
 
-    def _apply_runs(self, result: RunsResult, rows: list[RunRow], scope: Scope) -> None:
-        """Take a fetch of the runs: rows are those of result in scope, settled."""
+    def _apply_runs(
+        self,
+        result: RunsResult,
+        rows: list[RunRow],
+        scope: Scope,
+        lookups: RunLookups,
+    ) -> None:
+        """Take a fetch of the runs: rows are those of result in scope, settled.
+
+        lookups holds what looking the watched runs up by id brought.
+        """
         self._set_error("runs", None)
         if scope.name != self._scope.name:
             # Fetched for the scope before a change. The refresh that change
@@ -558,23 +645,33 @@ class BricktopApp(App):
         self._runs = result
         self.query_one(RunsPane).show_truncated(result.truncated)
         self._show_runs(rows)
+        ours = self._notice_scopes()
+        # The whole fetch, since the scope on screen may leave out a run of
+        # those two, and the settled rows over it: only they have a long run
+        # that has ended, which the tracker looked up. The watched runs are
+        # anyone's.
+        fetched = merge_runs(merge_runs(result.rows, rows), lookups.found)
+        # A watch dropped while the fetch was under way is no longer here.
+        watched = self._notices.watched
+        notices = self._notices.for_runs(
+            (
+                r
+                for r in fetched
+                if r.run_id in watched or any(s.matches_run(r) for s in ours)
+            ),
+            gone=lookups.gone,
+            unreadable=lookups.unreadable,
+        )
+        if self._notices.watched != watched:
+            self._show_watched()
+        self._announce(notices)
 
     def _show_runs(self, rows: list[RunRow]) -> None:
         """Put rows, the runs in scope, on every view of them."""
-        now_ms = int(time.time() * 1000)
-        active = [r for r in rows if r.is_active]
-        failed_recent = [
-            r
-            for r in rows
-            if r.is_failed and r.end_time_ms and now_ms - r.end_time_ms <= ONE_HOUR_MS
-        ]
-        cards = self.query_one(StatCardRow)
-        cards.push_runs(len(active))
-        cards.push_failed(len(failed_recent))
-
+        self._run_rows = rows
         self.query_one(RunsPane).update_rows(rows, self._scope.name)
-        self.query_one(DashboardPane).update_runs(rows)
 
+        now_ms = int(time.time() * 1000)
         labels = run_labels(rows)
         transitions = self._run_differ.diff(rows)
         events = [
@@ -583,11 +680,133 @@ class BricktopApp(App):
             if (e := run_activity(t, labels[t.key], now_ms)) is not None
         ]
         if events:
-            self._apply_events(events)
+            self._apply_feed_events(events)
+        self.query_one(StatCardRow).push_runs(self._show_summary())
 
-    def _apply_events(self, events: list[ActivityEvent]) -> None:
-        self.query_one("#activity", ActivityPane).merge(events)
-        self.query_one(DashboardPane).merge_activity(events)
+    def _show_summary(self) -> Summary:
+        """Sum up the rows in scope as of now and show that on the Now tab.
+
+        The tab waits until the clusters and the runs have each come once:
+        a sum of one kind alone would say, for one, that nothing failed
+        before any run has been read.
+
+        Returned for the stat cards: the caller pushes those of its own kind
+        of rows, so each card gets one point per fetch of its data.
+        """
+        now_ms = int(time.time() * 1000)
+        summary = summarize(self._cluster_rows, self._run_rows, now_ms)
+        if self._clusters is not None and self._runs is not None:
+            self.query_one(NowPane).update_summary(summary, self._scope.name)
+        return summary
+
+    def _notice_scopes(self) -> list[Scope]:
+        """Scope mine and scope tagged, with the user and tag settings in use.
+
+        Notices are for the work those two match, whatever scope is on screen.
+        """
+        names = ("mine", "tagged")
+        return [dataclasses.replace(self._scope, name=name) for name in names]
+
+    def _announce(self, notices: list[Notice]) -> None:
+        """Tell the notices of one fetch: a toast each, one bell, the command."""
+        for notice in notices:
+            self.notify(
+                notice.message,
+                title="bricktop",
+                severity=notice.severity,
+                timeout=10,
+                markup=False,
+            )
+            if self._notify_argv:
+                # One more argument and no shell, so nothing in a name is run.
+                self._run_notify_command([*self._notify_argv, notice.message])
+        if notices:
+            self.bell()
+
+    def _apply_notify_failure(self, reason: str) -> None:
+        """Say that notify_command failed, the first time in a session only."""
+        if "notify_command" in self._error_toast_seen:
+            return
+        self._error_toast_seen.add("notify_command")
+        self._toast(f"notify_command failed: {reason}", "warning")
+
+    def _apply_feed_events(self, events: list[ActivityEvent]) -> None:
+        for feed in ("#activity", "#now-activity-pane"):
+            self.query_one(feed, ActivityPane).merge(events)
+
+    def _apply_panel_events(
+        self,
+        cluster_id: str,
+        events: tuple[ClusterEventRow, ...] | None,
+        began: float,
+    ) -> None:
+        """Keep the events read for a cluster; show them if it is still selected.
+
+        events is None when the read failed. A read that began before the one
+        held for the cluster is dropped: a thread worker cannot be cancelled.
+        """
+        if not self._panel_events.end(cluster_id, events, began):
+            return
+        pane = self.query_one(ClustersPane)
+        row = pane.selected_row()
+        if row is not None and row.cluster_id == cluster_id:
+            pane.show_events(cluster_id, self._panel_events.shown(cluster_id))
+
+    def _load_panel_events(self, force: bool = False) -> None:
+        """Read the events of the selected cluster, unless held or being read.
+
+        Only while the Clusters tab is showing; force reads them regardless.
+        """
+        if self._client is None or self._active_tab() != "tab-clusters":
+            return
+        row = self.query_one(ClustersPane).selected_row()
+        if row is None:
+            return
+        cid = row.cluster_id
+        if not self._panel_events.due(cid, force):
+            return
+        self._fetch_panel_events(cid, self._panel_events.begin(cid))
+
+    def _panel_events_wait_over(self) -> None:
+        self._panel_events_timer = None
+        self._load_panel_events()
+
+    def _cluster_selected(self) -> None:
+        """Show what is held for the selected cluster; read the rest once it rests."""
+        if self._panel_events_timer is not None:
+            self._panel_events_timer.stop()
+            self._panel_events_timer = None
+        if self._active_tab() != "tab-clusters":
+            return
+        pane = self.query_one(ClustersPane)
+        row = pane.selected_row()
+        if row is None:
+            return
+        cid = row.cluster_id
+        # Events held too long stay on show until the new ones come.
+        pane.show_events(cid, self._panel_events.shown(cid))
+        if self._panel_events.due(cid):
+            self._panel_events_timer = self.set_timer(
+                PANEL_EVENTS_DEBOUNCE_SECONDS, self._panel_events_wait_over
+            )
+
+    def _apply_run_detail(
+        self, run_id: int, detail: RunDetail | None, reason: str
+    ) -> None:
+        """Hand a loaded detail to the screen of its run, if that is still open.
+
+        Without a detail the screen is told reason, which says why there is
+        none. That stays out of the banner and the toasts: only this screen
+        asked for the run.
+        """
+        screen = self._detail_screen()
+        if screen is None or screen.run_id != run_id:
+            return
+        if detail is None:
+            screen.show_failure(reason)
+            return
+        self._details.keep(run_id, detail)
+        screen.show_detail(detail)
 
     # actions
 
@@ -608,6 +827,8 @@ class BricktopApp(App):
             # A successful attempt starts the first refresh itself.
             self._connect()
         else:
+            # First, so the refresh finds the read under way and starts no other.
+            self._load_panel_events(force=True)
             self.refresh_now(rescan_window=True)
 
     def action_bump_rate(self, delta: int) -> None:
@@ -660,9 +881,90 @@ class BricktopApp(App):
         # The pane showing now: after two quick switches that is not the pane
         # of the event, and focusing a hidden table switches back to its tab.
         showing = event.tabbed_content.active_pane
-        if showing is not None:
-            for pane in showing.query(TablePane):
-                pane.focus_table()
+        if showing is None:
+            return
+        if showing.id == "tab-now":
+            # Two tables: the pane knows which of them the focus belongs on.
+            self.query_one(NowPane).focus_table()
+            return
+        for pane in showing.query(TablePane):
+            pane.focus_table()
+        if showing.id == "tab-clusters":
+            self._cluster_selected()
+
+    def on_clusters_pane_cluster_selected(self) -> None:
+        self._cluster_selected()
+
+    def action_detail(self) -> None:
+        """Enter with the focus off the tables: the row of the tab that is showing."""
+        tab = self._active_tab()
+        if tab == "tab-now":
+            self._enter(self.query_one(NowPane).selected_row())
+        elif tab == "tab-runs":
+            self._enter(self.query_one(RunsPane).selected_row())
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        """Enter on a table that has the focus, or a click on its cursor row."""
+        panes = (n for n in event.data_table.ancestors if isinstance(n, TablePane))
+        pane = next(panes, None)
+        # Not the Clusters tab: its panel shows the cluster already.
+        if isinstance(pane, (RunsPane, NowTable)):
+            self._enter(pane.selected_row())
+
+    def _enter(self, row: ClusterRow | RunRow | None) -> None:
+        """Open the detail of a run; show a cluster on the Clusters tab."""
+        # Only from the main screen: a second Enter can be on its way here
+        # while the detail screen of the first one comes up.
+        if row is None or self.screen is not self.default_screen:
+            return
+        if isinstance(row, ClusterRow):
+            self.action_show_tab("tab-clusters")
+            self.query_one(ClustersPane).move_cursor_to(row.cluster_id)
+            return
+        # An active run is loaded anew: it moves on, and a run that had ended
+        # is active again after a repair.
+        kept = None if row.is_active else self._details.get(row.run_id)
+        watching = row.run_id in self._notices.watched
+        self.push_screen(RunDetailScreen(row, kept, watching))
+        if kept is None:
+            self._fetch_run_detail(row.run_id)
+
+    def action_watch(self) -> None:
+        """Watch the selected run, or stop watching it."""
+        row = self._selected_row()
+        if row is None:
+            return
+        if isinstance(row, ClusterRow):
+            self._toast("Only runs can be watched", "warning")
+            return
+        what = f"run {row.run_id}"
+        change = self._notices.toggle_watch(row)
+        if change == "watched":
+            self._toast(f"Watching {what}: you will be told when it ends")
+        elif change == "unwatched":
+            self._toast(f"No longer watching {what}")
+        elif change == "ended":
+            self._toast(f"Not watched: {what} has ended ({row.shown_state})", "warning")
+        else:
+            full = f"Not watched: {MAX_WATCHED} runs are watched already"
+            self._toast(full, "warning")
+        self._show_watched()
+
+    def _show_watched(self) -> None:
+        """Mark the watched runs on every view of them, at once."""
+        watched = self._notices.watched
+        for pane in (self.query_one(RunsPane), *self.query(NowTable)):
+            pane.watched = watched
+            pane.redraw()
+        screen = self._detail_screen()
+        if screen is not None:
+            screen.show_watching(screen.run_id in watched)
+
+    def action_reload_detail(self) -> None:
+        """r in the detail screen: load its run again, kept or not."""
+        screen = self._detail_screen(on_top=True)
+        if screen is not None:
+            self._fetch_run_detail(screen.run_id)
 
     def action_open_selected(self) -> None:
         row = self._selected_row()
@@ -713,18 +1015,27 @@ class BricktopApp(App):
             self.query_one(RunsPane).open_filter()
 
     def _selected_row(self) -> ClusterRow | RunRow | None:
-        """The row under the cursor of the Clusters or Runs tab, if it is showing.
+        """The row under the cursor of the Now, Clusters or Runs tab, if showing.
 
-        Without such a row a toast says why, and None is returned.
+        On the Now tab that is the cursor of the table NowPane.selected_row
+        picks. Without such a row a toast says why, and None is returned.
+        While the detail screen is on top it is the run on show there.
         """
+        screen = self._detail_screen(on_top=True)
+        if screen is not None:
+            return screen.run
         tab = self._active_tab()
-        pane: ClustersPane | RunsPane
-        if tab == "tab-clusters":
+        pane: NowPane | ClustersPane | RunsPane
+        if tab == "tab-now":
+            pane = self.query_one(NowPane)
+        elif tab == "tab-clusters":
             pane = self.query_one(ClustersPane)
         elif tab == "tab-runs":
             pane = self.query_one(RunsPane)
         else:
-            self._toast("Select a row on the Clusters or Runs tab first", "warning")
+            self._toast(
+                "Select a row on the Now, Clusters or Runs tab first", "warning"
+            )
             return None
         row = pane.selected_row()
         if row is None:
@@ -796,27 +1107,3 @@ def run(
 
     # App.run() is this same asyncio.run() on every Python bricktop supports.
     asyncio.run(run_then_exit())
-
-
-class _PromptApp(App[dict | None]):
-    """One-shot app whose only job is the ConfigScreen; exits with its answer."""
-
-    CSS_PATH = "bricktop.tcss"
-
-    def __init__(self, initial_host: str = "", initial_token: str = "") -> None:
-        super().__init__()
-        self._initial_host = initial_host
-        self._initial_token = initial_token
-
-    def on_mount(self) -> None:
-        self.push_screen(
-            ConfigScreen(
-                initial_host=self._initial_host, initial_token=self._initial_token
-            ),
-            self.exit,
-        )
-
-
-def prompt_for_config(initial_host: str = "", initial_token: str = "") -> dict | None:
-    """Run the setup dialog on its own; None when it was cancelled."""
-    return _PromptApp(initial_host, initial_token).run()

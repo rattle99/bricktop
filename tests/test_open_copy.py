@@ -19,6 +19,7 @@ from tests.helpers import (
     HOST,
     StubClient,
     cluster_row,
+    failed_run,
     make_app,
     run_row,
     settled,
@@ -58,9 +59,9 @@ async def test_o_opens_and_y_copies_the_selected_row_of_either_tab(outside):
     async with app.run_test(size=(140, 40), notifications=True) as pilot:
         await settled(app)
         # A tab without a table has no row to act on, which they only say.
-        await pilot.press("o", "y", "4", "o", "y")
+        await pilot.press("4", "o", "y")
         await pilot.pause()
-        assert len(toasts(app)) == 4
+        assert len(toasts(app)) == 2
         assert outside.untouched
 
         await pilot.press("2", "o")
@@ -76,8 +77,20 @@ async def test_o_opens_and_y_copies_the_selected_row_of_either_tab(outside):
         assert outside.terminal == outside.native == outside.opened[1:]
         # Each says what it did, and to which row.
         ids = ["0512-abc", "0512-def", "0512-def", "884213", "884213"]
-        for row_id, toast in zip(ids, toasts(app)[4:], strict=True):
+        for row_id, toast in zip(ids, toasts(app)[2:], strict=True):
             assert row_id in toast, toast
+
+
+@pytest.mark.asyncio
+async def test_o_on_the_now_tab_opens_the_row_of_the_table_that_has_the_focus(outside):
+    app = make_app(StubClient(runs=[failed_run(1), run_row(2)]))
+    async with app.run_test(size=(140, 40), notifications=True) as pilot:
+        await settled(app)
+        # The focus starts on Needs attention, which has a row. Tab moves it to
+        # Running, and from the tab bar neither table has it.
+        await pilot.press("o", "tab", "o", "shift+tab", "shift+tab", "o")
+        await pilot.pause()
+        assert outside.opened == [f"{HOST}/#job/42/run/{n}" for n in (1, 2, 1)]
 
 
 @pytest.mark.asyncio

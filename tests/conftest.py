@@ -8,7 +8,13 @@ from collections.abc import Callable, Iterator
 
 import pytest
 
-from bricktop import paths
+# No test is about an animation, and without them the suite takes about 74 s
+# instead of 84 s. Textual reads this once, when it is first imported, so it
+# is set before bricktop or the helpers are imported.
+os.environ.setdefault("TEXTUAL_ANIMATIONS", "none")
+
+from bricktop import paths  # noqa: E402
+from tests.helpers import FIXED_MS  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -24,6 +30,12 @@ def isolated_environment(monkeypatch, tmp_path):
     monkeypatch.setattr(paths, "STATE_DIR", state_dir)
     monkeypatch.setattr(paths, "CONFIG_FILE", config_dir / "config.toml")
     monkeypatch.setattr(paths, "LOG_FILE", state_dir / "bricktop.log")
+
+
+@pytest.fixture
+def clock_stands_still(monkeypatch):
+    """Hold time.time() at FIXED_MS, so an age or a duration comes out exact."""
+    monkeypatch.setattr(time, "time", lambda: FIXED_MS / 1000)
 
 
 @pytest.fixture

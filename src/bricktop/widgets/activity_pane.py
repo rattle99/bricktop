@@ -41,17 +41,21 @@ def _fmt_time(ms: int) -> str:
 
 
 class ActivityPane(VerticalScroll):
-    def __init__(self, **kwargs: Any) -> None:
+    """The feed; header=False leaves out its line of title for a caller that has one."""
+
+    def __init__(self, *, header: bool = True, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self.add_class("activity-pane")
+        self._with_header = header
         self._seen: set[tuple[int, str, str, str]] = set()
 
     def compose(self) -> ComposeResult:
-        yield Static(
-            "[b]Activity[/b]  [dim]merged events, newest at the bottom[/dim]",
-            id="activity-header",
-            markup=True,
-        )
+        if self._with_header:
+            yield Static(
+                "[b]Activity[/b]  [dim]merged events, newest at the bottom[/dim]",
+                id="activity-header",
+                markup=True,
+            )
         yield RichLog(
             id="activity-log",
             highlight=False,

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
+import re
 import tomllib
 from types import SimpleNamespace
+from unittest.mock import ANY
 
 import pytest
 
@@ -14,6 +17,16 @@ from bricktop import config as cfg
 from bricktop import paths
 from bricktop.services.demo import DEMO_HOST, DemoClient
 from bricktop.services.factory import ClientSpec, sign_in_command
+from tests.helpers import (
+    CLEAR,
+    DAY_MS,
+    HOUR_MS,
+    OTHER,
+    StubClient,
+    failed_run,
+    now_ms,
+    run_row,
+)
 
 INVALID_TOML = b'[workspace\nhost = "https://dbc.example"\n'
 
@@ -70,6 +83,11 @@ DOCTOR_VALUES = {
         (["configure", "--config", "c.toml"], {"cmd": "configure", "config": "c.toml"}),
         (["configure", "--profile", "x"], None),
         (["doctor", "--demo"], None),
+        (["status", *DOCTOR_OPTIONS], {**DOCTOR_VALUES, "cmd": "status"}),
+        (["--json", "status"], None),
+        (["status", "--scope", "nobody"], None),
+        # No abbreviations, on any Python version.
+        (["status", "--prof", "p"], None),
     ],
 )
 def test_options_mean_the_same_before_and_after_the_subcommand(argv, expected):
@@ -341,6 +359,7 @@ def test_first_run_keeps_existing_ui_section(started, tmp_path):
             "tag_prefix": "",
             "tag_user": "",
             "run_window_hours": 72,
+            "notify_command": "",
         },
     }
     (config, _kwargs) = started.runs[0]
@@ -413,11 +432,15 @@ def test_doctor_builds_its_client_through_the_factory(
     assert started.runs == []
 
 
+# What a failed sign-in says, with an escape sequence and a line break in it.
+SIGNED_OUT = f"default auth: {CLEAR}cannot\n  configure default credentials"
+
+
 class _SignedOutClient:
     host = ""
 
     def me(self) -> str:
-        raise ValueError("default auth: cannot configure default credentials")
+        raise ValueError(SIGNED_OUT)
 
 
 @pytest.mark.parametrize(
@@ -434,7 +457,7 @@ def test_doctor_reports_a_client_that_cannot_be_built(
 ):
     def fake_build(spec, on_transport_change=None):  # noqa: ARG001
         if failing == "client setup":
-            raise ValueError("default auth: cannot configure default credentials")
+            raise ValueError(SIGNED_OUT)
         return _SignedOutClient()
 
     monkeypatch.setattr(main_mod, "build_client", fake_build)
@@ -446,10 +469,117 @@ def test_doctor_reports_a_client_that_cannot_be_built(
 
     out = capsys.readouterr().out
     assert "  host       : https://dbc-env.example\n" in out
-    assert f"  status     : {failing} failed: default auth: cannot" in out
+    # On one line, without what a terminal would obey.
+    said = "default auth: cannot configure default credentials"
+    assert f"  status     : {failing} failed: {said}\n" in out
     # Only a session without a token is told how to sign in.
     token = "no (signs in without one)" if sign_in else "yes"
     assert f"  token      : {token}\n" in out
     command = "  sign in    : databricks auth login --host https://dbc-env.example"
     assert (command in out) is sign_in
     assert ("install" in out) is (sign_in and not cli_installed)
+
+
+def _status_client() -> StubClient:
+    """One cluster up, two runs running (one another user's) and one failed."""
+    failed = failed_run(3, end_time_ms=now_ms() - HOUR_MS)
+    return StubClient(runs=[run_row(1), run_row(2, creator=OTHER), failed])
+
+
+@pytest.mark.parametrize(
+    ("argv", "client_state", "code", "out", "err"),
+    [
+        (["status"], "", 0, "1 running, 1 failed, 0 idle, 1 up\n", ""),
+        (
+            ["status", "--scope", "everyone"],
+            "",
+            0,
+            "2 running, 1 failed, 0 idle, 1 up\n",
+            "",
+        ),
+        (
+            ["status", "--json"],
+            "",
+            0,
+            {"scope": "mine", "running": 1, "failed": 1, "idle": 0, "clusters_up": 1},
+            "",
+        ),
+        (["status"], "no credentials", 1, "bricktop ?\n", "bricktop: "),
+        (["status"], "invalid toml", 1, "bricktop ?\n", "not valid TOML"),
+        (["status", "--profile", "x"], "", 1, "bricktop ?\n", "profile 'x'"),
+        (["status", "--scope", "tagged"], "", 1, "bricktop ?\n", "bricktop: "),
+        (["status"], "unbuildable", 2, "bricktop ?\n", "no route"),
+        (["status"], "raising", 2, "bricktop ?\n", "boom"),
+        (["status", "--json"], "raising", 2, {"error": ANY}, "boom"),
+        (["status"], "hanging", 2, "bricktop ?\n", "timed out"),
+        # Not the workspace: the summary of what it answered fails.
+        (["status"], "summary raising", 2, "bricktop ?\n", "bad row"),
+        (
+            ["--demo", "status"],
+            "no credentials",
+            0,
+            re.compile(r"\d+ running, \d+ failed, \d+ idle, \d+ up\n"),
+            "",
+        ),
+    ],
+)
+def test_status_prints_a_summary_or_a_placeholder(
+    monkeypatch, started, tmp_path, capsys, argv, client_state, code, out, err
+):
+    def fail(*_args, **_kwargs):
+        raise AssertionError("status asked for what it must not")
+
+    client = _status_client()
+
+    def build(spec, **_):  # noqa: ARG001
+        if client_state == "unbuildable":
+            raise RuntimeError("no route")
+        return client
+
+    monkeypatch.setattr(main_mod, "build_client", build)
+    monkeypatch.setattr(main_mod, "prompt_for_config", fail)
+    if client_state == "no credentials":
+        if "--demo" in argv:
+            monkeypatch.setattr(main_mod, "_resolve", fail)
+    else:
+        _env_credentials(monkeypatch)
+    if client_state == "raising":
+        # The reason comes without what a terminal would obey.
+        client.errors["fetch_all_purpose_clusters"] = RuntimeError(f"bo{CLEAR}om")
+    if client_state == "hanging":
+        client.answering.clear()
+        monkeypatch.setattr(main_mod, "STATUS_TIMEOUT_SECONDS", 0.05)
+    if client_state == "summary raising":
+
+        def broken(*_args):
+            raise ValueError("bad row")
+
+        monkeypatch.setattr("bricktop.status.summarize", broken)
+    if client_state == "invalid toml":
+        paths.CONFIG_FILE.parent.mkdir(parents=True)
+        paths.CONFIG_FILE.write_bytes(INVALID_TOML)
+    # Never the real cfg file in the home directory.
+    argv = [*argv, "--databricks-cfg", str(tmp_path / "none.cfg")]
+
+    try:
+        assert main_mod.main(argv) == code
+    finally:
+        client.answering.set()
+
+    captured = capsys.readouterr()
+    if isinstance(out, dict):
+        answer = json.loads(captured.out)
+        assert {key: answer[key] for key in out} == out
+    elif isinstance(out, re.Pattern):
+        assert out.fullmatch(captured.out)
+    else:
+        assert captured.out == out
+    if code == 0:
+        assert captured.err == ""
+        if "--demo" not in argv:
+            # Failed runs older than a day are not counted, so the default
+            # window of three days is not scanned.
+            assert client.windows == [DAY_MS]
+    else:
+        assert captured.err.startswith("bricktop: ") and err in captured.err
+        assert captured.err.count("\n") == 1

@@ -31,6 +31,7 @@ def test_save_round_trips_keeps_other_sections_and_reset_removes_the_file(tmp_pa
             tag_prefix="ci-",
             tag_user="bot@example.com",
             run_window_hours=24,
+            notify_command='notify-send "bricktop says"',
         ),
     )
     prev = os.umask(0o022)
@@ -73,6 +74,9 @@ def test_save_round_trips_keeps_other_sections_and_reset_removes_the_file(tmp_pa
         ('prod_host_patterns = ["prod", 1]', {"prod_host_patterns": ["prod"]}),
         # An empty pattern would match every host.
         ('prod_host_patterns = ""', {"prod_host_patterns": []}),
+        ('prod_host_patterns = ["", "prod"]', {"prod_host_patterns": ["prod"]}),
+        # Not a string, so no command.
+        ('notify_command = ["notify-send"]', {"notify_command": ""}),
     ],
 )
 def test_load_takes_a_value_that_cannot_be_used_as_the_nearest_that_can(
@@ -83,6 +87,13 @@ def test_load_takes_a_value_that_cannot_be_used_as_the_nearest_that_can(
     config = cfg.load(p)
     assert config is not None
     assert config.ui == cfg.UiCfg(**loaded)
+
+
+@pytest.mark.parametrize("text", ['ui = "x"\n', "workspace = 1\n"])
+def test_load_takes_a_value_where_a_table_belongs_as_an_empty_table(tmp_path, text):
+    p = tmp_path / "config.toml"
+    p.write_text(text, encoding="utf-8")
+    assert cfg.load(p) == cfg.Config()
 
 
 def test_env_credentials_need_only_the_host(monkeypatch):

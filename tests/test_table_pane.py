@@ -11,20 +11,23 @@ from pathlib import Path
 import pytest
 from rich.text import Text
 from textual.app import App, ComposeResult
+from textual.containers import VerticalScroll
 from textual.widget import Widget
 from textual.widgets import DataTable, Input, Static, TabbedContent, TabPane
 from textual.widgets.data_table import ColumnKey
 
 import bricktop.app
-from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
 from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.formatting import cell
 from bricktop.widgets.runs_pane import RunsPane
 from bricktop.widgets.table_pane import TablePane
 from tests.helpers import (
     DAY_MS,
+    FIXED_MS,
     HOUR_MS,
     MINUTE_MS,
+    OTHER,
     cluster_row,
     now_ms,
     panel,
@@ -32,11 +35,9 @@ from tests.helpers import (
     table_text,
 )
 
-T0_MS = 1_700_000_000_000
-
 
 def _run(
-    run_id: int, lifecycle_state: str = "RUNNING", start_time_ms: int | None = T0_MS
+    run_id: int, lifecycle_state: str = "RUNNING", start_time_ms: int | None = FIXED_MS
 ) -> RunRow:
     """A run called run-<id>; one that is TERMINATED took a second and succeeded."""
     ended = lifecycle_state == "TERMINATED" and start_time_ms is not None
@@ -76,6 +77,12 @@ class PlainPane(TablePane[tuple[str, str]]):
 
     def render_detail(self, row: tuple[str, str] | None) -> str:
         return "" if row is None else f"{row[0]}={row[1]}"
+
+
+class BarePane(PlainPane):
+    """A pane that goes without the detail panel."""
+
+    detail_id = ""
 
 
 class HostApp(App):
@@ -121,6 +128,11 @@ def _cursor_key(pane: TablePane) -> str | None:
     if not table.row_count:
         return None
     return table.ordered_rows[table.cursor_row].key.value
+
+
+def _width(pane: TablePane, column: str) -> int:
+    """The width the table has measured for column: its label and its cells."""
+    return _table(pane).columns[ColumnKey(column)].content_width
 
 
 def _detail(pane: TablePane) -> list[str]:
@@ -186,17 +198,22 @@ async def test_cursor_stays_on_its_row_through_refreshes():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("keys", "selected"),
+    ("keys", "sent_to", "selected"),
     [
         # Not moved yet: the cursor stays on the first row, whichever it is.
-        ((), ALPHA),
-        (("down",), GAMMA),
+        ((), None, ALPHA),
+        (("down",), None, GAMMA),
         # Moved, if only back to the first row: the cursor is on that row.
-        (("down", "up"), BETA),
+        (("down", "up"), None, BETA),
+        # Sent to a row by the app, if only to the one it is on, counts as moved.
+        ((), "c-3", GAMMA),
+        ((), "c-2", BETA),
+        # A row that is not shown takes no cursor.
+        ((), "c-1", ALPHA),
     ],
 )
 async def test_new_first_row_takes_the_cursor_only_until_the_user_has_moved_it(
-    keys: tuple[str, ...], selected: ClusterRow
+    keys: tuple[str, ...], sent_to: str | None, selected: ClusterRow
 ):
     pane = ClustersPane()
     async with HostApp(pane).run_test(size=(140, 40)) as pilot:
@@ -205,6 +222,8 @@ async def test_new_first_row_takes_the_cursor_only_until_the_user_has_moved_it(
         pane.update_rows([BETA, GAMMA])
         _table(pane).focus()
         await pilot.press(*keys)
+        if sent_to is not None:
+            pane.move_cursor_to(sent_to)
         await _settle(pilot)
 
         pane.update_rows([BETA, GAMMA, ALPHA])
@@ -236,6 +255,7 @@ async def test_filter_hides_rows_and_keeps_the_cursor_on_its_row():
         await _settle(pilot)
         assert _keys(pane) == ["c-1", "c-5", "c-3", "c-4"]
         assert _cursor_key(pane) == "c-3"
+        assert _width(pane, "Name") == len("beta-2")
 
         # The row under the cursor is filtered out: same index, clamped.
         pane.set_filter(lambda row: row.state == "TERMINATED")
@@ -243,6 +263,8 @@ async def test_filter_hides_rows_and_keeps_the_cursor_on_its_row():
         assert _keys(pane) == ["c-4"]
         assert _cursor_key(pane) == "c-4"
         assert _detail(pane)[0] == "delta"
+        # The widest name went too: the column is as wide as the row left needs.
+        assert _width(pane, "Name") == len("delta")
 
         pane.set_filter(None)
         await _settle(pilot)
@@ -349,9 +371,27 @@ async def test_table_has_its_columns_and_says_why_it_has_no_rows(
         assert line.display and "zz" in said and "Esc" in said
 
 
-def test_run_search_text_has_the_run_id_and_the_job_id():
-    run = run_row(884213, job_id=5150, run_name="nightly")
-    assert {"884213", "5150"} <= set(RunsPane().search_text(run).split())
+@pytest.mark.parametrize(
+    ("pane_type", "row", "found"),
+    [
+        (
+            ClustersPane,
+            cluster_row("c-9", state="PENDING", state_message="Finding", creator=OTHER),
+            ["PENDING Finding", OTHER],
+        ),
+        (
+            RunsPane,
+            run_row(884213, "QUEUED", job_id=5150, queue_reason="Limit", creator=OTHER),
+            ["884213", "5150", "QUEUED Limit", OTHER],
+        ),
+    ],
+)
+def test_search_text_has_what_the_cells_of_a_narrow_table_lack(pane_type, row, found):
+    pane = pane_type()
+    shown = " ".join(map(str, pane.cells(row)))
+    text = pane.search_text(row)
+    # The ids, the reason and the domain of the creator are in no cell.
+    assert [value for value in found if value in shown or value not in text] == []
 
 
 @pytest.mark.parametrize(
@@ -374,12 +414,12 @@ def test_run_search_text_has_the_run_id_and_the_job_id():
         (
             RunsPane,
             [
-                _run(1, "TERMINATED", T0_MS - 10 * MINUTE_MS),
-                _run(2, "RUNNING", T0_MS - 30 * MINUTE_MS),
-                _run(5, "RUNNING", T0_MS - 5 * MINUTE_MS),
+                _run(1, "TERMINATED", FIXED_MS - 10 * MINUTE_MS),
+                _run(2, "RUNNING", FIXED_MS - 30 * MINUTE_MS),
+                _run(5, "RUNNING", FIXED_MS - 5 * MINUTE_MS),
                 _run(4, "QUEUED", None),
-                _run(3, "PENDING", T0_MS - 5 * MINUTE_MS),
-                _run(6, "TERMINATED", T0_MS - MINUTE_MS),
+                _run(3, "PENDING", FIXED_MS - 5 * MINUTE_MS),
+                _run(6, "TERMINATED", FIXED_MS - MINUTE_MS),
             ],
             ["3", "5", "2", "4", "6", "1"],
         ),
@@ -410,11 +450,11 @@ def test_cluster_cells_and_panel(set_zone):
         "2",
         "-",
         "- / off",
-        "me@example.com",
+        "me",
     ]
-    # Runtime and node type are in the panel only.
+    # Runtime, node type and the address of the creator are in the panel only.
     text = "\n".join(str(line) for line in panel(pane, ALPHA))
-    for value in (ALPHA.dbr, ALPHA.node_type):
+    for value in (ALPHA.dbr, ALPHA.node_type, ALPHA.creator):
         assert value in text and value not in map(str, cells)
 
     # An alive cluster says when it last started, its restart included.
@@ -426,6 +466,50 @@ def test_cluster_cells_and_panel(set_zone):
     assert started in map(str, panel(pane, alive))
     ended = dataclasses.replace(alive, state="TERMINATED")
     assert not any(str(line).startswith("started:") for line in panel(pane, ended))
+
+    # Tags in key order on one line, and none without tags.
+    assert not any(str(line).startswith("tags:") for line in panel(pane, ALPHA))
+    tagged = dataclasses.replace(ALPHA, custom_tags=(("env", "dev"), ("team", "[/x]")))
+    assert "tags: env=dev, team=[/x]" in map(str, panel(pane, tagged))
+
+
+@pytest.mark.parametrize(
+    ("of", "events", "shown"),
+    [
+        ("c-1", "reading", 1),
+        ("c-1", "failed", 1),
+        ("c-1", 0, ["no recent events"]),
+        ("c-1", 6, [f"{n}m ago TYPE{n} [/d{n}]" for n in range(1, 6)]),
+        # An event without details ends with its type. An hour old, so the
+        # line still reads the same when the case runs well after collection.
+        (
+            "c-1",
+            (ClusterEventRow(now_ms() - HOUR_MS, "RUNNING", "", "c-1"),),
+            ["1h ago RUNNING"],
+        ),
+        # Events of another cluster are no part of this one's panel.
+        ("c-2", 0, None),
+    ],
+)
+def test_cluster_panel_ends_with_its_latest_events_or_how_their_read_went(
+    of, events, shown
+):
+    if isinstance(events, int):
+        # Newest first, as the clients give them.
+        events = tuple(
+            ClusterEventRow(now_ms() - n * MINUTE_MS, f"TYPE{n}", f"[/d{n}]", of)
+            for n in range(1, events + 1)
+        )
+    pane = ClustersPane()
+    pane.show_events(of, events)
+
+    lines = [str(line) for line in panel(pane, ALPHA)]
+
+    if shown is None:
+        assert "recent events" not in lines
+        return
+    tail = lines[lines.index("recent events") + 1 :]
+    assert tail == shown if isinstance(shown, list) else len(tail) == shown
 
 
 def test_run_start_is_relative_in_the_table_and_has_the_clock_in_the_panel(
@@ -472,6 +556,17 @@ async def test_pane_without_a_sort_key_keeps_arrival_order():
         assert _cursor_key(pane) == "a"
         assert pane.selected_row() == ("a", "5")
         assert _detail(pane) == ["a=5"]
+
+
+@pytest.mark.asyncio
+async def test_pane_with_an_empty_detail_id_is_a_table_over_its_whole_width():
+    pane = BarePane()
+    async with HostApp(pane).run_test(size=(140, 40)) as pilot:
+        pane.update_rows([("a", "1"), ("b", "2")])
+        await _settle(pilot)
+        assert _table(pane).size.width == 140
+        assert not pane.query(VerticalScroll)
+        assert pane.selected_row() == ("a", "1")
 
 
 @pytest.mark.asyncio
@@ -772,11 +867,32 @@ def _says_why(pane: TablePane, row: ClusterRow | RunRow, label: str) -> list[str
 def test_state_cell_and_panel_say_why(row, parts, told):
     is_cluster = isinstance(row, ClusterRow)
     pane = ClustersPane() if is_cluster else RunsPane()
-    made = pane.cells(row)[pane.COLUMNS.index("State")]
+    state = pane.COLUMNS.index("State")
+    # Without the room the cell is the state alone; the panel says why anyway.
+    assert _parts(pane.cells(row)[state]) == parts[:1]
+    pane.roomy = True
+    made = pane.cells(row)[state]
 
     assert _parts(made) == parts
     assert made.no_wrap is True
     assert _says_why(pane, row, "state:" if is_cluster else "result:") == told
+
+
+@pytest.mark.asyncio
+async def test_reason_is_in_the_state_cell_only_while_the_table_is_roomy():
+    pane = ClustersPane()
+    waiting = _cluster_with("PENDING", state_message="Finding instances")
+    async with HostApp(pane).run_test(size=(130, 36)) as pilot:
+        pane.update_rows([waiting, BETA])
+        for width, roomy in [(130, False), (200, True), (130, False)]:
+            await pilot.resize_terminal(width, 36)
+            await _settle(pilot)
+            shown = _table(pane).get_cell("c-1", "State").plain
+            assert (waiting.reason in shown) is roomy, width
+            # The columns are measured again: as wide as the cells are now.
+            assert _width(pane, "State") == len(shown), width
+            # And drawn that wide: the cell is whole on the screen.
+            assert shown in table_text(_table(pane)), width
 
 
 @pytest.mark.parametrize(
@@ -791,7 +907,9 @@ def test_state_cell_and_panel_say_why(row, parts, told):
 def test_state_cell_cuts_a_reason_longer_than_28_characters(reason, shown):
     cluster = _cluster_with("PENDING", state_message=reason)
     run = _run_with("QUEUED", queue_reason=reason)
+    clusters, runs = ClustersPane(), RunsPane()
+    clusters.roomy = runs.roomy = True
 
-    assert ClustersPane().cells(cluster)[1].plain == f"PENDING {shown}"
-    assert RunsPane().cells(run)[0].plain == f"QUEUED {shown}"
+    assert clusters.cells(cluster)[1].plain == f"PENDING {shown}"
+    assert runs.cells(run)[0].plain == f"QUEUED {shown}"
     assert len(shown) <= 28

@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
-from rich.text import Text
 from textual.app import ComposeResult
 from textual.widgets import Static
 
 from bricktop.services.databricks import RunRow
 from bricktop.services.runs import DEFAULT_RUN_WINDOW_MS
+from bricktop.services.text import UNNAMED
 from bricktop.widgets.formatting import (
     cell,
     esc,
@@ -17,57 +18,20 @@ from bricktop.widgets.formatting import (
     fmt_duration,
     fmt_started,
     fmt_window,
-    join_texts,
-    state_cell,
+    name_cell,
+    short_user,
+    state_text,
+    why,
 )
-from bricktop.widgets.table_pane import TablePane
-
-LIFECYCLE_STYLE = {
-    "RUNNING": "bold green",
-    "PENDING": "yellow",
-    "QUEUED": "yellow",
-    "BLOCKED": "yellow",
-    "WAITING_FOR_RETRY": "yellow",
-    "TERMINATING": "red",
-    "TERMINATED": "dim",
-    "INTERNAL_ERROR": "bold red",
-    "SKIPPED": "dim",
-}
-
-RESULT_STYLE = {
-    "SUCCESS": "green",
-    "FAILED": "bold red",
-    "TIMEDOUT": "red",
-    "CANCELED": "dim",
-    "SUCCESS_WITH_FAILURES": "yellow",
-    "UPSTREAM_FAILED": "red",
-    "UPSTREAM_CANCELED": "dim",
-    "EXCLUDED": "dim",
-    "MAXIMUM_CONCURRENT_RUNS_REACHED": "yellow",
-    "DISABLED": "dim",
-}
+from bricktop.widgets.table_pane import TablePane, plain_text
 
 TRUNCATED_NOTE = "Newest runs only: the scan stopped at its limit."
 
 
-def _state_text(row: RunRow) -> Text:
-    lifecycle, result = row.lifecycle_state, row.result_state
-    if lifecycle in {"TERMINATED", "INTERNAL_ERROR"} and result:
-        return state_cell(result, RESULT_STYLE.get(result, ""), row.reason)
-    return state_cell(lifecycle, LIFECYCLE_STYLE.get(lifecycle, ""), row.reason)
-
-
 def _reason_lines(row: RunRow) -> list[str]:
     """The detail line on why the run failed or is waiting; none otherwise."""
-    if row.is_failed:
-        why = join_texts(
-            row.termination_code, row.termination_message, row.state_message
-        )
-    elif row.is_waiting:
-        why = join_texts(row.queue_reason, row.state_message)
-    else:
-        why = ""
-    return [f"why: {esc(why)}"] if why else []
+    reason = why(row)
+    return [f"why: {esc(reason)}"] if reason else []
 
 
 class RunsPane(TablePane[RunRow]):
@@ -83,6 +47,8 @@ class RunsPane(TablePane[RunRow]):
     ) -> None:
         super().__init__(**kwargs)
         self.rows_label = f"runs in the last {fmt_window(window_ms)}"
+        # The ids of the watched runs, which the app keeps up to date.
+        self.watched: frozenset[int] = frozenset()
 
     def above_table(self) -> ComposeResult:
         note = Static(f"[dim]{TRUNCATED_NOTE}[/dim]", id="runs-truncated", markup=True)
@@ -100,27 +66,36 @@ class RunsPane(TablePane[RunRow]):
         return (not row.is_active, -(row.start_time_ms or 0), row.run_id)
 
     def cells(self, row: RunRow) -> tuple:
+        return self._row_cells(row, self.watched)
+
+    def _row_cells(self, row: RunRow, watched: Collection[int]) -> tuple:
         return (
-            _state_text(row),
-            cell(row.run_name or "(unnamed)"),
+            # Only a roomy table has the width for the reason; the panel has it.
+            state_text(row, with_reason=self.roomy),
+            name_cell(row, watched),
             fmt_ago(row.start_time_ms),
             fmt_duration(row.duration_seconds),
             cell(row.trigger),
-            cell(row.creator.split("@")[0] if row.creator else ""),
+            cell(short_user(row.creator)),
         )
 
     def search_text(self, row: RunRow) -> str:
-        return f"{super().search_text(row)} {row.run_id} {row.job_id or ''}".rstrip()
+        # The state with its reason and the whole creator come from the row,
+        # so the filter finds the same rows whatever the cells have room for.
+        # No watch mark either: a watch neither adds a match nor takes one away.
+        shown = plain_text(self._row_cells(row, ()))
+        state = f"{row.shown_state} {row.reason}"
+        ids = f"{row.run_id} {row.job_id or ''}"
+        return f"{shown} {state} {row.creator} {ids}".rstrip()
 
-    def render_detail(self, row: RunRow | None) -> str:
-        if row is None:
-            return f"[dim]{self.empty_label}[/dim]"
+    def render_detail(self, row: RunRow) -> str:
         url_line = f"\n[dim]{esc(row.run_page_url)}[/dim]" if row.run_page_url else ""
         return (
             "\n".join(
                 [
-                    f"[b]{esc(row.run_name or '(unnamed)')}[/b]",
+                    f"[b]{esc(row.run_name or UNNAMED)}[/b]",
                     f"run_id: [b]{esc(row.run_id)}[/b]",
+                    *(["watching"] if row.run_id in self.watched else []),
                     f"job_id: {esc(row.job_id or '-')}",
                     f"lifecycle: {esc(row.lifecycle_state)}",
                     f"result: {esc(row.result_state or '-')}",

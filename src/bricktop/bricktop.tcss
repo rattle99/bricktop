@@ -94,6 +94,12 @@ Screen {
     content-align: left middle;
 }
 
+/* Failed and Idle while they count something */
+
+.stat-card.alert .stat-value {
+    color: $error;
+}
+
 Sparkline {
     width: 100%;
     height: 3;
@@ -166,40 +172,58 @@ DataTable.empty {
     text-style: dim;
 }
 
-/* Dashboard grid */
+/* Now pane: three sections, one under the other, at every width */
 
-.dashboard-pane {
-    grid-size: 2 2;
-    grid-columns: 1fr 1fr;
-    grid-rows: 2fr 3fr;
-    grid-gutter: 1;
-    padding: 0 1;
+.now-pane {
     height: 1fr;
+    padding: 0 1;
 }
 
-#dash-clusters,
-#dash-runs,
-#dash-activity {
+.now-table,
+#now-activity-pane {
     border: round $primary;
-    padding: 0 1;
+    border-title-color: $accent;
+    border-title-style: bold;
 }
 
-#dash-activity {
-    column-span: 2;
+/* Needs attention is as tall as its rows, up to a third of the pane. For
+   the table to scroll beyond that, each box down to it keeps to the height
+   of the box around it. */
+
+#now-attention {
+    height: auto;
+    max-height: 33%;
 }
 
-.panel-title {
-    color: $accent;
-    height: 1;
-    padding: 0;
+#now-attention-table-wrap,
+#now-attention-table {
+    height: auto;
+    max-height: 100%;
 }
 
-#dash-clusters-table,
-#dash-runs-table {
+#now-attention .empty-state {
+    height: auto;
+}
+
+#now-running {
     height: 1fr;
 }
 
-/* Activity pane (standalone tab + dashboard sub) */
+/* The feed gives way on a low pane, so that Running keeps a third of it. */
+
+#now-activity-pane {
+    height: 10;
+    max-height: 33%;
+}
+
+/* No scrolling sideways: the last column, Why or Note, ends at the edge */
+
+#now-attention-table,
+#now-running-table {
+    overflow-x: hidden;
+}
+
+/* Activity pane (its own tab and the feed of the Now tab) */
 
 .activity-pane {
     height: 1fr;
@@ -244,26 +268,24 @@ Screen.narrow #runs-detail {
     margin: 0;
 }
 
-Screen.narrow .dashboard-pane {
-    grid-size: 1;
-    grid-columns: 1fr;
-    grid-rows: 1fr;
-}
-
-Screen.narrow #dash-activity {
-    column-span: 1;
-}
-
 Screen.short #stat-row,
 Screen.short #clusters-detail,
-Screen.short #runs-detail {
+Screen.short #runs-detail,
+Screen.short #now-activity-pane {
     display: none;
+}
+
+/* Without the feed the two Now tables have the pane to themselves. */
+
+Screen.short #now-attention {
+    max-height: 50%;
 }
 
 /* Modal screens: Textual leaves their content in the top left corner */
 
 HelpScreen,
-ConfigScreen {
+ConfigScreen,
+RunDetailScreen {
     align: center middle;
 }
 
@@ -307,4 +329,49 @@ ConfigScreen {
     padding: 1 2;
     border: round $primary;
     background: $surface;
+}
+
+/* Run detail: a card over the whole window, of which only the body scrolls */
+
+#run-detail-card {
+    width: 100%;
+    height: 100%;
+    padding: 0 1;
+    border: round $primary;
+    background: $surface;
+}
+
+#run-detail-status {
+    margin-top: 1;
+    color: $text-muted;
+}
+
+#run-detail-status.failed {
+    color: $error;
+    text-style: bold;
+}
+
+#run-detail-body {
+    height: 1fr;
+    margin-top: 1;
+}
+
+/* As tall as its rows, and no scrolling sideways: Parameters ends at the edge */
+
+#run-detail-tasks {
+    height: auto;
+    /* Above any task count: DataTable's own 100% would cut it at the body. */
+    max-height: 1000;
+    overflow-x: hidden;
+}
+
+#run-detail-errors,
+#run-detail-parameters,
+#run-detail-history {
+    margin-top: 1;
+}
+
+#run-detail-keys {
+    height: 1;
+    text-style: dim;
 }

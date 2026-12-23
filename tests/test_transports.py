@@ -9,13 +9,14 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from databricks.sdk.errors import PermissionDenied
+from databricks.sdk.errors import InvalidParameterValue, NotFound, PermissionDenied
+from databricks.sdk.service.jobs import BaseRun, Run, RunOutput
 
 from bricktop.services import databricks as databricks_mod
 from bricktop.services.auto import AutoFallbackClient
@@ -27,8 +28,9 @@ from bricktop.services.databricks import (
 )
 from bricktop.services.demo import DemoClient
 from bricktop.services.protocol import Client
+from bricktop.services.run_detail import HISTORY_RUNS
 from bricktop.services.runs import DEFAULT_RUN_WINDOW_MS
-from tests.helpers import HOST, ME, FakeCli, StubClient, sdk_client
+from tests.helpers import CLEAR, HOST, ME, FakeCli, StubClient, sdk_client
 
 AUTO = "bricktop.services.auto"
 
@@ -131,6 +133,19 @@ def test_sdk_config_gets_the_token_or_is_left_to_sign_in(monkeypatch, token, sig
 def test_sdk_reports_the_sign_in_its_config_settled_on(monkeypatch):
     config = SimpleNamespace(host=HOST, workspace_id=None, auth_type="pat")
     assert sdk_client(monkeypatch, config=config).auth_type == "pat"
+
+
+@pytest.mark.parametrize("transport", ["sdk", "cli"])
+def test_user_name_comes_without_what_a_terminal_would_obey(monkeypatch, transport):
+    name = f"{CLEAR}{ME}"
+    if transport == "sdk":
+        user = SimpleNamespace(user_name=name)
+        current_user = SimpleNamespace(me=lambda: user)
+        client = sdk_client(monkeypatch, current_user=current_user)
+    else:
+        FakeCli(monkeypatch, lambda cmd: {"userName": name})
+        client = CliDatabricksClient(cli_path="databricks")
+    assert client.me() == ME
 
 
 def test_sdk_refuses_the_sign_in_that_opens_a_browser():
@@ -480,6 +495,7 @@ def test_protocol_names_the_calls_the_app_makes():
         "fetch_active_runs",
         "fetch_recent_runs",
         "fetch_run",
+        "fetch_run_detail",
         "fetch_cluster_events",
     } <= set(PROTOCOL_METHODS)
     assert list(inspect.signature(Client.fetch_recent_runs).parameters) == [
@@ -574,3 +590,86 @@ def test_auto_private_name_is_not_forwarded_so_the_client_can_be_copied(
     assert clone.active_transport == "sdk"
     assert clone.me() == ME
     assert sdk.calls == ["me"]
+
+
+DETAIL_RUN = {
+    "run_id": 7,
+    "job_id": 42,
+    "run_type": "JOB_RUN",
+    "state": {"life_cycle_state": "TERMINATED", "result_state": "FAILED"},
+    "job_parameters": [{"name": "day", "value": "mon"}],
+    "tasks": [
+        {
+            "task_key": "load",
+            "run_id": 71,
+            "state": {"life_cycle_state": "TERMINATED", "result_state": "FAILED"},
+            "notebook_task": {"notebook_path": "/Workspace/Shared/etl/load"},
+        }
+    ],
+}
+DETAIL_OUTPUT = {"error": "ValueError: no rows", "error_trace": "Traceback"}
+DETAIL_HISTORY = [{"run_id": 7, "job_id": 42}, {"run_id": 6, "job_id": 42}]
+
+
+def test_both_transports_give_the_same_run_detail(monkeypatch):
+    queries: list[dict[str, Any]] = []
+
+    def list_runs(**query: Any) -> list[BaseRun]:
+        queries.append(query)
+        return [BaseRun.from_dict(run) for run in DETAIL_HISTORY]
+
+    # Each answers one id only: the run, and the run of its failed task.
+    jobs = SimpleNamespace(
+        get_run=lambda run_id: Run.from_dict({7: DETAIL_RUN}[run_id]),
+        get_run_output=lambda run_id: RunOutput.from_dict({71: DETAIL_OUTPUT}[run_id]),
+        list_runs=list_runs,
+    )
+    answers = {
+        "get-run": DETAIL_RUN,
+        "get-run-output": DETAIL_OUTPUT,
+        "list-runs": {"runs": DETAIL_HISTORY},
+    }
+    cli = FakeCli(monkeypatch, lambda cmd: answers[cmd[2]])
+
+    from_sdk = sdk_client(monkeypatch, jobs=jobs).fetch_run_detail(7)
+    from_cli = CliDatabricksClient(cli_path="databricks").fetch_run_detail(7)
+
+    assert from_sdk is not None and from_sdk == from_cli
+    assert [(t.code, t.error, t.trace) for t in from_sdk.tasks] == [
+        ("/Workspace/Shared/etl/load", "ValueError: no rows", "Traceback")
+    ]
+    assert from_sdk.parameters == [("day", "mon")]
+    assert [r.run_id for r in from_sdk.history] == [7, 6]
+    assert queries == [{"job_id": 42, "limit": 10, "expand_tasks": False}]
+    assert [" ".join(cmd[1:]) for cmd in cli.commands] == [
+        "jobs get-run 7 --output json",
+        "jobs get-run-output 71 --output json",
+        "jobs list-runs --job-id 42 --limit 10 --output json",
+    ]
+
+
+def test_run_detail_stops_at_ten_runs_on_the_sdk_and_is_none_for_a_missing_run(
+    monkeypatch,
+):
+    def get_run(run_id: int) -> Run:
+        missing = {8: NotFound, 9: InvalidParameterValue}
+        if run_id in missing:
+            raise missing[run_id](f"no run {run_id}")
+        return Run.from_dict({"run_id": run_id, "job_id": 42, "run_type": "JOB_RUN"})
+
+    def list_runs(**query: Any) -> Iterator[BaseRun]:
+        for n in range(HISTORY_RUNS):
+            yield BaseRun.from_dict({"run_id": 100 - n})
+        raise AssertionError("the history read past its ten runs")
+
+    jobs = SimpleNamespace(get_run=get_run, list_runs=list_runs)
+    client = sdk_client(monkeypatch, jobs=jobs)
+
+    detail = client.fetch_run_detail(7)
+
+    assert detail is not None and len(detail.history) == HISTORY_RUNS == 10
+    assert client.fetch_run_detail(8) is None
+    assert client.fetch_run_detail(9) is None
+    # The CLI prints nothing for a run it does not find.
+    FakeCli(monkeypatch, lambda cmd: None)
+    assert CliDatabricksClient(cli_path="databricks").fetch_run_detail(8) is None

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from databricks.sdk.service.compute import ClusterEvent, EventDetails
+from databricks.sdk.service.compute import ClusterDetails, ClusterEvent, EventDetails
 from databricks.sdk.service.jobs import BaseRun
 
 from bricktop.services.cli import CliDatabricksClient
@@ -16,11 +17,13 @@ from bricktop.services.databricks import (
     DatabricksClient,
     cluster_row_from_json,
     format_event_details,
+    to_cluster_row,
     to_event_row,
     to_run_row,
 )
 from bricktop.services.runs import DEFAULT_RUN_WINDOW_MS
-from tests.helpers import ME, FakeCli, sdk_client
+from bricktop.services.text import UNNAMED
+from tests.helpers import CLEAR, ME, FakeCli, sdk_client
 
 CLUSTER = {
     "cluster_id": "0512-abc",
@@ -138,6 +141,7 @@ CLUSTER_ROW = {
     "termination_code": "",
     "termination_type": "",
     "autotermination_minutes": None,
+    "custom_tags": (),
 }
 
 
@@ -154,7 +158,6 @@ def test_run_row_is_the_same_on_both_transports(monkeypatch, wrapped):
         "run_id": 884213,
         "job_id": 42,
         "run_name": "nightly-etl",
-        "job_name": "nightly-etl",
         "lifecycle_state": "TERMINATED",
         "result_state": "FAILED",
         "start_time_ms": 1_700_000_000_000,
@@ -233,6 +236,10 @@ LAUNCH_FAILURE = "Cluster terminated. Reason: Cloud provider launch failure"
         # Zero is how a cluster says that auto-stop is off; it is not "unset".
         ({"autotermination_minutes": 0}, {"autotermination_minutes": 0}),
         ({"last_activity_time": None}, {"last_activity_ms": None}),
+        (
+            {"custom_tags": {"team": "data", "env": "dev"}},
+            {"custom_tags": (("env", "dev"), ("team", "data"))},
+        ),
     ],
 )
 def test_cluster_fields_reach_the_row_on_both_transports(monkeypatch, fields, expected):
@@ -372,6 +379,76 @@ def test_event_row_is_the_same_on_both_transports(monkeypatch, wrapped):
         details=f"AUTOSCALE, workers 2->4, by {ME}",
         cluster_id="0512-abc",
     )
+
+
+@pytest.mark.parametrize(
+    ("to_row", "item", "expected"),
+    [
+        (
+            to_cluster_row,
+            ClusterDetails.from_dict(
+                {
+                    **CLUSTER,
+                    "cluster_name": f"eng-{CLEAR}shared",
+                    "creator_user_name": f"{CLEAR}{ME}",
+                    "state_message": "Finding\x1b]0;x\x07\ninstances",
+                    "custom_tags": {"team": f"data{CLEAR}"},
+                }
+            ),
+            {
+                "name": "eng-shared",
+                "creator": ME,
+                "state_message": "Finding\ninstances",
+                "custom_tags": (("team", "data"),),
+            },
+        ),
+        # Nothing to drop.
+        (
+            to_cluster_row,
+            ClusterDetails.from_dict({**CLUSTER, "state_message": "Finding\tit\n"}),
+            {"name": "eng-shared", "creator": ME, "state_message": "Finding\tit\n"},
+        ),
+        # A name that is only an escape sequence is no name.
+        (
+            to_cluster_row,
+            ClusterDetails.from_dict({**CLUSTER, "cluster_name": CLEAR}),
+            {"name": UNNAMED},
+        ),
+        (
+            to_run_row,
+            BaseRun.from_dict(
+                {
+                    **RUN,
+                    "run_name": f"nightly{CLEAR}-etl",
+                    "creator_user_name": f"{CLEAR}{ME}",
+                    "state": {"state_message": f"Workload {CLEAR}failed"},
+                    "status": {
+                        "termination_details": {"message": f"{CLEAR}Task failed"}
+                    },
+                }
+            ),
+            {
+                "run_name": "nightly-etl",
+                "creator": ME,
+                "state_message": "Workload failed",
+                "termination_message": "Task failed",
+            },
+        ),
+        (
+            functools.partial(to_event_row, cluster_id="0512-abc"),
+            ClusterEvent.from_dict(
+                {**EVENT, "details": {**EVENT["details"], "user": f"{CLEAR}{ME}"}}
+            ),
+            {"details": f"AUTOSCALE, workers 2->4, by {ME}"},
+        ),
+    ],
+)
+def test_row_text_comes_without_what_a_terminal_would_obey(to_row, item, expected):
+    row = to_row(item)
+
+    assert {name: getattr(row, name) for name in expected} == expected
+    # An event row keeps no SDK object.
+    assert getattr(row, "raw", item) is item
 
 
 def test_event_row_without_a_known_type_details_or_timestamp():

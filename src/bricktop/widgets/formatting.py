@@ -3,15 +3,65 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Collection
 
 from rich.text import Text
 
-from bricktop.services.databricks import ClusterRow
+from bricktop.services.databricks import ClusterRow, RunLike, RunRow
+
+# fmt_duration lives with the pure text helpers, so that the notices can use
+# it; the widgets take it from here with the rest of their formatting.
+from bricktop.services.text import UNNAMED, fmt_duration  # noqa: F401
+from bricktop.summary import auto_stop, fmt_idle
 
 DAY_SECONDS = 24 * 60 * 60
 
 # The most a state cell shows of a reason; the detail panel has the rest.
 REASON_WIDTH = 28
+
+# The style of each state of a cluster.
+STATE_STYLE = {
+    "RUNNING": "bold green",
+    "PENDING": "yellow",
+    "RESTARTING": "yellow",
+    "RESIZING": "yellow",
+    "TERMINATING": "red",
+    "TERMINATED": "dim",
+    "ERROR": "bold red",
+    "UNKNOWN": "dim",
+}
+
+# The style of each idle level of a cluster.
+IDLE_STYLE = {"warn": "yellow", "alert": "bold red"}
+
+# The style of each lifecycle state and of each result of a run or a task.
+LIFECYCLE_STYLE = {
+    "RUNNING": "bold green",
+    "PENDING": "yellow",
+    "QUEUED": "yellow",
+    "BLOCKED": "yellow",
+    "WAITING_FOR_RETRY": "yellow",
+    "TERMINATING": "red",
+    "TERMINATED": "dim",
+    "INTERNAL_ERROR": "bold red",
+    "SKIPPED": "dim",
+}
+
+RESULT_STYLE = {
+    "SUCCESS": "green",
+    "FAILED": "bold red",
+    "TIMEDOUT": "red",
+    "CANCELED": "dim",
+    "SUCCESS_WITH_FAILURES": "yellow",
+    "UPSTREAM_FAILED": "red",
+    "UPSTREAM_CANCELED": "dim",
+    "EXCLUDED": "dim",
+    "MAXIMUM_CONCURRENT_RUNS_REACHED": "yellow",
+    "DISABLED": "dim",
+}
+
+# Before the name of a watched run, wherever a table shows one.
+WATCH_MARK = "* "
 
 
 def esc(value: object) -> str:
@@ -53,25 +103,15 @@ def state_cell(state: str, style: str, reason: str) -> Text:
     return text
 
 
+def short_user(user: str) -> str:
+    """Return the part of a user's address before the "@"; a bare name whole."""
+    return user.split("@")[0]
+
+
 def join_texts(*texts: str) -> str:
     """Return the texts that say something as one line, a repeated one once."""
     lines = (" ".join(text.split()) for text in texts)
     return " - ".join(dict.fromkeys(line for line in lines if line))
-
-
-def fmt_duration(seconds: int | None) -> str:
-    if seconds is None:
-        return "-"
-    if seconds < 60:
-        return f"{seconds}s"
-    m, s = divmod(seconds, 60)
-    if m < 60:
-        return f"{m}m{s:02d}s"
-    h, m = divmod(m, 60)
-    if h < 24:
-        return f"{h}h{m:02d}m"
-    d, h = divmod(h, 24)
-    return f"{d}d{h:02d}h"
 
 
 def fmt_ago(start_ms: int | None, now_ms: int | None = None) -> str:
@@ -120,3 +160,35 @@ def fmt_workers(row: ClusterRow) -> str:
     if row.min_workers is not None and row.max_workers is not None:
         return f"{row.workers} ({row.min_workers}-{row.max_workers})"
     return str(row.workers)
+
+
+def idle_cell(row: ClusterRow) -> Text:
+    """Idle time against the auto-stop setting; "-" for a cluster not alive."""
+    if not row.is_alive:
+        return cell("-")
+    shown = f"{fmt_idle(row.idle_seconds)} / {auto_stop(row)}"
+    return cell(shown, IDLE_STYLE.get(row.idle_level, ""))
+
+
+def state_text(row: RunLike, with_reason: bool) -> Text:
+    """The shown state of a run, or of a task of one, in the style of that state."""
+    shown = row.shown_state
+    styles = LIFECYCLE_STYLE if shown == row.lifecycle_state else RESULT_STYLE
+    return state_cell(shown, styles.get(shown, ""), row.reason if with_reason else "")
+
+
+def name_cell(row: RunRow, watched: Collection[int]) -> Text:
+    """The name of a run as a cell, after WATCH_MARK when its id is in watched."""
+    mark = WATCH_MARK if row.run_id in watched else ""
+    return cell(f"{mark}{row.run_name or UNNAMED}")
+
+
+def why(row: RunRow) -> str:
+    """Why the run failed or is waiting, in full; empty for any other run."""
+    if row.is_failed:
+        return join_texts(
+            row.termination_code, row.termination_message, row.state_message
+        )
+    if row.is_waiting:
+        return join_texts(row.queue_reason, row.state_message)
+    return ""

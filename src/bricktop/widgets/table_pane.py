@@ -1,4 +1,4 @@
-"""Generic table-with-detail pane used by the Clusters and Runs tabs.
+"""Generic table pane, detail panel optional, used by the Clusters, Runs and Now tabs.
 
 The pane keeps the latest rows, each under a stable string key (the row's
 id), and shows them through one view: an optional filter, then the order
@@ -13,6 +13,11 @@ index, clamped to the table. A rebuild also keeps the scroll offset. The
 cursor only follows a key once the user has moved it, with the keys or the
 mouse: until then it stays on the first row, whichever row that becomes.
 
+A rebuild puts in new columns as well, so each is as wide as its label and
+the rows now shown need. A table of ``ROOMY_TABLE_WIDTH`` columns or more is
+roomy: ``roomy`` tells ``cells`` so, and the rows are rebuilt when a resize
+takes the table across that width.
+
 A table with no rows to show is cut down to its header, and one dim line
 under it says why and which key helps; ``empty_text`` has the wording.
 
@@ -21,40 +26,61 @@ rows at once: a row stays when the text is a case-insensitive substring of
 its ``search_text``. Enter keeps the filter, Esc clears it.
 
 The detail panel is beside the table on a wide screen, below it on a narrow
-one and hidden on a short one. bricktop.tcss places it.
+one and hidden on a short one. bricktop.tcss places it. A pane with an empty
+``detail_id`` has no panel: the tables of the Now tab are such panes.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
 from rich.cells import cell_len
 from rich.text import Text
+from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.coordinate import Coordinate
+from textual.message import Message
 from textual.widgets import DataTable, Input, Static
 
 R = TypeVar("R")
 
 FILTER_PLACEHOLDER = "Filter: type text, Enter to keep, Esc to clear"
 
+# The width of the table, not of the screen, from which cells may show more.
+ROOMY_TABLE_WIDTH = 120
 
-def empty_text(rows_label: str, scope: str | None, needle: str | None = None) -> str:
+
+def empty_text(
+    rows_label: str,
+    scope: str | None,
+    needle: str | None = None,
+    *,
+    loading: str | None = None,
+    none: str | None = None,
+) -> str:
     """Return the line a table shows in place of its rows, key to press included.
 
     rows_label names the rows, as in "clusters". scope is the scope the rows
     were chosen by, None while the first result is still to come. needle is
     the filter text, given when it is the filter that hides every row.
+    loading, when given, is the whole line before the first result, and none
+    the start of the line for a scope with no rows, in place of "No clusters".
     """
     if scope is None:
-        return f"Loading {rows_label}..."
+        return loading or f"Loading {rows_label}..."
     if needle is not None:
         return f'Nothing matches "{needle}". Press Esc to clear the filter.'
     widen = "" if scope == "everyone" else " Press m to widen the scope."
-    return f"No {rows_label} in scope {scope}.{widen}"
+    return f"{none or f'No {rows_label}'} in scope {scope}.{widen}"
+
+
+def plain_text(cells: Iterable[object]) -> str:
+    """Return the cells of a row as one line of plain text, as the filter reads it."""
+    return " ".join(v.plain if isinstance(v, Text) else str(v) for v in cells)
 
 
 def _cell_width(value: object) -> int:
@@ -78,18 +104,48 @@ def _cursor_in_view(table: DataTable) -> bool:
     return top <= table.cursor_row < bottom
 
 
+class PaneTable(DataTable):
+    """A DataTable that tells the pane around it how wide it has become."""
+
+    # The footer names a key by the binding nearest the focus, which for Enter
+    # on a table is the table's own, a hidden one. Shown under the label of
+    # the app's binding for Enter, it keeps that label in the footer. The
+    # table still only posts RowSelected: what follows is up to the app.
+    BINDINGS = [Binding("enter", "select_cursor", "Detail")]
+
+    @dataclass
+    class Resized(Message):
+        """The table is width columns wide now; its Resize event does not bubble."""
+
+        width: int
+
+    def on_resize(self, event: events.Resize) -> None:
+        self.post_message(self.Resized(event.size.width))
+
+    def action_scroll_end(self) -> None:
+        # With a row cursor, End scrolls to the right edge even where the
+        # stylesheet hides the overflow, and no scrollbar would show it.
+        if self.allow_horizontal_scroll:
+            super().action_scroll_end()
+
+
 class TablePane(Horizontal, Generic[R]):
-    """A DataTable with a detail panel for the row under the cursor.
+    """A DataTable with an optional detail panel for the row under the cursor.
 
     The panel is to the right of the table on a wide screen, below it on a
     narrow one and hidden on a short one.
 
-    Subclasses must set ``COLUMNS``, ``css_class``, ``table_id``, ``detail_id``,
-    ``empty_label`` and ``rows_label``; and override ``row_key``, ``cells``, and
-    ``render_detail``.
-    They may override ``sort_key`` to order the rows, ``search_text`` to let
-    the filter find more than the cells show, and ``above_table`` to put
-    widgets over the table.
+    Subclasses must set ``COLUMNS``, ``css_class`` and ``table_id``, and
+    override ``row_key`` and ``cells``. One with a detail panel also sets
+    ``detail_id`` and ``detail_content_id`` and overrides ``render_detail``;
+    it may set ``empty_label``, shown there while no row is selected. One
+    that leaves ``detail_id`` empty has no panel and needs none of these.
+    They may set ``rows_label`` to name the rows in the line shown when
+    there are none, or ``loading_text`` and ``none_text`` to word that line
+    otherwise. They may override ``sort_key`` to order the rows,
+    ``search_text`` to let the filter find more than the cells show, and
+    ``above_table`` to put widgets over the table. ``cells`` may show more
+    while ``roomy`` is true.
     """
 
     # Also in force while the filter input has the focus: the pane is its ancestor.
@@ -103,6 +159,9 @@ class TablePane(Horizontal, Generic[R]):
     empty_label: str = "No selection"
     # What the rows are, in the line shown when there are none.
     rows_label: str = "rows"
+    # To word that line otherwise: see loading and none of empty_text.
+    loading_text: str | None = None
+    none_text: str | None = None
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -113,11 +172,13 @@ class TablePane(Horizontal, Generic[R]):
         # The scope the rows were chosen by; None until the first rows arrive.
         self._scope: str | None = None
         self._cursor_moved = False
+        # Whether the table is ROOMY_TABLE_WIDTH wide; not before it has a size.
+        self.roomy = False
 
     def compose(self) -> ComposeResult:
         with Vertical(id=f"{self.table_id}-wrap"):
             yield from self.above_table()
-            table = DataTable(id=self.table_id, zebra_stripes=True, cursor_type="row")
+            table = PaneTable(id=self.table_id, zebra_stripes=True, cursor_type="row")
             for label in self.COLUMNS:
                 table.add_column(label, key=label)
             yield table
@@ -133,8 +194,9 @@ class TablePane(Horizontal, Generic[R]):
             )
             box.display = False
             yield box
-        with VerticalScroll(id=self.detail_id):
-            yield Static(self.empty_label, id=self.detail_content_id, markup=True)
+        if self.detail_id:
+            with VerticalScroll(id=self.detail_id):
+                yield Static(self.empty_label, id=self.detail_content_id, markup=True)
 
     def on_mount(self) -> None:
         table = self.query_one(f"#{self.table_id}", DataTable)
@@ -150,7 +212,7 @@ class TablePane(Horizontal, Generic[R]):
     def cells(self, row: R) -> tuple:
         raise NotImplementedError
 
-    def render_detail(self, row: R | None) -> str:
+    def render_detail(self, row: R) -> str:
         raise NotImplementedError
 
     def sort_key(self, row: R) -> Any:
@@ -159,9 +221,7 @@ class TablePane(Horizontal, Generic[R]):
 
     def search_text(self, row: R) -> str:
         """Return the text the filter looks in: the plain text of the cells."""
-        return " ".join(
-            v.plain if isinstance(v, Text) else str(v) for v in self.cells(row)
-        )
+        return plain_text(self.cells(row))
 
     def above_table(self) -> ComposeResult:
         """Return the widgets shown above the table; none by default."""
@@ -184,10 +244,22 @@ class TablePane(Horizontal, Generic[R]):
         self._filter = predicate
         self._apply_view()
 
+    def redraw(self) -> None:
+        """Show the rows in store again, for cells that now read differently."""
+        self._apply_view()
+
     def selected_row(self) -> R | None:
         """Return the row under the cursor, or None when the table is empty."""
         key = _cursor_key(self.query_one(f"#{self.table_id}", DataTable))
         return self._rows.get(key) if key is not None else None
+
+    def move_cursor_to(self, key: str) -> None:
+        """Put the cursor on the row of key, as the user would; not if it is hidden."""
+        table = self.query_one(f"#{self.table_id}", DataTable)
+        if key in table.rows:
+            table.move_cursor(row=table.get_row_index(key), animate=False)
+            # Also when the cursor was on that row already: it follows it now.
+            self._cursor_moved = True
 
     def focus_table(self) -> None:
         """Give the table the focus, unless the focus is in the pane already.
@@ -235,14 +307,23 @@ class TablePane(Horizontal, Generic[R]):
 
     # ---- view ----
 
-    def _apply_view(self) -> None:
+    def on_pane_table_resized(self, event: PaneTable.Resized) -> None:
+        event.stop()
+        roomy = event.width >= ROOMY_TABLE_WIDTH
+        if roomy != self.roomy:
+            self.roomy = roomy
+            # The cells change width, so the columns are to be measured again.
+            self._apply_view(rebuild=True)
+
+    def _apply_view(self, rebuild: bool = False) -> None:
+        """Show the rows in store; rebuild also when keys and order are the same."""
         table = self.query_one(f"#{self.table_id}", DataTable)
         cursor_key = _cursor_key(table)
         keep = self._filter
         shown = [(k, r) for k, r in self._rows.items() if keep is None or keep(r)]
         shown.sort(key=lambda item: self.sort_key(item[1]))
         view = dict(shown)
-        if list(view) == [row.key.value for row in table.ordered_rows]:
+        if not rebuild and list(view) == [row.key.value for row in table.ordered_rows]:
             self._update_cells(table, view)
         else:
             self._rebuild(table, view, cursor_key)
@@ -270,9 +351,21 @@ class TablePane(Horizontal, Generic[R]):
         offset = table.scroll_offset
         cursor_was_in_view = _cursor_in_view(table)
         moved = self._cursor_moved
-        table.clear()
+        # A column only grows with its rows, so the columns go as well: new
+        # ones are measured from the rows that are shown now.
+        table.clear(columns=True)
+        for label in self.COLUMNS:
+            table.add_column(label, key=label)
+        columns = table.ordered_columns
         for key, row in view.items():
-            table.add_row(*self.cells(row), key=key)
+            cells = self.cells(row)
+            # The table measures new rows only once it is idle. Painted before
+            # that, as after a resize, it cuts every cell to the width of its
+            # label and goes on showing what it painted. So no column is left
+            # narrower than its cells, not even until then.
+            for column, value in zip(columns, cells):
+                column.content_width = max(column.content_width, _cell_width(value))
+            table.add_row(*cells, key=key)
         # A cursor the user has not moved is on the first row, and stays there.
         if moved and cursor_key in view:
             index = table.get_row_index(cursor_key)
@@ -302,7 +395,15 @@ class TablePane(Horizontal, Generic[R]):
         if empty:
             # With rows in store it is the filter that leaves none to show.
             needle = self.query_one(Input).value if self._rows else None
-            line.update(empty_text(self.rows_label, self._scope, needle))
+            line.update(
+                empty_text(
+                    self.rows_label,
+                    self._scope,
+                    needle,
+                    loading=self.loading_text,
+                    none=self.none_text,
+                )
+            )
         line.display = empty
         # The stylesheet cuts an empty table down to its header, so that the
         # line comes where the first row would be.
@@ -319,6 +420,8 @@ class TablePane(Horizontal, Generic[R]):
         self._render_selected_into_rail(self.selected_row())
 
     def _render_selected_into_rail(self, row: R | None) -> None:
+        if not self.detail_id:
+            return
         try:
             target = self.query_one(f"#{self.detail_content_id}", Static)
         except Exception:  # noqa: BLE001

@@ -19,7 +19,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from databricks.sdk.service.compute import ClusterEvent
-from databricks.sdk.service.jobs import BaseRun
+from databricks.sdk.service.jobs import BaseRun, Run, RunOutput
 
 from bricktop.services.databricks import (
     ALL_PURPOSE_SOURCES,
@@ -30,13 +30,20 @@ from bricktop.services.databricks import (
     to_event_row,
     to_run_row,
 )
+from bricktop.services.run_detail import RunDetail, load_run_detail
 from bricktop.services.runs import MAX_RUNS_SCANNED, RunsResult
+from bricktop.services.text import printable
 
 log = logging.getLogger(__name__)
 
 CLUSTER_PAGE_SIZE = 100
 # A guard against a server that keeps naming a next page.
 MAX_CLUSTER_PAGES = 20
+
+
+def _listed(data: Any, key: str) -> list[Any]:
+    """The list the CLI printed: bare, or in an object under key."""
+    return data if isinstance(data, list) else (data or {}).get(key, [])
 
 
 class CliNotFoundError(RuntimeError):
@@ -116,7 +123,8 @@ class CliDatabricksClient:
     def me(self) -> str:
         if self._me_cache is None:
             data = self._run("current-user", "me")
-            self._me_cache = (data or {}).get("userName") or ""
+            # Compared with creators, which the rows have made printable.
+            self._me_cache = printable((data or {}).get("userName") or "")
         return self._me_cache or ""
 
     def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
@@ -167,7 +175,7 @@ class CliDatabricksClient:
     def _list_typed_cluster_json(self, sources: list[str]) -> list[dict[str, Any]]:
         """Each cluster as `clusters list` prints it, without last_activity_time."""
         data = self._run("clusters", "list", "--cluster-sources", ",".join(sources))
-        return data if isinstance(data, list) else (data or {}).get("clusters", [])
+        return _listed(data, "clusters")
 
     def fetch_active_runs(self) -> RunsResult:
         return RunsResult(*self._scan_runs("--active-only"))
@@ -183,7 +191,7 @@ class CliDatabricksClient:
         # The CLI's --limit caps the whole result; it is not the page size.
         cap = str(MAX_RUNS_SCANNED)
         data = self._run("jobs", "list-runs", *query, "--limit", cap)
-        runs = data if isinstance(data, list) else (data or {}).get("runs", [])
+        runs = _listed(data, "runs")
         scanned = [BaseRun.from_dict(item) for item in runs[:MAX_RUNS_SCANNED]]
         cut_off = len(scanned) == MAX_RUNS_SCANNED
         if cut_off:
@@ -199,13 +207,34 @@ class CliDatabricksClient:
         data = self._run("jobs", "get-run", str(run_id))
         return to_run_row(BaseRun.from_dict(data)) if data else None
 
+    def fetch_run_detail(self, run_id: int) -> RunDetail | None:
+        """One run with its tasks; None when the CLI prints nothing for it."""
+
+        def get_run(run_id: int) -> Run | None:
+            # One page: the first 100 tasks, and a token when there are more.
+            data = self._run("jobs", "get-run", str(run_id))
+            return Run.from_dict(data) if data else None
+
+        def get_output(task_run_id: int) -> RunOutput:
+            data = self._run("jobs", "get-run-output", str(task_run_id))
+            return RunOutput.from_dict(data or {})
+
+        def list_job_runs(job_id: int, limit: int) -> list[BaseRun]:
+            # The CLI's --limit caps the whole result; it is not the page size.
+            data = self._run(
+                "jobs", "list-runs", "--job-id", str(job_id), "--limit", str(limit)
+            )
+            return [BaseRun.from_dict(item) for item in _listed(data, "runs")]
+
+        return load_run_detail(run_id, get_run, get_output, list_job_runs)
+
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20
     ) -> list[ClusterEventRow]:
         data = self._run("clusters", "events", cluster_id, "--limit", str(limit))
-        rows = data if isinstance(data, list) else (data or {}).get("events", [])
         return [
-            to_event_row(ClusterEvent.from_dict(e), cluster_id) for e in rows[:limit]
+            to_event_row(ClusterEvent.from_dict(e), cluster_id)
+            for e in _listed(data, "events")[:limit]
         ]
 
 

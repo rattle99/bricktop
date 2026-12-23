@@ -6,18 +6,21 @@
 
 A Textual TUI system monitor for Databricks. Think `btop` or `k9s`, but for your Databricks workspace.
 
-![bricktop over sample data: the Dashboard, Clusters, Runs and Activity tabs, a failed run with its reason, the scope widening to everyone and a filter on the runs](https://raw.githubusercontent.com/rattle99/bricktop/master/assets/demo.gif)
+![bricktop over sample data: the Now tab with a failed run and an idle cluster, the tasks and stack trace of that run, a cluster with its tags and recent events, the runs as the scope widens to everyone, a watched run and the toast when a run fails](https://raw.githubusercontent.com/rattle99/bricktop/master/assets/demo.gif)
 
 Recorded from `bricktop --demo`, which runs on sample data.
 
 ## Features
 
-- Dashboard with longest-running clusters, active runs, and a merged activity feed.
-- Clusters tab: your all-purpose clusters with state, uptime, workers, and idle time.
+- Now tab: what needs attention (runs that failed in the last 24 hours and idle clusters with auto-stop off), what is running, and the recent activity.
+- Clusters tab: your all-purpose clusters with state, uptime, workers, and idle time; the detail panel adds the tags of the selected cluster and its five most recent events.
 - Runs tab: your runs started in the last 3 days by default, plus anything still active, with state, start time, and duration.
+- Run detail: press `Enter` on a run for its tasks and their states, the error and stack trace of a failed task, its parameters and the last runs of the same job.
 - Activity tab: live merged feed of cluster events and run state transitions.
 - The default view is your own clusters and runs. Press `m` to widen it to tagged work or to everyone's.
 - Work launched by a script, CI or a coding agent can be watched as its own scope. See [Using with coding agents](#using-with-coding-agents).
+- `bricktop status` prints one line of running, failed and idle work for a tmux or shell status bar, or JSON for scripts. See [Status line](#status-line).
+- Notifications: a toast and the terminal bell when a run of yours fails or a cluster of yours sits idle, and a command of your own if you set one. See [Notifications](#notifications).
 - Interactive refresh control. Press `+` and `-` to tune the polling interval.
 - Reads `~/.databrickscfg` transparently if you already use the Databricks CLI.
 
@@ -92,12 +95,14 @@ a profile.
 | `f` | Freeze / unfreeze polling |
 | `+` / `-` | Adjust refresh interval (2 to 60s) |
 | `r` | Force refresh now / retry a failed setup |
+| `Enter` | Show the detail of the selected run; on a cluster of the Now tab, go to it on the Clusters tab |
 | `o` | Open the selected cluster or run in the browser |
 | `y` | Copy link to the page of the selected cluster or run |
+| `w` | Watch the selected run, or stop watching it: you are told once when it ends |
 | `/` | Filter the Clusters or Runs table by text or id; Enter keeps the filter, Esc clears it |
 | `m` | Cycle the scope: mine, tagged, everyone |
 | `t` | Cycle theme |
-| `1` `2` `3` `4` | Jump to Dashboard, Clusters, Runs, Activity |
+| `1` `2` `3` `4` | Jump to Now, Clusters, Runs, Activity |
 | `q` | Quit |
 
 ## Scope
@@ -162,12 +167,91 @@ principal instead, and no naming rule is needed.
 Keep bricktop in a pane beside the agent and press `m` until the header shows
 `scope: tagged`. Below 100 columns the detail panel moves under the table and
 the stat cards shrink; below 24 rows both are hidden. A failed run shows its
-reason next to the state and the full message in the detail panel. A queued
-or waiting run shows why it waits. A cluster's idle time shows against its
-auto-stop, in red once past it, or after 30 minutes with auto-stop off. Press
-`y` to copy the link of the selected run and give it to the agent.
+reason and the full message in the detail panel at any width, and the Now tab
+lists each failure with its reason at any width. Press `Enter` on the run to
+see the error and stack trace of the task that failed. On a wide terminal, from
+about 175 columns, the reason is next to the state as well. A queued or
+waiting run shows why it waits in the same places. A cluster's idle time
+shows against its auto-stop, in red when the cluster has auto-stop off and has
+reported no activity for 30 minutes. The idle time is the one the workspace
+reports, and shows as `-` when it reports none since the cluster last started.
+Press `y` to copy the link of the selected run and give it to the agent.
+When one of the agent's runs fails, bricktop tells you with a toast and the
+terminal bell (see [Notifications](#notifications)).
+
+A script or an agent can read the same summary without the interface, with
+`bricktop status --json --scope tagged`. Each failed run comes with its id,
+name, reason and link, so it can be followed up without a search.
 
 To try the `tagged` scope on sample data, run `bricktop --demo` and press `m`.
+
+## Status line
+
+`bricktop status` prints one line, such as `2 running, 1 failed, 1 idle, 3 up`,
+and exits:
+
+- running: runs in scope that are active now.
+- failed: runs in scope that failed in the last 24 hours.
+- idle: running clusters that have auto-stop off and have reported no
+  activity for 30 minutes.
+- up: running clusters.
+
+It counts the scope saved in `config.toml` unless `--scope` names another, and
+it looks at runs started in the last 24 hours. In tmux:
+
+```
+set -g status-interval 30
+set -g status-right "#(bricktop status)"
+```
+
+When it cannot answer within 10 seconds, or at all, it prints `bricktop ?`, or
+with `--json` a JSON object with one key, `error`, and exits with a non-zero
+code. `bricktop status --json` prints the counts with the failed runs, idle
+clusters and active runs for scripts. To see it on sample data, run
+`bricktop --demo status`.
+
+## Notifications
+
+While it runs, bricktop tells you when something of yours needs you:
+
+- a run that fails,
+- a cluster that has auto-stop off and has reported no activity for 30
+  minutes.
+
+This goes for your own work and for tagged work (see [Scope](#scope)). What
+had already failed or was already idle when bricktop started is not
+announced.
+
+To follow one run, press `w` on it on the Now or Runs tab or in its detail;
+any run can be watched, whoever started it. When it ends you are told once,
+with its result. Press `w` again to stop watching. Watches last until
+bricktop quits, and at most 20 runs are watched at once. A watched run that
+bricktop cannot read three times in a row is dropped, with a notification.
+
+A notification is a toast in bricktop and the terminal bell, which a
+terminal or tmux can turn into a visual flag or mute.
+
+To pass it on to the desktop as well, set the `notify_command` key in the
+`[ui]` section of `config.toml` to a command of your own. On Linux:
+
+```toml
+[ui]
+notify_command = "notify-send bricktop"
+```
+
+On macOS, if `terminal-notifier` is installed:
+
+```toml
+[ui]
+notify_command = "terminal-notifier -title bricktop -message"
+```
+
+bricktop runs the command once for each notification and passes the
+message, such as `Run failed: nightly-etl: RUN_EXECUTION_ERROR`, as one last
+argument. No shell is involved: the setting is split into arguments once,
+and nothing in the name of a run or cluster is ever executed. bricktop reads
+the key at start. The command is given 10 seconds and runs without the
+`DATABRICKS_*` variables, and a command that fails is reported once.
 
 ## Run window
 
@@ -233,6 +317,8 @@ bricktop                                # launches TUI (auto-fallback by default
 bricktop configure                      # opens the config modal in a one-shot run
 bricktop doctor                         # prints resolved paths and connectivity
 bricktop doctor --profile staging       # options also work after the subcommand
+bricktop status                         # one line for a status bar, then exits
+bricktop status --json                  # the same summary as JSON for scripts
 bricktop --debug                        # enables debug logging
 bricktop --reset-config                 # deletes config.toml and relaunches
 bricktop --demo                         # sample data, no workspace or credentials
