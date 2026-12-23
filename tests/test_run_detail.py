@@ -1,4 +1,7 @@
-"""Tests for the loader of a run's detail: tasks, parameters, errors, history."""
+"""Tests for the loader of a run's detail: tasks, parameters, errors, history.
+
+And for the details the app keeps to show again.
+"""
 
 from __future__ import annotations
 
@@ -12,10 +15,11 @@ from bricktop.services.databricks import to_run_row
 from bricktop.services.run_detail import (
     HISTORY_RUNS,
     MAX_TRACE_CHARS,
+    KeptDetails,
     RunDetail,
     load_run_detail,
 )
-from tests.helpers import CLEAR
+from tests.helpers import CLEAR, run_row
 
 FAILED = {"life_cycle_state": "TERMINATED", "result_state": "FAILED"}
 OF_JOB = {"run_type": "JOB_RUN", "job_id": 42}
@@ -332,3 +336,21 @@ def test_run_that_does_not_exist_gives_none_and_asks_nothing_else():
 
 def test_page_token_left_on_the_run_says_its_tasks_were_cut():
     assert _detail({"tasks": [], "next_page_token": "more"}).tasks_cut
+
+
+def test_kept_details_are_the_latest_twenty_of_runs_that_had_ended():
+    def ended(run_id: int) -> RunDetail:
+        return RunDetail(run_row(run_id, "TERMINATED", "SUCCESS"), [], [], [])
+
+    kept = KeptDetails()
+    for run_id in range(20):
+        kept.keep(run_id, ended(run_id))
+    # Read, run 0 stays the oldest; kept again, run 1 is the latest.
+    assert kept.get(0) is not None
+    kept.keep(1, ended(1))
+    kept.keep(20, ended(20))
+    kept.keep(21, ended(21))
+    # A run that is active again, after a repair, is no longer kept.
+    kept.keep(3, RunDetail(run_row(3), [], [], []))
+    held = [run_id for run_id in range(22) if kept.get(run_id) is not None]
+    assert held == [1, *range(4, 22)]

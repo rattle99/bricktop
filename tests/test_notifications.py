@@ -13,9 +13,10 @@ import pytest
 from textual.pilot import Pilot
 from textual.widgets import DataTable
 
-from bricktop import app as app_module
+from bricktop import notify_command as notify_module
 from bricktop.app import BricktopApp
 from bricktop.notices import GONE, MAX_WATCHED, RUN_ENDED, RUN_FAILED, WATCH_DROPPED
+from bricktop.notify_command import NOTIFY_COMMAND_SECONDS, run_command
 from bricktop.services.databricks import RunRow
 from bricktop.widgets.now_pane import RunningPane
 from bricktop.widgets.runs_pane import RunsPane
@@ -49,7 +50,7 @@ def bells(monkeypatch) -> list[None]:
 
 
 class FakeRun:
-    """Stands in for subprocess.run where the app module calls it, nowhere else.
+    """Stands in for subprocess.run where notify_command calls it, nowhere else.
 
     Each call is kept. outcome is the exit code of the command, or the
     exception that running it raises.
@@ -59,7 +60,7 @@ class FakeRun:
         self.outcome: int | Exception = 0
         self.calls: list[tuple[list[str], dict[str, Any]]] = []
         names = {**vars(subprocess), "run": self}
-        monkeypatch.setattr(app_module, "subprocess", SimpleNamespace(**names))
+        monkeypatch.setattr(notify_module, "subprocess", SimpleNamespace(**names))
 
     def __call__(self, argv: list[str], **options: Any) -> subprocess.CompletedProcess:
         self.calls.append((argv, options))
@@ -159,9 +160,8 @@ async def test_fetch_for_the_scope_before_a_change_is_neither_shown_nor_told():
 
 @pytest.mark.asyncio
 async def test_notify_command_gets_the_message_as_its_last_argument_and_no_shell(
-    monkeypatch, commands
+    commands,
 ):
-    monkeypatch.setenv("DATABRICKS_TOKEN", TOKEN)
     # Plain text to the command and to the toast alike.
     name = '$(reboot); "x" [/]'
     run = run_row(1, run_name=name)
@@ -174,17 +174,40 @@ async def test_notify_command_gets_the_message_as_its_last_argument_and_no_shell
     assert argv[:-1] == ["notify-send", "-a", "brick top"]
     assert argv[-1].startswith(RUN_FAILED) and name in argv[-1]
     assert not options.get("shell")
+
+
+@pytest.mark.parametrize(
+    ("outcome", "reason"),
+    [
+        (0, ""),
+        (FileNotFoundError(2, "No such file or directory"), "No such file"),
+        # A time other than the limit's own, which the reason must name.
+        (subprocess.TimeoutExpired("notify-send", 99), str(NOTIFY_COMMAND_SECONDS)),
+        (3, "3"),
+    ],
+)
+def test_notify_command_runs_without_databricks_variables_and_says_why_it_failed(
+    monkeypatch, commands, outcome, reason
+):
+    monkeypatch.setenv("DATABRICKS_TOKEN", TOKEN)
+    monkeypatch.setenv("BRICKTOP_TEST_KEPT", "kept")
+    commands.outcome = outcome
+
+    said = run_command(["notify-send", "hello"])
+
+    assert reason in said and "99" not in said and bool(said) is bool(reason)
+    ((_, options),) = commands.calls
     env = options["env"]
-    assert env and not any(key.startswith("DATABRICKS_") for key in env)
+    assert env["BRICKTOP_TEST_KEPT"] == "kept"
+    assert not any(key.startswith("DATABRICKS_") for key in env)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("command", "outcome", "started"),
     [
+        # The kinds of failure and their reasons are pinned on run_command.
         ("notify-send", FileNotFoundError(2, "No such file or directory"), 2),
-        ("notify-send", subprocess.TimeoutExpired("notify-send", 10), 2),
-        ("notify-send", 3, 2),
         # An unclosed quote: said when the app starts, and nothing is run.
         ("notify-send 'bricktop", 0, 0),
     ],

@@ -3,9 +3,9 @@
 The Jobs API cannot filter runs by user, so a client reads two bounded lists,
 the active runs and the runs started inside a time window, whoever created
 them, each as a RunsResult. Finished runs do not change, so the caller scans
-the window less often than it reads the active runs. combine_runs joins the
-scan it holds with a newer list of the active runs, and the caller keeps the
-rows it wants to show.
+the window less often than it reads the active runs, and WindowScan holds the
+scan in between. combine_runs joins the scan held with a newer list of the
+active runs, and the caller keeps the rows it wants to show.
 
 A run that started before the window is in neither list once it finishes, and
 a run that finished after the scan is left out of the combined rows.
@@ -28,6 +28,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from bricktop.services.text import short_error
+
 if TYPE_CHECKING:
     from bricktop.services.databricks import RunRow
 
@@ -35,6 +37,12 @@ log = logging.getLogger(__name__)
 
 # The window of the default config, for a caller without a setting of its own.
 DEFAULT_RUN_WINDOW_MS = 72 * 60 * 60 * 1000
+
+# How long a scan of the run window is held. Finished runs do not change, so
+# only the active runs are read on every tick. Known and accepted: a run that
+# starts and finishes between two ticks is on no list until the next scan, so
+# it shows up to this much later.
+WINDOW_RESCAN_SECONDS = 60
 
 # Per query. A busy workspace can start more runs than this inside the window,
 # and reading them all on a refresh tick is what the cap is there to stop.
@@ -96,6 +104,87 @@ def combine_runs(window: RunsResult, active: RunsResult) -> RunsResult:
         ]
     truncated = window.truncated or active.truncated
     return RunsResult(merge_runs(rows, active.rows), truncated)
+
+
+class WindowScan:
+    """The latest scan of the run window, shared by the workers that fetch runs.
+
+    A scan is held for hold_seconds by clock, from when it began.
+    """
+
+    def __init__(self, hold_seconds: float, clock: Callable[[], float]) -> None:
+        self._hold_seconds = hold_seconds
+        self._clock = clock
+        # The latest scan, None before the first, when by the clock it began,
+        # and how many scans are in flight. The runs workers share the three
+        # and can overlap, hence the lock.
+        self._scan: RunsResult | None = None
+        self._at = 0.0
+        self._scans = 0
+        self._lock = threading.Lock()
+
+    def get(self, scan: Callable[[], RunsResult], rescan: bool) -> RunsResult | None:
+        """The scan that is held, or a new one from scan when it is due.
+
+        For worker threads. A scan is due when none is held or the one held is
+        older than hold_seconds, and starts unless another is in flight;
+        rescan starts one regardless. None means that no scan is held yet and
+        the one in flight is another worker's.
+        """
+        began = self._clock()
+        with self._lock:
+            held = self._scan
+            due = held is None or began - self._at > self._hold_seconds
+            if not rescan and (self._scans or not due):
+                return held
+            self._scans += 1
+        try:
+            result = scan()
+        except BaseException:
+            with self._lock:
+                self._scans -= 1
+            raise
+        with self._lock:
+            self._scans -= 1
+            # A thread worker cannot be cancelled, so one that began later
+            # may have stored its scan by now. The later scan is kept.
+            if self._scan is None or self._at <= began:
+                self._scan, self._at = result, began
+        return result
+
+
+@dataclass(frozen=True)
+class RunLookups:
+    """What looking runs up by id brought.
+
+    found holds the rows read, gone the ids of the runs the workspace no
+    longer has, and unreadable the ids of those whose lookup raised, each
+    with the reason, trimmed by short_error.
+    """
+
+    found: list[RunRow]
+    gone: list[int]
+    unreadable: dict[int, str]
+
+
+def look_up_runs(
+    run_ids: Iterable[int], fetch_one: Callable[[int], RunRow | None]
+) -> RunLookups:
+    """Ask fetch_one for each of run_ids in turn; a lookup that raises is noted."""
+    found: list[RunRow] = []
+    gone: list[int] = []
+    unreadable: dict[int, str] = {}
+    for run_id in run_ids:
+        try:
+            row = fetch_one(run_id)
+        except Exception as exc:  # noqa: BLE001
+            unreadable[run_id] = short_error(exc)
+            continue
+        if row is None:
+            gone.append(run_id)
+        else:
+            found.append(row)
+    return RunLookups(found, gone, unreadable)
 
 
 class RunTracker:

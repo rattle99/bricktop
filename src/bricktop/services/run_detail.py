@@ -43,6 +43,9 @@ MAX_TRACE_CHARS = 20_000
 
 HISTORY_RUNS = 10
 
+# How many details of runs that have ended are kept, to show again at once.
+DETAILS_KEPT = 20
+
 
 @dataclass(frozen=True)
 class TaskRow(RunLike):
@@ -83,6 +86,27 @@ class RunDetail:
     parameters: list[tuple[str, str]]
     history: list[RunRow]
     tasks_cut: bool = False
+
+
+class KeptDetails:
+    """The details of the latest DETAILS_KEPT runs that had ended when loaded."""
+
+    def __init__(self) -> None:
+        # By run id, oldest first.
+        self._details: dict[int, RunDetail] = {}
+
+    def get(self, run_id: int) -> RunDetail | None:
+        return self._details.get(run_id)
+
+    def keep(self, run_id: int, detail: RunDetail) -> None:
+        """Keep detail as the latest of run_id, if its run had ended."""
+        # Taken out first: the latest goes last, and a run that is active
+        # again, after a repair, is not kept as it ended.
+        self._details.pop(run_id, None)
+        if not detail.run.is_active:
+            self._details[run_id] = detail
+            if len(self._details) > DETAILS_KEPT:
+                del self._details[next(iter(self._details))]
 
 
 def _sql_code(task: SqlTask) -> str:

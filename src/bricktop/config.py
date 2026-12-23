@@ -64,6 +64,11 @@ class UiCfg:
     # A command of the user's own that is handed each notice; empty for none.
     notify_command: str = ""
 
+    @property
+    def run_window_ms(self) -> int:
+        """run_window_hours in milliseconds."""
+        return self.run_window_hours * 60 * 60 * 1000
+
 
 @dataclass
 class Config:

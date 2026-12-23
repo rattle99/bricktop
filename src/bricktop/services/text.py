@@ -43,6 +43,17 @@ def printable(text: str) -> str:
     return shown if removed else text
 
 
+def short_error(exc: BaseException) -> str:
+    """Trim a long SDK exception to the first sentence for the UI banner."""
+    # An API error can quote workspace text, such as a name.
+    text = printable(str(exc)).strip().replace("\n", " ")
+    # SDK errors often append a Config dump after the first sentence.
+    cut = text.find(". ")
+    if 0 < cut < 200:
+        return text[:cut].strip()
+    return text[:240]
+
+
 def _printable_value(value: Any) -> Any:
     """A str made printable, or a tuple with its strings made so; else value."""
     if isinstance(value, str):

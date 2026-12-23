@@ -15,16 +15,12 @@ import pytest_asyncio
 from textual.widgets import DataTable, Input, RichLog, Static, Tab, TabbedContent
 
 from bricktop import paths
-from bricktop.app import (
-    EVENTS_HOLD_SECONDS,
-    WINDOW_RESCAN_SECONDS,
-    BricktopApp,
-    _PromptApp,
-)
+from bricktop.app import PANEL_EVENTS_HOLD_SECONDS, BricktopApp
+from bricktop.screens.config import _PromptApp
 from bricktop.screens.help import HELP_BODY
 from bricktop.services.databricks import ClusterEventRow
 from bricktop.services.demo import DEMO_HOST, TAG_PREFIX, TAG_USER, DemoClient
-from bricktop.services.runs import RunsResult
+from bricktop.services.runs import WINDOW_RESCAN_SECONDS, RunsResult
 from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.header_bar import HeaderBar, host_forms
 from bricktop.widgets.runs_pane import RunsPane
@@ -692,7 +688,7 @@ def _cluster_panel(app: BricktopApp) -> str:
 async def test_events_of_the_cluster_under_the_cursor_are_read_once_it_rests(
     monkeypatch,
 ):
-    monkeypatch.setattr("bricktop.app.EVENTS_DEBOUNCE_SECONDS", 0.1)
+    monkeypatch.setattr("bricktop.app.PANEL_EVENTS_DEBOUNCE_SECONDS", 0.1)
     names = ("alpha", "beta", "gamma")
     client = StubClient([cluster_row(f"c-{n}", m) for n, m in enumerate(names)], [])
     client.events = [ClusterEventRow(now_ms(), "RESIZING", "workers 2->4", "")]
@@ -709,20 +705,20 @@ async def test_events_of_the_cluster_under_the_cursor_are_read_once_it_rests(
         assert "RESIZING workers 2->4" in _cluster_panel(app)
         # Over a row on the way: only the row the cursor rests on is read. The
         # wait is longer than the pilot's spacing between two keys can be.
-        monkeypatch.setattr("bricktop.app.EVENTS_DEBOUNCE_SECONDS", 0.5)
+        monkeypatch.setattr("bricktop.app.PANEL_EVENTS_DEBOUNCE_SECONDS", 0.5)
         await pilot.press("down", "down")
         await eventually(lambda: len(client.event_requests) == 2)
         await settled(app)
         assert client.event_requests == ["c-0", "c-2"]
-        monkeypatch.setattr("bricktop.app.EVENTS_DEBOUNCE_SECONDS", 0.1)
+        monkeypatch.setattr("bricktop.app.PANEL_EVENTS_DEBOUNCE_SECONDS", 0.1)
         # Back within the hold, the events held are shown with no request.
         await pilot.press("ctrl+home")
-        await pilot.pause(0.2)
+        await pilot.pause()
         assert client.event_requests == ["c-0", "c-2"]
         assert "RESIZING workers 2->4" in _cluster_panel(app)
 
         # Held longer than that, a tick reads them again; r reads at once.
-        clock.now += EVENTS_HOLD_SECONDS + 1
+        clock.now += PANEL_EVENTS_HOLD_SECONDS + 1
         app._tick()
         await settled(app)
         assert client.event_requests == ["c-0", "c-2", "c-0"]

@@ -3,42 +3,37 @@
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import functools
 import json
 import logging
 import os
 import sys
-import threading
-import time
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 from bricktop import __version__
 from bricktop import config as cfg
 from bricktop import logging_setup, paths
-from bricktop.app import ONE_HOUR_MS, prompt_for_config, run
+from bricktop.app import run
 from bricktop.scope import SCOPES, Scope
+from bricktop.screens.config import prompt_for_config
 from bricktop.services.cli import is_cli_available
 from bricktop.services.demo import DEMO_HOST, TAG_PREFIX, TAG_USER, DemoClient
 from bricktop.services.factory import ClientSpec, build_client, sign_in_command
 from bricktop.services.protocol import Client
-from bricktop.services.runs import combine_runs
-from bricktop.services.text import printable
-from bricktop.summary import FAILED_WINDOW_MS, as_json, one_line, summarize
+from bricktop.status import (
+    STATUS_TIMEOUT_SECONDS,
+    StatusError,
+    in_time,
+    one_line_reason,
+    status_answer,
+)
+from bricktop.summary import FAILED_WINDOW_MS, as_json, one_line
 
 log = logging.getLogger(__name__)
 
 _INVALID_TOML = (tomllib.TOMLDecodeError, UnicodeDecodeError)
-
-# How long `status` waits for the workspace. A status bar would rather show a
-# placeholder than hang.
-STATUS_TIMEOUT_SECONDS = 10
-
-# One line in a status bar or a script's log, never a traceback.
-_MAX_REASON = 200
 
 # Where the cfg file and the CLI are found is no credential: these stay in the
 # environment whichever source the credentials come from.
@@ -286,22 +281,8 @@ def _run_doctor(args: argparse.Namespace) -> int:
         return 2
 
 
-class _StatusError(Exception):
-    """Why status has no answer; code 1 for a local cause, 2 for the workspace."""
-
-    def __init__(self, reason: str, code: int) -> None:
-        super().__init__(reason)
-        self.code = code
-
-
-def _one_line_reason(reason: str) -> str:
-    # An API error can quote workspace text, such as a name.
-    line = " ".join(printable(reason).split())
-    return line if len(line) <= _MAX_REASON else line[: _MAX_REASON - 3] + "..."
-
-
-def _status_failed(args: argparse.Namespace, exc: _StatusError) -> int:
-    reason = _one_line_reason(str(exc))
+def _status_failed(args: argparse.Namespace, exc: StatusError) -> int:
+    reason = one_line_reason(str(exc))
     log.warning("status: %s", reason)
     print(json.dumps({"error": reason}, indent=2) if args.json else "bricktop ?")
     print(f"bricktop: {reason}", file=sys.stderr)
@@ -313,11 +294,11 @@ def _status_credentials(args: argparse.Namespace) -> cfg.Resolved:
     try:
         resolved = _resolve(args)
     except _INVALID_TOML as exc:
-        raise _StatusError(_invalid_config_reason(args, exc), 1) from exc
+        raise StatusError(_invalid_config_reason(args, exc), 1) from exc
     if not resolved.config:
         if args.profile is not None:
-            raise _StatusError(resolved.source, 1)
-        raise _StatusError("no usable credentials, run `bricktop configure`", 1)
+            raise StatusError(resolved.source, 1)
+        raise StatusError("no usable credentials, run `bricktop configure`", 1)
     return resolved
 
 
@@ -325,64 +306,10 @@ def _status_scope(args: argparse.Namespace, ui: cfg.UiCfg) -> Scope:
     """The scope asked for, else the saved one; me is filled in once known."""
     name = args.scope or ui.scope
     if name == "tagged" and not (ui.tag_prefix or ui.tag_user):
-        raise _StatusError(
+        raise StatusError(
             "scope tagged needs tag_prefix or tag_user in config.toml", 1
         )
     return Scope(name, "", ui.tag_prefix, ui.tag_user)
-
-
-def _status_answer(
-    factory: Callable[[], Client], scope: Scope, window_ms: int, host: str
-) -> tuple[Any, ...]:
-    """For the worker thread: what the workspace holds in scope, summarized.
-
-    Returns the summary, the host, the user, the truncated flag and the time.
-    """
-    try:
-        client = factory()
-    except Exception as exc:  # noqa: BLE001
-        raise _StatusError(f"client setup failed: {exc}", 2) from exc
-    try:
-        me = client.me()
-        clusters = client.fetch_all_purpose_clusters()
-        # The window first: combine_runs needs the active runs to be the
-        # later of the two.
-        window = client.fetch_recent_runs(window_ms)
-        runs = combine_runs(window, client.fetch_active_runs())
-    except Exception as exc:  # noqa: BLE001
-        raise _StatusError(f"request failed: {exc}", 2) from exc
-    scope = dataclasses.replace(scope, me=me)
-    now_ms = int(time.time() * 1000)
-    summary = summarize(
-        [c for c in clusters if scope.matches_cluster(c)],
-        [r for r in runs.rows if scope.matches_run(r)],
-        now_ms,
-    )
-    return summary, client.host or host, me, runs.truncated, now_ms
-
-
-def _in_time(task: Callable[[], Any]) -> Any:
-    """task's result, or a _StatusError once STATUS_TIMEOUT_SECONDS have passed.
-
-    task runs in a daemon thread: a request that hangs cannot be cancelled,
-    and that thread does not hold the process at exit.
-    """
-    outcome: dict[str, Any] = {}
-
-    def work() -> None:
-        try:
-            outcome["result"] = task()
-        except BaseException as exc:  # noqa: BLE001
-            outcome["error"] = exc
-
-    thread = threading.Thread(target=work, name="bricktop-status", daemon=True)
-    thread.start()
-    thread.join(STATUS_TIMEOUT_SECONDS)
-    if thread.is_alive():
-        raise _StatusError(f"timed out after {STATUS_TIMEOUT_SECONDS:g}s", 2)
-    if "error" in outcome:
-        raise outcome["error"]
-    return outcome["result"]
 
 
 def _run_status(args: argparse.Namespace) -> int:
@@ -402,26 +329,27 @@ def _run_status(args: argparse.Namespace) -> int:
         # failure counts. A run that started before that and failed within
         # it counts on the Now tab but is missed here: the price of a fast
         # scan.
-        window_ms = min(config.ui.run_window_hours * ONE_HOUR_MS, FAILED_WINDOW_MS)
-        summary, host, user, truncated, now_ms = _in_time(
+        window_ms = min(config.ui.run_window_ms, FAILED_WINDOW_MS)
+        answer = in_time(
             functools.partial(
-                _status_answer, factory, scope, window_ms, config.workspace.host
-            )
+                status_answer, factory, scope, window_ms, config.workspace.host
+            ),
+            STATUS_TIMEOUT_SECONDS,
         )
-    except _StatusError as exc:
+    except StatusError as exc:
         return _status_failed(args, exc)
     if args.json:
-        answer = as_json(
-            summary,
-            host=host,
-            user=user,
+        data = as_json(
+            answer.summary,
+            host=answer.host,
+            user=answer.user,
             scope=scope.name,
-            truncated=truncated,
-            now_ms=now_ms,
+            truncated=answer.truncated,
+            now_ms=answer.now_ms,
         )
-        print(json.dumps(answer, indent=2))
+        print(json.dumps(data, indent=2))
     else:
-        print(one_line(summary))
+        print(one_line(answer.summary))
     return 0
 
 

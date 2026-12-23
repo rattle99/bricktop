@@ -14,6 +14,9 @@ PURE_MODULES = (
     "bricktop.links",
     "bricktop.services.text",
     "bricktop.services.demo",
+    "bricktop.notify_command",
+    "bricktop.status",
+    "bricktop.services.events",
 )
 
 # Imports the modules it is given in turn, and prints the first one after

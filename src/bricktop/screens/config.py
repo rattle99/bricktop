@@ -1,8 +1,11 @@
-"""Setup modal for the workspace URL and an optional Personal Access Token."""
+"""Setup modal for the workspace URL and an optional Personal Access Token.
+
+prompt_for_config shows it on its own, before or without the main app.
+"""
 
 from __future__ import annotations
 
-from textual.app import ComposeResult
+from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Static
@@ -80,3 +83,28 @@ class ConfigScreen(ModalScreen[dict | None]):
             host_input.focus()
             return
         self.dismiss({"host": host, "token": token})
+
+
+class _PromptApp(App[dict | None]):
+    """One-shot app whose only job is the ConfigScreen; exits with its answer."""
+
+    # Textual finds it next to this file, and the stylesheet is one level up.
+    CSS_PATH = "../bricktop.tcss"
+
+    def __init__(self, initial_host: str = "", initial_token: str = "") -> None:
+        super().__init__()
+        self._initial_host = initial_host
+        self._initial_token = initial_token
+
+    def on_mount(self) -> None:
+        self.push_screen(
+            ConfigScreen(
+                initial_host=self._initial_host, initial_token=self._initial_token
+            ),
+            self.exit,
+        )
+
+
+def prompt_for_config(initial_host: str = "", initial_token: str = "") -> dict | None:
+    """Run the setup dialog on its own; None when it was cancelled."""
+    return _PromptApp(initial_host, initial_token).run()

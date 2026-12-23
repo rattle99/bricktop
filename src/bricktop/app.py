@@ -6,10 +6,7 @@ import asyncio
 import dataclasses
 import logging
 import os
-import shlex
-import subprocess
 import sys
-import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -34,16 +31,26 @@ from bricktop.activity import (
     run_labels,
 )
 from bricktop.notices import MAX_WATCHED, Notice, NoticeTracker
+from bricktop.notify_command import run_command, split_command
 from bricktop.scope import Scope, next_scope
-from bricktop.screens.config import ConfigScreen
 from bricktop.screens.help import HelpScreen
 from bricktop.screens.run_detail import RunDetailScreen
 from bricktop.services.cli import is_cli_available
 from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
+from bricktop.services.events import HeldEvents
 from bricktop.services.protocol import Client
-from bricktop.services.run_detail import RunDetail
-from bricktop.services.runs import RunsResult, RunTracker, combine_runs, merge_runs
-from bricktop.services.text import printable
+from bricktop.services.run_detail import KeptDetails, RunDetail
+from bricktop.services.runs import (
+    WINDOW_RESCAN_SECONDS,
+    RunLookups,
+    RunsResult,
+    RunTracker,
+    WindowScan,
+    combine_runs,
+    look_up_runs,
+    merge_runs,
+)
+from bricktop.services.text import short_error
 from bricktop.summary import Summary, summarize
 from bricktop.widgets.activity_pane import ActivityPane
 from bricktop.widgets.clusters_pane import RECENT_EVENTS, ClustersPane
@@ -56,29 +63,16 @@ from bricktop.widgets.table_pane import TablePane
 
 log = logging.getLogger(__name__)
 
-ONE_HOUR_MS = 60 * 60 * 1000
-
-# How long a scan of the run window is held. Finished runs do not change, so
-# only the active runs are read on every tick. Known and accepted: a run that
-# starts and finishes between two ticks is on no list until the next scan, so
-# it shows up to this much later.
-WINDOW_RESCAN_SECONDS = 60
-
 # How long the cursor of the Clusters table rests on a cluster before its
-# events are read, so that moving over several rows reads the last one only.
-EVENTS_DEBOUNCE_SECONDS = 0.3
+# events are read for the panel, so that moving over several rows reads the
+# last one only.
+PANEL_EVENTS_DEBOUNCE_SECONDS = 0.3
 
 # How long the events read for a cluster are shown again without a request.
-EVENTS_HOLD_SECONDS = 60
-
-# How many details of runs that have ended are kept, to show again at once.
-DETAILS_KEPT = 20
+PANEL_EVENTS_HOLD_SECONDS = 60
 
 # Why a run has no detail when the client answers None.
 NO_SUCH_RUN = "the workspace has no such run"
-
-# How long the command of the user's own may take over one notice.
-NOTIFY_COMMAND_SECONDS = 10
 
 THEMES = (
     "textual-dark",
@@ -97,17 +91,6 @@ def _is_prod_host(host: str, patterns: list[str]) -> bool:
         return False
     h = host.lower()
     return any(p.lower() in h for p in patterns)
-
-
-def _short_error(exc: BaseException) -> str:
-    """Trim a long SDK exception to the first sentence for the UI banner."""
-    # An API error can quote workspace text, such as a name.
-    text = printable(str(exc)).strip().replace("\n", " ")
-    # SDK errors often append a Config dump after the first sentence.
-    cut = text.find(". ")
-    if 0 < cut < 200:
-        return text[:cut].strip()
-    return text[:240]
 
 
 class BricktopApp(App):
@@ -171,22 +154,18 @@ class BricktopApp(App):
         self._scope = Scope(ui.scope, "", ui.tag_prefix, ui.tag_user)
         # The fetch, each tracker and the Runs tab all go by this one value. It
         # stays the same while the app runs, so a worker may read it.
-        self._run_window_ms = ui.run_window_hours * ONE_HOUR_MS
+        self._run_window_ms = ui.run_window_ms
         self._run_tracker = RunTracker(self._run_window_ms)
         # The latest fetches as they came, whatever the scope; None before the
         # first. A scope change shows them again without waiting for a fetch.
         self._clusters: list[ClusterRow] | None = None
         self._runs: RunsResult | None = None
-        self._clock = clock
-        # The latest scan of the run window, None before the first, when by
-        # the clock it began, and how many scans are in flight. The runs
-        # workers share the three and can overlap, hence the lock.
-        self._window: RunsResult | None = None
-        self._window_at = 0.0
-        self._window_scans = 0
-        self._window_lock = threading.Lock()
+        # The latest scan of the run window. The runs workers share it and can
+        # overlap, and it has a lock of its own, so a worker may use it.
+        self._window_scan = WindowScan(WINDOW_RESCAN_SECONDS, clock)
         # The clusters and the runs in scope as last shown. The Now tab and
-        # the stat cards sum up both; the events fetch goes by the clusters.
+        # the stat cards sum up both; the fetch of feed events goes by the
+        # clusters.
         self._cluster_rows: list[ClusterRow] = []
         self._run_rows: list[RunRow] = []
         self._cluster_differ: StateDiffer[ClusterRow] = StateDiffer(
@@ -195,16 +174,13 @@ class BricktopApp(App):
         self._run_differ: StateDiffer[RunRow] = StateDiffer(
             key=lambda r: str(r.run_id), state=lambda r: r.shown_state
         )
-        # The details of runs that had ended when they were loaded, by run
-        # id, the latest DETAILS_KEPT of them, oldest first.
-        self._details: dict[int, RunDetail] = {}
-        # The events last read for each cluster, with when by the clock that
-        # read began; entries older than EVENTS_HOLD_SECONDS go as others come.
-        self._cluster_events: dict[str, tuple[float, tuple[ClusterEventRow, ...]]] = {}
-        # The cluster whose events are being read, and the wait for the
-        # cursor to rest before a read.
-        self._events_reading: str | None = None
-        self._events_timer: Timer | None = None
+        # The details of runs that had ended when they were loaded.
+        self._details = KeptDetails()
+        # The events of the Clusters panel: those held for each cluster, and
+        # the read under way.
+        self._panel_events = HeldEvents(PANEL_EVENTS_HOLD_SECONDS, clock)
+        # The wait for the cursor to rest before a read of panel events.
+        self._panel_events_timer: Timer | None = None
         # What has been announced. It is fed what a fetch holds, never what
         # is on show, so a change of scope is no news to it.
         self._notices = NoticeTracker()
@@ -282,13 +258,10 @@ class BricktopApp(App):
 
     def _split_notify_command(self) -> None:
         """Split notify_command into its arguments, once for the session."""
-        try:
-            self._notify_argv = shlex.split(self._config.ui.notify_command)
-        except ValueError as exc:
-            # An unclosed quote. No guess is made at what was meant, so no
-            # command runs.
-            log.warning("notify_command ignored: %s", exc)
-            self._toast(f"notify_command ignored: {exc}", "warning")
+        self._notify_argv, ignored = split_command(self._config.ui.notify_command)
+        if ignored:
+            log.warning("notify_command ignored: %s", ignored)
+            self._toast(f"notify_command ignored: {ignored}", "warning")
 
     def _connect(self) -> None:
         """Start building the client, unless an attempt is already in flight."""
@@ -351,10 +324,10 @@ class BricktopApp(App):
                 for r in self._cluster_rows
                 if r.state == "RUNNING"
             ][:10]
-            self._fetch_events_for_running_clusters(running)
-        if self._events_timer is None:
+            self._fetch_feed_events(running)
+        if self._panel_events_timer is None:
             # Not while the cursor is on its way: the wait ends in a read.
-            self._load_cluster_events()
+            self._load_panel_events()
         screen = self._detail_screen()
         if screen is not None and screen.run.is_active:
             # The tasks of the run on show move on as the rows underneath do.
@@ -397,7 +370,7 @@ class BricktopApp(App):
                 raise
 
     def _report_error(self, source: str, exc: BaseException) -> None:
-        self.call_from_thread(self._apply_error, source, _short_error(exc))
+        self.call_from_thread(self._apply_error, source, short_error(exc))
 
     @work(exclusive=True, thread=True, group="connect")
     def _build_client(self) -> None:
@@ -405,7 +378,7 @@ class BricktopApp(App):
             client = self._client_factory(on_transport_change=self._on_transport_change)
         except Exception as exc:  # noqa: BLE001
             log.exception("client setup failed")
-            self._call_from_worker(self._apply_setup_error, _short_error(exc))
+            self._call_from_worker(self._apply_setup_error, short_error(exc))
             return
         self._call_from_worker(self._apply_client, client)
 
@@ -460,7 +433,8 @@ class BricktopApp(App):
         has is looked up by id, and a lookup that raises is handed over with
         its reason.
         """
-        assert self._client is not None
+        client = self._client
+        assert client is not None
         me = self._user_name()
         if me is None:
             return
@@ -468,15 +442,17 @@ class BricktopApp(App):
         try:
             # The window first: combine_runs needs the active runs to be the
             # later of the two.
-            window = self._recent_runs(rescan_window)
+            window = self._window_scan.get(
+                lambda: client.fetch_recent_runs(self._run_window_ms), rescan_window
+            )
             if window is None:
                 # The first scan is still in flight, and the worker that
                 # started it shows the runs once it lands.
                 return
-            result = combine_runs(window, self._client.fetch_active_runs())
+            result = combine_runs(window, client.fetch_active_runs())
             now_ms = int(time.time() * 1000)
             in_scope = [r for r in result.rows if scope.matches_run(r)]
-            rows = tracker.settle(in_scope, self._client.fetch_run, now_ms)
+            rows = tracker.settle(in_scope, client.fetch_run, now_ms)
         except Exception as exc:  # noqa: BLE001
             log.exception("runs fetch failed")
             self._report_error("runs", exc)
@@ -484,61 +460,14 @@ class BricktopApp(App):
         # A watched run that ended can be on neither list: it started before
         # the window, or the scan is not due yet.
         listed = {r.run_id for r in result.rows} | {r.run_id for r in rows}
-        looked_up: list[RunRow] = []
-        gone: list[int] = []
-        unreadable: dict[int, str] = {}
-        for run_id in sorted(watched - listed):
-            try:
-                run = self._client.fetch_run(run_id)
-            except Exception as exc:  # noqa: BLE001
-                # The tracker gives the watch up once this keeps happening.
-                unreadable[run_id] = _short_error(exc)
-                log.warning(
-                    "lookup of watched run %s failed: %s", run_id, unreadable[run_id]
-                )
-                continue
-            if run is None:
-                gone.append(run_id)
-            else:
-                looked_up.append(run)
-        self.call_from_thread(
-            self._apply_runs, result, rows, scope, looked_up, gone, unreadable
-        )
+        lookups = look_up_runs(sorted(watched - listed), client.fetch_run)
+        for run_id, reason in lookups.unreadable.items():
+            # The tracker gives the watch up once this keeps happening.
+            log.warning("lookup of watched run %s failed: %s", run_id, reason)
+        self.call_from_thread(self._apply_runs, result, rows, scope, lookups)
 
-    def _recent_runs(self, rescan: bool) -> RunsResult | None:
-        """The scan of the run window that is held, or a new one when it is due.
-
-        For worker threads. A scan is due when none is held or the one held is
-        older than WINDOW_RESCAN_SECONDS, and starts unless another is in
-        flight; rescan starts one regardless. None means that no scan is held
-        yet and the one in flight is another worker's.
-        """
-        assert self._client is not None
-        began = self._clock()
-        with self._window_lock:
-            held = self._window
-            due = held is None or began - self._window_at > WINDOW_RESCAN_SECONDS
-            if not rescan and (self._window_scans or not due):
-                return held
-            self._window_scans += 1
-        try:
-            scan = self._client.fetch_recent_runs(self._run_window_ms)
-        except BaseException:
-            with self._window_lock:
-                self._window_scans -= 1
-            raise
-        with self._window_lock:
-            self._window_scans -= 1
-            # A thread worker cannot be cancelled, so one that began later
-            # may have stored its scan by now. The later scan is kept.
-            if self._window is None or self._window_at <= began:
-                self._window, self._window_at = scan, began
-        return scan
-
-    @work(exclusive=True, thread=True, group="events")
-    def _fetch_events_for_running_clusters(
-        self, running: list[tuple[str, str]]
-    ) -> None:
+    @work(exclusive=True, thread=True, group="feed-events")
+    def _fetch_feed_events(self, running: list[tuple[str, str]]) -> None:
         """Fetch the events of each (cluster id, feed label) pair in running."""
         assert self._client is not None
         events: list[ActivityEvent] = []
@@ -558,10 +487,10 @@ class BricktopApp(App):
                     )
                 )
         if events:
-            self.call_from_thread(self._apply_events, events)
+            self.call_from_thread(self._apply_feed_events, events)
 
-    @work(exclusive=True, thread=True, group="cluster-events")
-    def _fetch_cluster_events(self, cluster_id: str, began: float) -> None:
+    @work(exclusive=True, thread=True, group="panel-events")
+    def _fetch_panel_events(self, cluster_id: str, began: float) -> None:
         """Read the latest events of one cluster; a failure is told as None."""
         assert self._client is not None
         events: tuple[ClusterEventRow, ...] | None = None
@@ -572,7 +501,7 @@ class BricktopApp(App):
         except Exception:  # noqa: BLE001
             # Like the events of the Activity feed: no banner and no toast.
             log.exception("events fetch of cluster %s failed", cluster_id)
-        self.call_from_thread(self._apply_cluster_events, cluster_id, events, began)
+        self.call_from_thread(self._apply_panel_events, cluster_id, events, began)
 
     @work(exclusive=True, thread=True, group="detail")
     def _fetch_run_detail(self, run_id: int) -> None:
@@ -584,36 +513,14 @@ class BricktopApp(App):
             detail = self._client.fetch_run_detail(run_id)
         except Exception as exc:  # noqa: BLE001
             log.exception("run detail fetch failed")
-            reason = _short_error(exc)
+            reason = short_error(exc)
         self.call_from_thread(self._apply_run_detail, run_id, detail, reason)
 
     # Not exclusive: the command of one notice must not cancel another's.
     @work(thread=True, group="notify")
     def _run_notify_command(self, argv: list[str]) -> None:
         """Run the user's command for one notice; a failure is told, not raised."""
-        # The process may hold a token in a DATABRICKS_* variable, and the
-        # command has no use for one.
-        env = {
-            name: value
-            for name, value in os.environ.items()
-            if not name.startswith("DATABRICKS_")
-        }
-        try:
-            done = subprocess.run(  # noqa: S603
-                argv,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env=env,
-                timeout=NOTIFY_COMMAND_SECONDS,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            reason = f"timed out after {NOTIFY_COMMAND_SECONDS} seconds"
-        except Exception as exc:  # noqa: BLE001
-            reason = _short_error(exc)
-        else:
-            reason = f"exit code {done.returncode}" if done.returncode else ""
+        reason = run_command(argv)
         if reason:
             log.warning("notify_command failed: %s", reason)
             # The command can outlive the app by its whole timeout.
@@ -705,7 +612,7 @@ class BricktopApp(App):
             if (e := cluster_activity(t, labels[t.key], now_ms)) is not None
         ]
         if events:
-            self._apply_events(events)
+            self._apply_feed_events(events)
         self.query_one(StatCardRow).push_clusters(self._show_summary())
 
     def _apply_runs(
@@ -713,15 +620,11 @@ class BricktopApp(App):
         result: RunsResult,
         rows: list[RunRow],
         scope: Scope,
-        looked_up: list[RunRow],
-        gone: list[int],
-        unreadable: dict[int, str],
+        lookups: RunLookups,
     ) -> None:
         """Take a fetch of the runs: rows are those of result in scope, settled.
 
-        looked_up holds the watched runs that were looked up by id, gone the
-        ids of those the workspace no longer has, and unreadable the ids of
-        those whose lookup raised, with the reason.
+        lookups holds what looking the watched runs up by id brought.
         """
         self._set_error("runs", None)
         if scope.name != self._scope.name:
@@ -737,7 +640,7 @@ class BricktopApp(App):
         # those two, and the settled rows over it: only they have a long run
         # that has ended, which the tracker looked up. The watched runs are
         # anyone's.
-        fetched = merge_runs(merge_runs(result.rows, rows), looked_up)
+        fetched = merge_runs(merge_runs(result.rows, rows), lookups.found)
         # A watch dropped while the fetch was under way is no longer here.
         watched = self._notices.watched
         notices = self._notices.for_runs(
@@ -746,8 +649,8 @@ class BricktopApp(App):
                 for r in fetched
                 if r.run_id in watched or any(s.matches_run(r) for s in ours)
             ),
-            gone=gone,
-            unreadable=unreadable,
+            gone=lookups.gone,
+            unreadable=lookups.unreadable,
         )
         if self._notices.watched != watched:
             self._show_watched()
@@ -767,7 +670,7 @@ class BricktopApp(App):
             if (e := run_activity(t, labels[t.key], now_ms)) is not None
         ]
         if events:
-            self._apply_events(events)
+            self._apply_feed_events(events)
         self.query_one(StatCardRow).push_runs(self._show_summary())
 
     def _show_summary(self) -> Summary:
@@ -817,11 +720,11 @@ class BricktopApp(App):
         self._error_toast_seen.add("notify_command")
         self._toast(f"notify_command failed: {reason}", "warning")
 
-    def _apply_events(self, events: list[ActivityEvent]) -> None:
+    def _apply_feed_events(self, events: list[ActivityEvent]) -> None:
         for feed in ("#activity", "#now-activity-pane"):
             self.query_one(feed, ActivityPane).merge(events)
 
-    def _apply_cluster_events(
+    def _apply_panel_events(
         self,
         cluster_id: str,
         events: tuple[ClusterEventRow, ...] | None,
@@ -832,30 +735,14 @@ class BricktopApp(App):
         events is None when the read failed. A read that began before the one
         held for the cluster is dropped: a thread worker cannot be cancelled.
         """
-        if self._events_reading == cluster_id:
-            self._events_reading = None
-        held = self._cluster_events.get(cluster_id)
-        if held is not None and held[0] > began:
+        if not self._panel_events.end(cluster_id, events, began):
             return
-        if events is not None:
-            now = self._clock()
-            self._cluster_events = {
-                cid: kept
-                for cid, kept in self._cluster_events.items()
-                if now - kept[0] <= EVENTS_HOLD_SECONDS
-            }
-            self._cluster_events[cluster_id] = (began, events)
         pane = self.query_one(ClustersPane)
         row = pane.selected_row()
         if row is not None and row.cluster_id == cluster_id:
             pane.show_events(cluster_id, "failed" if events is None else events)
 
-    def _fresh_events(self, cluster_id: str) -> bool:
-        """Whether the events held for the cluster are recent enough to show."""
-        held = self._cluster_events.get(cluster_id)
-        return held is not None and self._clock() - held[0] <= EVENTS_HOLD_SECONDS
-
-    def _load_cluster_events(self, force: bool = False) -> None:
+    def _load_panel_events(self, force: bool = False) -> None:
         """Read the events of the selected cluster, unless held or being read.
 
         Only while the Clusters tab is showing; force reads them regardless.
@@ -866,20 +753,19 @@ class BricktopApp(App):
         if row is None:
             return
         cid = row.cluster_id
-        if not force and (cid == self._events_reading or self._fresh_events(cid)):
+        if not force and not self._panel_events.due(cid):
             return
-        self._events_reading = cid
-        self._fetch_cluster_events(cid, self._clock())
+        self._fetch_panel_events(cid, self._panel_events.begin(cid))
 
-    def _events_wait_over(self) -> None:
-        self._events_timer = None
-        self._load_cluster_events()
+    def _panel_events_wait_over(self) -> None:
+        self._panel_events_timer = None
+        self._load_panel_events()
 
     def _cluster_selected(self) -> None:
         """Show what is held for the selected cluster; read the rest once it rests."""
-        if self._events_timer is not None:
-            self._events_timer.stop()
-            self._events_timer = None
+        if self._panel_events_timer is not None:
+            self._panel_events_timer.stop()
+            self._panel_events_timer = None
         if self._active_tab() != "tab-clusters":
             return
         pane = self.query_one(ClustersPane)
@@ -887,12 +773,12 @@ class BricktopApp(App):
         if row is None:
             return
         cid = row.cluster_id
-        held = self._cluster_events.get(cid)
+        held = self._panel_events.held(cid)
         # Events held too long stay on show until the new ones come.
-        pane.show_events(cid, "reading" if held is None else held[1])
-        if cid != self._events_reading and not self._fresh_events(cid):
-            self._events_timer = self.set_timer(
-                EVENTS_DEBOUNCE_SECONDS, self._events_wait_over
+        pane.show_events(cid, "reading" if held is None else held)
+        if self._panel_events.due(cid):
+            self._panel_events_timer = self.set_timer(
+                PANEL_EVENTS_DEBOUNCE_SECONDS, self._panel_events_wait_over
             )
 
     def _apply_run_detail(
@@ -910,13 +796,7 @@ class BricktopApp(App):
         if detail is None:
             screen.show_failure(reason)
             return
-        # Taken out first: the latest goes last, and a run that is active
-        # again, after a repair, is not kept as it ended.
-        self._details.pop(run_id, None)
-        if not detail.run.is_active:
-            self._details[run_id] = detail
-            if len(self._details) > DETAILS_KEPT:
-                del self._details[next(iter(self._details))]
+        self._details.keep(run_id, detail)
         screen.show_detail(detail)
 
     # actions
@@ -939,7 +819,7 @@ class BricktopApp(App):
             self._connect()
         else:
             # First, so the refresh finds the read under way and starts no other.
-            self._load_cluster_events(force=True)
+            self._load_panel_events(force=True)
             self.refresh_now(rescan_window=True)
 
     def action_bump_rate(self, delta: int) -> None:
@@ -1218,27 +1098,3 @@ def run(
 
     # App.run() is this same asyncio.run() on every Python bricktop supports.
     asyncio.run(run_then_exit())
-
-
-class _PromptApp(App[dict | None]):
-    """One-shot app whose only job is the ConfigScreen; exits with its answer."""
-
-    CSS_PATH = "bricktop.tcss"
-
-    def __init__(self, initial_host: str = "", initial_token: str = "") -> None:
-        super().__init__()
-        self._initial_host = initial_host
-        self._initial_token = initial_token
-
-    def on_mount(self) -> None:
-        self.push_screen(
-            ConfigScreen(
-                initial_host=self._initial_host, initial_token=self._initial_token
-            ),
-            self.exit,
-        )
-
-
-def prompt_for_config(initial_host: str = "", initial_token: str = "") -> dict | None:
-    """Run the setup dialog on its own; None when it was cancelled."""
-    return _PromptApp(initial_host, initial_token).run()
