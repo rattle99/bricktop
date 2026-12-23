@@ -6,6 +6,8 @@ import asyncio
 import dataclasses
 import logging
 import os
+import shlex
+import subprocess
 import sys
 import threading
 import time
@@ -30,6 +32,7 @@ from bricktop.activity import (
     run_activity,
     run_labels,
 )
+from bricktop.notices import Notice, NoticeTracker
 from bricktop.scope import Scope, next_scope
 from bricktop.screens.config import ConfigScreen
 from bricktop.screens.help import HelpScreen
@@ -38,7 +41,7 @@ from bricktop.services.cli import is_cli_available
 from bricktop.services.databricks import ClusterRow, RunRow
 from bricktop.services.protocol import Client
 from bricktop.services.run_detail import RunDetail
-from bricktop.services.runs import RunsResult, RunTracker, combine_runs
+from bricktop.services.runs import RunsResult, RunTracker, combine_runs, merge_runs
 from bricktop.summary import Summary, summarize
 from bricktop.widgets.activity_pane import ActivityPane
 from bricktop.widgets.clusters_pane import ClustersPane
@@ -64,6 +67,9 @@ DETAILS_KEPT = 20
 
 # Why a run has no detail when the client answers None.
 NO_SUCH_RUN = "the workspace has no such run"
+
+# How long the command of the user's own may take over one notice.
+NOTIFY_COMMAND_SECONDS = 10
 
 THEMES = (
     "textual-dark",
@@ -181,6 +187,12 @@ class BricktopApp(App):
         # The details of runs that had ended when they were loaded, by run
         # id, the latest DETAILS_KEPT of them, oldest first.
         self._details: dict[int, RunDetail] = {}
+        # What has been announced. It is fed what a fetch holds, never what
+        # is on show, so a change of scope is no news to it.
+        self._notices = NoticeTracker()
+        # notify_command as arguments, split when the app starts; empty when
+        # there is no command to run.
+        self._notify_argv: list[str] = []
         self._error_toast_seen: set[str] = set()
         # What the banner says of each source (identity, clusters, runs,
         # setup) whose last attempt failed, the most recent failure last.
@@ -240,6 +252,7 @@ class BricktopApp(App):
         header.scope = self._scope.name
         header.refresh_seconds = self.refresh_seconds
         self._show_host(self._config.workspace.host)
+        self._split_notify_command()
         self._connect()
 
     def _show_host(self, host: str) -> None:
@@ -248,6 +261,16 @@ class BricktopApp(App):
         header = self.query_one(HeaderBar)
         header.workspace_host = host or "(no host)"
         header.is_prod = _is_prod_host(host, self._config.ui.prod_host_patterns)
+
+    def _split_notify_command(self) -> None:
+        """Split notify_command into its arguments, once for the session."""
+        try:
+            self._notify_argv = shlex.split(self._config.ui.notify_command)
+        except ValueError as exc:
+            # An unclosed quote. No guess is made at what was meant, so no
+            # command runs.
+            log.warning("notify_command ignored: %s", exc)
+            self._toast(f"notify_command ignored: {exc}", "warning")
 
     def _connect(self) -> None:
         """Start building the client, unless an attempt is already in flight."""
@@ -498,6 +521,38 @@ class BricktopApp(App):
             reason = _short_error(exc)
         self.call_from_thread(self._apply_run_detail, run_id, detail, reason)
 
+    # Not exclusive: the command of one notice must not cancel another's.
+    @work(thread=True, group="notify")
+    def _run_notify_command(self, argv: list[str]) -> None:
+        """Run the user's command for one notice; a failure is told, not raised."""
+        # The process may hold a token in a DATABRICKS_* variable, and the
+        # command has no use for one.
+        env = {
+            name: value
+            for name, value in os.environ.items()
+            if not name.startswith("DATABRICKS_")
+        }
+        try:
+            done = subprocess.run(  # noqa: S603
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=env,
+                timeout=NOTIFY_COMMAND_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            reason = f"timed out after {NOTIFY_COMMAND_SECONDS} seconds"
+        except Exception as exc:  # noqa: BLE001
+            reason = _short_error(exc)
+        else:
+            reason = f"exit code {done.returncode}" if done.returncode else ""
+        if reason:
+            log.warning("notify_command failed: %s", reason)
+            # The command can outlive the app by its whole timeout.
+            self._call_from_worker(self._apply_notify_failure, reason)
+
     # appliers (main thread)
 
     def _apply_client(self, client: Client) -> None:
@@ -562,6 +617,12 @@ class BricktopApp(App):
         self._scope = dataclasses.replace(self._scope, me=me)
         self._clusters = rows
         self._show_clusters(rows)
+        ours = self._notice_scopes()
+        self._announce(
+            self._notices.for_clusters(
+                r for r in rows if any(s.matches_cluster(r) for s in ours)
+            )
+        )
 
     def _show_clusters(self, fetched: list[ClusterRow]) -> None:
         """Put the clusters of fetched that are in scope on every view of them."""
@@ -592,6 +653,16 @@ class BricktopApp(App):
         self._runs = result
         self.query_one(RunsPane).show_truncated(result.truncated)
         self._show_runs(rows)
+        ours = self._notice_scopes()
+        # The whole fetch, since the scope on screen may leave out a run of
+        # those two, and the settled rows over it: only they have a long run
+        # that has ended, which the tracker looked up.
+        fetched = merge_runs(result.rows, rows)
+        self._announce(
+            self._notices.for_runs(
+                r for r in fetched if any(s.matches_run(r) for s in ours)
+            )
+        )
 
     def _show_runs(self, rows: list[RunRow]) -> None:
         """Put rows, the runs in scope, on every view of them."""
@@ -625,6 +696,37 @@ class BricktopApp(App):
         if self._clusters is not None and self._runs is not None:
             self.query_one(NowPane).update_summary(summary, self._scope.name)
         return summary
+
+    def _notice_scopes(self) -> list[Scope]:
+        """Scope mine and scope tagged, with the user and tag settings in use.
+
+        Notices are for the work those two match, whatever scope is on screen.
+        """
+        names = ("mine", "tagged")
+        return [dataclasses.replace(self._scope, name=name) for name in names]
+
+    def _announce(self, notices: list[Notice]) -> None:
+        """Tell the notices of one fetch: a toast each, one bell, the command."""
+        for notice in notices:
+            self.notify(
+                notice.message,
+                title="bricktop",
+                severity=notice.severity,
+                timeout=10,
+                markup=False,
+            )
+            if self._notify_argv:
+                # One more argument and no shell, so nothing in a name is run.
+                self._run_notify_command([*self._notify_argv, notice.message])
+        if notices:
+            self.bell()
+
+    def _apply_notify_failure(self, reason: str) -> None:
+        """Say that notify_command failed, the first time in a session only."""
+        if "notify_command" in self._error_toast_seen:
+            return
+        self._error_toast_seen.add("notify_command")
+        self._toast(f"notify_command failed: {reason}", "warning")
 
     def _apply_events(self, events: list[ActivityEvent]) -> None:
         for feed in ("#activity", "#now-activity-pane"):

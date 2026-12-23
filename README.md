@@ -20,6 +20,7 @@ Recorded from `bricktop --demo`, which runs on sample data.
 - The default view is your own clusters and runs. Press `m` to widen it to tagged work or to everyone's.
 - Work launched by a script, CI or a coding agent can be watched as its own scope. See [Using with coding agents](#using-with-coding-agents).
 - `bricktop status` prints one line of running, failed and idle work for a tmux or shell status bar, or JSON for scripts. See [Status line](#status-line).
+- Notifications: a toast and the terminal bell when a run of yours fails or a cluster of yours sits idle, and a command of your own if you set one. See [Notifications](#notifications).
 - Interactive refresh control. Press `+` and `-` to tune the polling interval.
 - Reads `~/.databrickscfg` transparently if you already use the Databricks CLI.
 
@@ -172,7 +173,9 @@ about 175 columns, the reason is next to the state as well. A queued or
 waiting run shows why it waits in the same places. A cluster's idle time
 shows against its auto-stop, in red once past it, or after 30 minutes with
 auto-stop off. Press `y` to copy the link of the selected run and give it to
-the agent.
+the agent. When one of the agent's runs fails, bricktop tells you with a
+toast and the terminal bell, whatever scope is on screen (see
+[Notifications](#notifications)).
 
 A script or an agent can read the same summary without the interface, with
 `bricktop status --json --scope tagged`. Each failed run comes with its id,
@@ -203,6 +206,42 @@ When it cannot answer within 10 seconds, or at all, it prints `bricktop ?` and
 exits with a non-zero code. `bricktop status --json` prints the counts with
 the failed runs, idle clusters and active runs for scripts. To see it on
 sample data, run `bricktop --demo status`.
+
+## Notifications
+
+While it runs, bricktop tells you when something of yours needs you:
+
+- a run that fails,
+- a cluster that sits idle past its auto-stop, or for 30 minutes with
+  auto-stop off.
+
+This goes for your own work and for tagged work (see [Scope](#scope)),
+whatever scope is on screen. What had already failed or was already idle
+when bricktop started is not announced.
+
+A notification is a toast in bricktop and the terminal bell, which a
+terminal or tmux can turn into a visual flag or mute.
+
+To pass it on to the desktop as well, set the `notify_command` key in the
+`[ui]` section of `config.toml` to a command of your own. On Linux:
+
+```toml
+[ui]
+notify_command = "notify-send bricktop"
+```
+
+On macOS, if `terminal-notifier` is installed:
+
+```toml
+[ui]
+notify_command = "terminal-notifier -title bricktop -message"
+```
+
+bricktop runs the command once for each notification and passes the
+message, such as `Run failed: nightly-etl: RUN_EXECUTION_ERROR`, as one last
+argument. No shell is involved: the setting is split into arguments once,
+and nothing in the name of a run or cluster is ever executed. bricktop reads
+the key at start.
 
 ## Run window
 

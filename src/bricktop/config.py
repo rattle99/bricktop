@@ -61,6 +61,8 @@ class UiCfg:
     tag_user: str = ""
     # How far back the Runs tab looks for runs that started.
     run_window_hours: int = DEFAULT_RUN_WINDOW_HOURS
+    # A command of the user's own that is handed each notice; empty for none.
+    notify_command: str = ""
 
 
 @dataclass
@@ -154,12 +156,20 @@ def _run_window_hours(value: Any) -> int:
 
 
 def _host_patterns(value: Any) -> list[str]:
-    """A string is one pattern; of a list only the strings count."""
+    """A string is one pattern; of a list only the strings count.
+
+    An empty string is left out: as a substring it would match every host.
+    """
     if isinstance(value, str):
         return [value] if value else []
     if isinstance(value, list):
-        return [p for p in value if isinstance(p, str)]
+        return [p for p in value if isinstance(p, str) and p]
     return []
+
+
+def _table(value: Any) -> dict:
+    """value when it is a table; an empty one for a plain value in its place."""
+    return value if isinstance(value, dict) else {}
 
 
 def load(path: Path | None = None) -> Config | None:
@@ -169,8 +179,8 @@ def load(path: Path | None = None) -> Config | None:
         return None
     with p.open("rb") as f:
         data = tomllib.load(f)
-    ws = data.get("workspace", {}) or {}
-    ui = data.get("ui", {}) or {}
+    ws = _table(data.get("workspace"))
+    ui = _table(data.get("ui"))
     refresh = ui.get("refresh_seconds")
     if _is_number(refresh):
         refresh = int(max(MIN_REFRESH_SECONDS, min(MAX_REFRESH_SECONDS, refresh)))
@@ -181,6 +191,7 @@ def load(path: Path | None = None) -> Config | None:
     scope = ui.get("scope", "mine")
     if scope not in SCOPES or (scope == "tagged" and not (tag_prefix or tag_user)):
         scope = "mine"
+    notify_command = ui.get("notify_command")
     return Config(
         workspace=WorkspaceCfg(
             host=str(ws.get("host", "")),
@@ -193,6 +204,7 @@ def load(path: Path | None = None) -> Config | None:
             tag_prefix=tag_prefix,
             tag_user=tag_user,
             run_window_hours=_run_window_hours(ui.get("run_window_hours")),
+            notify_command=notify_command if isinstance(notify_command, str) else "",
         ),
     )
 

@@ -84,7 +84,8 @@ def _iso(ms: int | None) -> str | None:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _idle_reason(row: ClusterRow) -> str:
+def idle_reason(row: ClusterRow) -> str:
+    """How long the cluster has been idle, against its auto-stop."""
     idle = f"idle {(row.idle_seconds or 0) // 60}m"
     limit = row.auto_stop_seconds
     if limit is None:
@@ -110,7 +111,7 @@ def _idle_entry(row: ClusterRow, host: str) -> dict[str, Any]:
         "id": row.cluster_id,
         "name": row.name,
         "state": row.state,
-        "reason": _idle_reason(row),
+        "reason": idle_reason(row),
         "message": "",
         "url": links.cluster_url(row, host),
     }

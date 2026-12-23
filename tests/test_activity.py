@@ -273,7 +273,13 @@ def test_feed_line_keeps_its_colour_when_its_label_changes(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "module", ["bricktop.activity", "bricktop.summary", "bricktop.services.run_detail"]
+    "module",
+    [
+        "bricktop.activity",
+        "bricktop.summary",
+        "bricktop.notices",
+        "bricktop.services.run_detail",
+    ],
 )
 def test_module_imports_neither_the_widgets_nor_textual(module):
     # Other tests have already imported both, so ask a fresh interpreter.
