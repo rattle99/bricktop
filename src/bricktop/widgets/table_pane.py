@@ -239,6 +239,10 @@ class TablePane(Horizontal, Generic[R]):
         self._filter = predicate
         self._apply_view()
 
+    def redraw(self) -> None:
+        """Show the rows in store again, for cells that now read differently."""
+        self._apply_view()
+
     def selected_row(self) -> R | None:
         """Return the row under the cursor, or None when the table is empty."""
         key = _cursor_key(self.query_one(f"#{self.table_id}", DataTable))

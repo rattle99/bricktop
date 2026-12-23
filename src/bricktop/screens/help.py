@@ -16,6 +16,7 @@ HELP_BODY = """[b]bricktop[/b]  keyboard
   [b]Enter[/b]       Show the detail of the selected run
   [b]o[/b]           Open selected cluster or run in browser
   [b]y[/b]           Copy link to selected cluster or run
+  [b]w[/b]           Watch the selected run until it ends
   [b]/[/b]           Filter clusters or runs; Esc clears
   [b]m[/b]           Cycle scope: mine / tagged / everyone
   [b]t[/b]           Cycle theme

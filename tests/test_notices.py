@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import time
 
 import pytest
 
-from bricktop.notices import Notice, NoticeTracker
+from bricktop.notices import MAX_WATCHED, Notice, NoticeTracker
 from bricktop.services.databricks import ClusterRow, RunRow
 from tests.helpers import HOUR_MS, MINUTE_MS, cluster_row, run_row
 
@@ -118,3 +119,85 @@ def test_only_news_gives_a_notice(kind, steps):
     )
     for rows, messages in steps:
         assert feed(rows) == [Notice(severity, message) for message in messages]
+
+
+# Started twelve minutes ago and still running.
+WATCHED = run_row(9, start_time_ms=NOW_MS - 12 * MINUTE_MS)
+
+
+def _ended(result: str) -> RunRow:
+    return dataclasses.replace(
+        WATCHED,
+        lifecycle_state="TERMINATED",
+        result_state=result,
+        end_time_ms=NOW_MS,
+        termination_code="RUN_EXECUTION_ERROR" if result == "FAILED" else "",
+    )
+
+
+ENDED = Notice("information", "Run ended: nightly-etl: SUCCESS in 12m00s")
+GONE = Notice("information", "Run ended: run 9: no longer in the workspace")
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        # A watch placed before the first call survives it, and the run is
+        # told once when it ends. Watched no longer, an ended run is refused.
+        [
+            ("watch", [WATCHED], ["watched"]),
+            ("feed", [WATCHED], []),
+            ("feed", [_ended("SUCCESS")], [ENDED]),
+            ("feed", [_ended("SUCCESS")], []),
+            ("watch", [_ended("SUCCESS")], ["ended"]),
+        ],
+        # A watched run that fails is told as ended, not as failed, then or
+        # later, and is left out of the count of the failures it came with.
+        [
+            ("feed", [], []),
+            ("watch", [WATCHED], ["watched"]),
+            (
+                "feed",
+                [_ended("FAILED"), *(_failed(n, c) for n, c in enumerate("abcd"))],
+                [
+                    Notice(
+                        "error",
+                        "Run ended: nightly-etl: FAILED in 12m00s: RUN_EXECUTION_ERROR",
+                    ),
+                    Notice("error", "Run failed: 4 runs, among them a, b, c"),
+                ],
+            ),
+            ("feed", [_ended("FAILED")], []),
+        ],
+        # Pressed twice, no watch is left.
+        [
+            ("feed", [], []),
+            ("watch", [WATCHED, WATCHED], ["watched", "unwatched"]),
+            ("feed", [_ended("SUCCESS")], []),
+        ],
+        # One watch more than the most is refused.
+        [
+            (
+                "watch",
+                [run_row(n) for n in range(MAX_WATCHED + 1)],
+                ["watched"] * MAX_WATCHED + ["full"],
+            ),
+        ],
+        # A run the workspace no longer has is told once, and not watched on.
+        [
+            ("feed", [], []),
+            ("watch", [WATCHED], ["watched"]),
+            ("gone", [9], [GONE]),
+            ("gone", [9], []),
+        ],
+    ],
+)
+def test_a_watched_run_is_told_once_when_it_ends(steps):
+    tracker = NoticeTracker()
+    for call, arg, expected in steps:
+        if call == "watch":
+            assert [tracker.toggle_watch(row) for row in arg] == expected
+        elif call == "feed":
+            assert tracker.for_runs(arg) == expected
+        else:
+            assert tracker.for_runs([], gone=arg) == expected

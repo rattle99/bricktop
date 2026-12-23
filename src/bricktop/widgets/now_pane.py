@@ -31,7 +31,7 @@ from bricktop.widgets.clusters_pane import (
     idle_cell,
 )
 from bricktop.widgets.formatting import cell, fmt_ago, fmt_duration, join_texts
-from bricktop.widgets.runs_pane import state_text
+from bricktop.widgets.runs_pane import name_cell, state_text
 from bricktop.widgets.table_pane import TablePane
 
 Row = RunRow | ClusterRow
@@ -59,6 +59,11 @@ class NowTable(TablePane[Row]):
     css_class = "now-table"
     loading_text = "Loading..."
 
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        # The ids of the watched runs, which the app keeps up to date.
+        self.watched: frozenset[int] = frozenset()
+
     def row_key(self, row: Row) -> str:
         if isinstance(row, RunRow):
             return f"run:{row.run_id}"
@@ -68,7 +73,7 @@ class NowTable(TablePane[Row]):
         if isinstance(row, RunRow):
             return (
                 "run",
-                cell(row.run_name or "(unnamed)"),
+                name_cell(row, self.watched),
                 state_text(row, with_reason=False),
                 *self.run_cells(row),
             )

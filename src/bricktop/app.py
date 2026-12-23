@@ -32,7 +32,7 @@ from bricktop.activity import (
     run_activity,
     run_labels,
 )
-from bricktop.notices import Notice, NoticeTracker
+from bricktop.notices import MAX_WATCHED, Notice, NoticeTracker
 from bricktop.scope import Scope, next_scope
 from bricktop.screens.config import ConfigScreen
 from bricktop.screens.help import HelpScreen
@@ -118,6 +118,7 @@ class BricktopApp(App):
         ("r", "refresh_now", "Refresh"),
         ("o", "open_selected", "Open"),
         ("y", "copy_link", "Copy link"),
+        ("w", "watch", "Watch"),
         ("slash", "filter", "Filter"),
         ("m", "cycle_scope", "Scope"),
         ("plus,equals_sign", "bump_rate(1)", "Slower"),
@@ -321,7 +322,9 @@ class BricktopApp(App):
         # both every tick regardless of the active tab.
         self._fetch_me()
         self._fetch_clusters()
-        self._fetch_runs(self._scope, self._run_tracker, rescan_window)
+        self._fetch_runs(
+            self._scope, self._run_tracker, rescan_window, self._notices.watched
+        )
         if self._active_tab() == "tab-activity":
             # Chosen and labelled here because a worker thread must not read
             # app state.
@@ -422,13 +425,19 @@ class BricktopApp(App):
 
     @work(exclusive=True, thread=True, group="runs")
     def _fetch_runs(
-        self, scope: Scope, tracker: RunTracker, rescan_window: bool
+        self,
+        scope: Scope,
+        tracker: RunTracker,
+        rescan_window: bool,
+        watched: frozenset[int],
     ) -> None:
         """Fetch the runs and settle the ones in scope through tracker.
 
         scope and tracker are the app's own as they were when the refresh
         began. rescan_window asks for a new scan of the window even when the
-        one held is not due yet or another scan is in flight.
+        one held is not due yet or another scan is in flight. watched holds
+        the ids of the watched runs: each that neither the lists nor tracker
+        has is looked up by id.
         """
         assert self._client is not None
         me = self._user_name()
@@ -451,7 +460,23 @@ class BricktopApp(App):
             log.exception("runs fetch failed")
             self._report_error("runs", exc)
             return
-        self.call_from_thread(self._apply_runs, result, rows, scope)
+        # A watched run that ended can be on neither list: it started before
+        # the window, or the scan is not due yet.
+        listed = {r.run_id for r in result.rows} | {r.run_id for r in rows}
+        looked_up: list[RunRow] = []
+        gone: list[int] = []
+        for run_id in sorted(watched - listed):
+            try:
+                run = self._client.fetch_run(run_id)
+            except Exception:  # noqa: BLE001
+                # The watch stays, for the next refresh to try again.
+                log.exception("lookup of watched run %s failed", run_id)
+                continue
+            if run is None:
+                gone.append(run_id)
+            else:
+                looked_up.append(run)
+        self.call_from_thread(self._apply_runs, result, rows, scope, looked_up, gone)
 
     def _recent_runs(self, rescan: bool) -> RunsResult | None:
         """The scan of the run window that is held, or a new one when it is due.
@@ -642,8 +667,19 @@ class BricktopApp(App):
             self._apply_events(events)
         self.query_one(StatCardRow).push_clusters(self._show_summary())
 
-    def _apply_runs(self, result: RunsResult, rows: list[RunRow], scope: Scope) -> None:
-        """Take a fetch of the runs: rows are those of result in scope, settled."""
+    def _apply_runs(
+        self,
+        result: RunsResult,
+        rows: list[RunRow],
+        scope: Scope,
+        looked_up: list[RunRow],
+        gone: list[int],
+    ) -> None:
+        """Take a fetch of the runs: rows are those of result in scope, settled.
+
+        looked_up holds the watched runs that were looked up by id, and gone
+        the ids of those the workspace no longer has.
+        """
         self._set_error("runs", None)
         if scope.name != self._scope.name:
             # Fetched for the scope before a change. The refresh that change
@@ -656,13 +692,22 @@ class BricktopApp(App):
         ours = self._notice_scopes()
         # The whole fetch, since the scope on screen may leave out a run of
         # those two, and the settled rows over it: only they have a long run
-        # that has ended, which the tracker looked up.
-        fetched = merge_runs(result.rows, rows)
-        self._announce(
-            self._notices.for_runs(
-                r for r in fetched if any(s.matches_run(r) for s in ours)
-            )
+        # that has ended, which the tracker looked up. The watched runs are
+        # anyone's.
+        fetched = merge_runs(merge_runs(result.rows, rows), looked_up)
+        # A watch dropped while the fetch was under way is no longer here.
+        watched = self._notices.watched
+        notices = self._notices.for_runs(
+            (
+                r
+                for r in fetched
+                if r.run_id in watched or any(s.matches_run(r) for s in ours)
+            ),
+            gone=gone,
         )
+        if self._notices.watched != watched:
+            self._show_watched()
+        self._announce(notices)
 
     def _show_runs(self, rows: list[RunRow]) -> None:
         """Put rows, the runs in scope, on every view of them."""
@@ -865,9 +910,41 @@ class BricktopApp(App):
         # An active run is loaded anew: it moves on, and a run that had ended
         # is active again after a repair.
         kept = None if row.is_active else self._details.get(row.run_id)
-        self.push_screen(RunDetailScreen(row, kept))
+        watching = row.run_id in self._notices.watched
+        self.push_screen(RunDetailScreen(row, kept, watching))
         if kept is None:
             self._fetch_run_detail(row.run_id)
+
+    def action_watch(self) -> None:
+        """Watch the selected run, or stop watching it."""
+        row = self._selected_row()
+        if row is None:
+            return
+        if isinstance(row, ClusterRow):
+            self._toast("Only runs can be watched", "warning")
+            return
+        what = f"run {row.run_id}"
+        change = self._notices.toggle_watch(row)
+        if change == "watched":
+            self._toast(f"Watching {what}: you will be told when it ends")
+        elif change == "unwatched":
+            self._toast(f"No longer watching {what}")
+        elif change == "ended":
+            self._toast(f"Not watched: {what} has ended ({row.shown_state})", "warning")
+        else:
+            full = f"Not watched: {MAX_WATCHED} runs are watched already"
+            self._toast(full, "warning")
+        self._show_watched()
+
+    def _show_watched(self) -> None:
+        """Mark the watched runs on every view of them, at once."""
+        watched = self._notices.watched
+        for pane in (self.query_one(RunsPane), *self.query(NowTable)):
+            pane.watched = watched
+            pane.redraw()
+        screen = self._detail_screen()
+        if screen is not None:
+            screen.show_watching(screen.run_id in watched)
 
     def action_reload_detail(self) -> None:
         """r in the detail screen: load its run again, kept or not."""

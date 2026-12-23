@@ -65,7 +65,7 @@ async def test_tab_keys_show_their_tabs_and_slash_filters_the_table_there():
         assert app.active_bindings["1"].binding.description == "Now"
         assert app.active_bindings["3"].binding.description == "Runs"
         footer = {footer_key.key for footer_key in app.query("FooterKey")}
-        assert {"slash", "m", "o", "y", "enter"} <= footer
+        assert {"slash", "m", "o", "y", "w", "enter"} <= footer
 
         # On a tab without a filter, / does nothing.
         for other in ("1", "4"):
@@ -95,6 +95,7 @@ async def test_tab_keys_show_their_tabs_and_slash_filters_the_table_there():
             assert box.display and box.value == "q1", tab
     assert "Now / Clusters / Runs / Activity" in HELP_BODY
     assert "[b]Enter[/b]" in HELP_BODY
+    assert "[b]w[/b]" in HELP_BODY
 
 
 @pytest.mark.asyncio

@@ -24,7 +24,10 @@ from bricktop.widgets.runs_pane import RESULT_STYLE, state_text, why
 
 COLUMNS = ("Task", "State", "Time", "Runs", "Parameters")
 
-KEYS = "Esc or q close   o open in the browser   y copy link   r load again"
+KEYS = (
+    "Esc or q close  o open in the browser  y copy link  r load again"
+    "  w watch"
+)
 
 # Leads the line of the run on show among the last runs of its job.
 ON_SHOW = ">"
@@ -36,7 +39,7 @@ def _lines(*lines: Text | str) -> Text:
     )
 
 
-def _header(run: RunRow) -> Text:
+def _header(run: RunRow, watching: bool) -> Text:
     """The run as the panel of the Runs tab tells it, on a few lines."""
     reason = why(run)
     name = Text(run.run_name or "(unnamed)", "bold")
@@ -48,7 +51,8 @@ def _header(run: RunRow) -> Text:
             f"duration: {fmt_duration(run.duration_seconds)}   "
             f"trigger: {run.trigger or '-'}   creator: {run.creator or '-'}"
         ),
-        f"run_id: {run.run_id}   job_id: {run.job_id or '-'}",
+        f"run_id: {run.run_id}   job_id: {run.job_id or '-'}"
+        + ("   watching" if watching else ""),
         *([Text(run.run_page_url, "dim")] if run.run_page_url else []),
     )
 
@@ -113,8 +117,8 @@ def _history(runs: list[RunRow], on_show: int) -> Text:
 class RunDetailScreen(ModalScreen[None]):
     """One run, opened on its row; the app loads the detail and hands it over.
 
-    A modal, so the keys of the app do nothing while it is open. o, y and r
-    are bound to actions of the app, which act on the run on show here.
+    A modal, so the keys of the app do nothing while it is open. o, y, r
+    and w are bound to actions of the app, which act on the run on show here.
     """
 
     BINDINGS = [
@@ -122,13 +126,18 @@ class RunDetailScreen(ModalScreen[None]):
         ("o", "app.open_selected", "Open"),
         ("y", "app.copy_link", "Copy link"),
         ("r", "app.reload_detail", "Load again"),
+        ("w", "app.watch", "Watch"),
     ]
 
-    def __init__(self, row: RunRow, detail: RunDetail | None = None) -> None:
+    def __init__(
+        self, row: RunRow, detail: RunDetail | None = None, watching: bool = False
+    ) -> None:
         super().__init__()
         self.run_id = row.run_id
         self._row = row
         self._detail = detail
+        # Whether the user watches the run; the app says so on every change.
+        self._watching = watching
         # Why the last load brought no detail; empty when it brought one.
         self._failure = ""
 
@@ -168,6 +177,12 @@ class RunDetailScreen(ModalScreen[None]):
         if self.is_mounted:
             self._draw()
 
+    def show_watching(self, watching: bool) -> None:
+        """Say in the header whether the run is watched."""
+        self._watching = watching
+        if self.is_mounted:
+            self._draw_header()
+
     def show_failure(self, reason: str) -> None:
         """Say why the load brought no detail; one shown before stays."""
         self._failure = reason
@@ -176,7 +191,7 @@ class RunDetailScreen(ModalScreen[None]):
 
     def _draw(self) -> None:
         detail = self._detail
-        self.query_one("#run-detail-header", Static).update(_header(self.run))
+        self._draw_header()
         status = self.query_one("#run-detail-status", Static)
         failure = self._failure
         status.update(
@@ -203,6 +218,10 @@ class RunDetailScreen(ModalScreen[None]):
         self._fill("#run-detail-errors", _errors(tasks))
         self._fill("#run-detail-parameters", _parameters(detail.parameters))
         self._fill("#run-detail-history", _history(detail.history, self.run_id))
+
+    def _draw_header(self) -> None:
+        header = _header(self.run, self._watching)
+        self.query_one("#run-detail-header", Static).update(header)
 
     def _fill(self, selector: str, content: Text | str) -> None:
         """Show content in the Static at selector; hide that when there is none."""

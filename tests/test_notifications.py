@@ -11,10 +11,14 @@ from typing import Any
 
 import pytest
 from textual.pilot import Pilot
+from textual.widgets import DataTable
 
 from bricktop import app as app_module
 from bricktop.app import BricktopApp
+from bricktop.screens.run_detail import RunDetailScreen
 from bricktop.services.databricks import RunRow
+from bricktop.widgets.now_pane import RunningPane
+from bricktop.widgets.runs_pane import RunsPane
 from tests.helpers import (
     HOUR_MS,
     MINUTE_MS,
@@ -22,10 +26,13 @@ from tests.helpers import (
     TOKEN,
     StubClient,
     cluster_row,
+    eventually,
     make_app,
     now_ms,
     run_row,
+    sample_clusters,
     settled,
+    table_text,
     toasts,
 )
 
@@ -166,3 +173,68 @@ async def test_notify_command_that_fails_is_said_once_and_the_app_goes_on(
         assert len(commands.calls) == started and len(bells) == 1
         assert sum("notify_command" in toast for toast in toasts(app)) == 1
         assert app.return_code is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("listed", "finished", "told"),
+    [
+        # The scan of the window has it as it ended.
+        (True, False, "SUCCESS"),
+        # On neither list, and no tracker knows it: looked up by id.
+        (False, True, "SUCCESS"),
+        (False, False, "no longer in the workspace"),
+    ],
+)
+async def test_watched_run_of_anyone_is_told_once_when_it_ends(
+    bells, listed, finished, told
+):
+    run = run_row(1, creator=OTHER, start_time_ms=now_ms() - 12 * MINUTE_MS)
+    ended = dataclasses.replace(
+        run, lifecycle_state="TERMINATED", result_state="SUCCESS", end_time_ms=now_ms()
+    )
+    client = StubClient([], [run])
+    app = make_app(client, scope="everyone")
+    async with app.run_test(size=(140, 40), notifications=True) as pilot:
+        await settled(app)
+        await pilot.press("3", "w")
+        table = app.query_one(RunsPane).query_one(DataTable)
+        assert "* nightly-etl" in table_text(table)
+        assert len(toasts(app)) == 1
+        if not listed:
+            # Scope mine leaves the run out, so its tracker never sees it.
+            await pilot.press("m")
+            await settled(app)
+        client.runs = [ended] if listed else []
+        if finished:
+            client.finished[1] = ended
+        await pilot.press("r")
+        await settled(app)
+        await pilot.pause()
+        news = [toast for toast in toasts(app) if "Run ended: " in toast]
+        assert len(news) == len(bells) == 1 and told in news[0]
+        assert client.lookups == ([] if listed else [1])
+        assert "* " not in table_text(table)
+
+
+@pytest.mark.asyncio
+async def test_w_watches_runs_only_and_in_the_detail_screen_too():
+    client = StubClient(sample_clusters(), [run_row(1)])
+    app = make_app(client)
+    async with app.run_test(size=(140, 40), notifications=True) as pilot:
+        await settled(app)
+        running = app.query_one(RunningPane)
+        # The run first, then the cluster.
+        await pilot.press("down", "w")
+        await pilot.pause()
+        assert "Only runs can be watched" in toasts(app)[-1]
+
+        await pilot.press("up", "enter")
+        await eventually(lambda: isinstance(app.screen, RunDetailScreen))
+        header = app.screen.query_one("#run-detail-header")
+        table = running.query_one(DataTable)
+        for watching in (True, False):
+            await pilot.press("w")
+            await pilot.pause()
+            assert ("watching" in str(header.render())) is watching
+            assert ("* nightly-etl" in table_text(table)) is watching

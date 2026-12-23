@@ -98,6 +98,7 @@ a profile.
 | `Enter` | Show the detail of the selected run; on a cluster of the Now tab, go to it on the Clusters tab |
 | `o` | Open the selected cluster or run in the browser |
 | `y` | Copy link to the page of the selected cluster or run |
+| `w` | Watch the selected run, or stop watching it: you are told once when it ends |
 | `/` | Filter the Clusters or Runs table by text or id; Enter keeps the filter, Esc clears it |
 | `m` | Cycle the scope: mine, tagged, everyone |
 | `t` | Cycle theme |
@@ -218,6 +219,11 @@ While it runs, bricktop tells you when something of yours needs you:
 This goes for your own work and for tagged work (see [Scope](#scope)),
 whatever scope is on screen. What had already failed or was already idle
 when bricktop started is not announced.
+
+To follow one run, press `w` on it on the Now or Runs tab or in its detail;
+any run can be watched, whoever started it. When it ends you are told once,
+with its result. Press `w` again to stop watching. Watches last until
+bricktop quits, and at most 20 runs are watched at once.
 
 A notification is a toast in bricktop and the terminal bell, which a
 terminal or tmux can turn into a visual flag or mute.
