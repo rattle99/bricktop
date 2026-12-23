@@ -8,8 +8,11 @@ from collections.abc import Collection
 from rich.text import Text
 
 from bricktop.services.databricks import ClusterRow, RunLike, RunRow
-from bricktop.services.text import UNNAMED
-from bricktop.summary import auto_stop
+
+# fmt_duration lives with the pure text helpers, so that the notices can use
+# it; the widgets take it from here with the rest of their formatting.
+from bricktop.services.text import UNNAMED, fmt_duration  # noqa: F401
+from bricktop.summary import auto_stop, fmt_idle
 
 DAY_SECONDS = 24 * 60 * 60
 
@@ -111,21 +114,6 @@ def join_texts(*texts: str) -> str:
     return " - ".join(dict.fromkeys(line for line in lines if line))
 
 
-def fmt_duration(seconds: int | None) -> str:
-    if seconds is None:
-        return "-"
-    if seconds < 60:
-        return f"{seconds}s"
-    m, s = divmod(seconds, 60)
-    if m < 60:
-        return f"{m}m{s:02d}s"
-    h, m = divmod(m, 60)
-    if h < 24:
-        return f"{h}h{m:02d}m"
-    d, h = divmod(h, 24)
-    return f"{d}d{h:02d}h"
-
-
 def fmt_ago(start_ms: int | None, now_ms: int | None = None) -> str:
     """Return the time since start_ms in its largest whole unit, like "12m ago"."""
     if start_ms is None:
@@ -178,10 +166,8 @@ def idle_cell(row: ClusterRow) -> Text:
     """Idle time against the auto-stop setting; "-" for a cluster not alive."""
     if not row.is_alive:
         return cell("-")
-    idle = row.idle_seconds
-    # Whole minutes below an hour: the setting next to it is in minutes too.
-    shown = fmt_duration(idle) if idle is None or idle >= 3600 else f"{idle // 60}m"
-    return cell(f"{shown} / {auto_stop(row)}", IDLE_STYLE.get(row.idle_level, ""))
+    shown = f"{fmt_idle(row.idle_seconds)} / {auto_stop(row)}"
+    return cell(shown, IDLE_STYLE.get(row.idle_level, ""))
 
 
 def state_text(row: RunLike, with_reason: bool) -> Text:

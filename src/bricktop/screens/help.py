@@ -13,7 +13,8 @@ HELP_BODY = """[b]bricktop[/b]  keyboard
   [b]f[/b]           Freeze / unfreeze polling
   [b]+ / -[/b]       Adjust refresh interval (2 to 60s)
   [b]r[/b]           Force refresh now / retry a failed setup
-  [b]Enter[/b]       Show the detail of the selected run
+  [b]Enter[/b]       Show the detail of the selected run, or
+              a Now tab cluster on the Clusters tab
   [b]o[/b]           Open selected cluster or run in browser
   [b]y[/b]           Copy link to selected cluster or run
   [b]w[/b]           Watch the selected run until it ends

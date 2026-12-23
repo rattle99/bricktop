@@ -175,8 +175,7 @@ waiting run shows why it waits in the same places. A cluster's idle time
 shows against its auto-stop, in red once past it, or after 30 minutes with
 auto-stop off. Press `y` to copy the link of the selected run and give it to
 the agent. When one of the agent's runs fails, bricktop tells you with a
-toast and the terminal bell, whatever scope is on screen (see
-[Notifications](#notifications)).
+toast and the terminal bell (see [Notifications](#notifications)).
 
 A script or an agent can read the same summary without the interface, with
 `bricktop status --json --scope tagged`. Each failed run comes with its id,
@@ -203,10 +202,11 @@ set -g status-interval 30
 set -g status-right "#(bricktop status)"
 ```
 
-When it cannot answer within 10 seconds, or at all, it prints `bricktop ?` and
-exits with a non-zero code. `bricktop status --json` prints the counts with
-the failed runs, idle clusters and active runs for scripts. To see it on
-sample data, run `bricktop --demo status`.
+When it cannot answer within 10 seconds, or at all, it prints `bricktop ?`, or
+with `--json` a JSON object with one key, `error`, and exits with a non-zero
+code. `bricktop status --json` prints the counts with the failed runs, idle
+clusters and active runs for scripts. To see it on sample data, run
+`bricktop --demo status`.
 
 ## Notifications
 
@@ -216,9 +216,9 @@ While it runs, bricktop tells you when something of yours needs you:
 - a cluster that sits idle past its auto-stop, or for 30 minutes with
   auto-stop off.
 
-This goes for your own work and for tagged work (see [Scope](#scope)),
-whatever scope is on screen. What had already failed or was already idle
-when bricktop started is not announced.
+This goes for your own work and for tagged work (see [Scope](#scope)). What
+had already failed or was already idle when bricktop started is not
+announced.
 
 To follow one run, press `w` on it on the Now or Runs tab or in its detail;
 any run can be watched, whoever started it. When it ends you are told once,
@@ -248,7 +248,8 @@ bricktop runs the command once for each notification and passes the
 message, such as `Run failed: nightly-etl: RUN_EXECUTION_ERROR`, as one last
 argument. No shell is involved: the setting is split into arguments once,
 and nothing in the name of a run or cluster is ever executed. bricktop reads
-the key at start.
+the key at start. The command is given 10 seconds and runs without the
+`DATABRICKS_*` variables, and a command that fails is reported once.
 
 ## Run window
 

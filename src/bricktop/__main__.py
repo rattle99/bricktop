@@ -22,6 +22,7 @@ from bricktop.services.cli import is_cli_available
 from bricktop.services.demo import DEMO_HOST, TAG_PREFIX, TAG_USER, DemoClient
 from bricktop.services.factory import ClientSpec, build_client, sign_in_command
 from bricktop.services.protocol import Client
+from bricktop.services.text import printable, short_error
 from bricktop.status import (
     STATUS_TIMEOUT_SECONDS,
     StatusError,
@@ -233,6 +234,12 @@ def _print_sign_in(spec: ClientSpec) -> None:
     print(f"  sign in    : {command}{note}")
 
 
+def _one_line(exc: Exception) -> str:
+    """The text of exc on one line, without what a terminal would obey."""
+    # An API error can quote workspace text, such as a name.
+    return " ".join(printable(str(exc)).split())
+
+
 def _run_doctor(args: argparse.Namespace) -> int:
     print("bricktop doctor")
     print(f"  CONFIG_DIR : {paths.CONFIG_DIR}")
@@ -262,7 +269,7 @@ def _run_doctor(args: argparse.Namespace) -> int:
         client = build_client(spec)
     except Exception as exc:  # noqa: BLE001
         print(f"  host       : {workspace.host}")
-        print(f"  status     : client setup failed: {exc}")
+        print(f"  status     : client setup failed: {_one_line(exc)}")
         _print_sign_in(spec)
         return 2
     print(f"  host       : {client.host or workspace.host}")
@@ -276,7 +283,7 @@ def _run_doctor(args: argparse.Namespace) -> int:
         print(f"  status     : ok (active transport: {active})")
         return 0
     except Exception as exc:  # noqa: BLE001
-        print(f"  status     : connectivity failed: {exc}")
+        print(f"  status     : connectivity failed: {_one_line(exc)}")
         _print_sign_in(spec)
         return 2
 
@@ -336,20 +343,26 @@ def _run_status(args: argparse.Namespace) -> int:
             ),
             STATUS_TIMEOUT_SECONDS,
         )
+        if args.json:
+            data = as_json(
+                answer.summary,
+                host=answer.host,
+                user=answer.user,
+                scope=scope.name,
+                truncated=answer.truncated,
+                now_ms=answer.now_ms,
+            )
+            text = json.dumps(data, indent=2)
+        else:
+            text = one_line(answer.summary)
     except StatusError as exc:
         return _status_failed(args, exc)
-    if args.json:
-        data = as_json(
-            answer.summary,
-            host=answer.host,
-            user=answer.user,
-            scope=scope.name,
-            truncated=answer.truncated,
-            now_ms=answer.now_ms,
-        )
-        print(json.dumps(data, indent=2))
-    else:
-        print(one_line(answer.summary))
+    except Exception as exc:  # noqa: BLE001
+        # Not the workspace but bricktop, so the traceback goes to the log.
+        # A status bar still gets its placeholder.
+        log.exception("status failed")
+        return _status_failed(args, StatusError(short_error(exc), 2))
+    print(text)
     return 0
 
 

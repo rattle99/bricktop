@@ -1,7 +1,8 @@
-"""Workspace text made safe for the terminal bricktop draws in.
+"""Workspace text made safe for the terminal bricktop draws in, and durations.
 
 Whoever can name a run or a cluster can put an escape sequence in that name.
-Imports nothing from the widgets or Textual, so the transports can use it.
+Imports nothing from the widgets or Textual, so the transports, the notices
+and the summary can use it.
 """
 
 from __future__ import annotations
@@ -44,14 +45,35 @@ def printable(text: str) -> str:
 
 
 def short_error(exc: BaseException) -> str:
-    """Trim a long SDK exception to the first sentence for the UI banner."""
+    """Trim a long SDK exception to the first sentence for the UI banner.
+
+    The name of its type when it has no text, as a bare TimeoutError() has.
+    """
     # An API error can quote workspace text, such as a name.
     text = printable(str(exc)).strip().replace("\n", " ")
+    if not text:
+        # An empty reason would read as no failure at all.
+        return type(exc).__name__
     # SDK errors often append a Config dump after the first sentence.
     cut = text.find(". ")
     if 0 < cut < 200:
         return text[:cut].strip()
     return text[:240]
+
+
+def fmt_duration(seconds: int | None) -> str:
+    if seconds is None:
+        return "-"
+    if seconds < 60:
+        return f"{seconds}s"
+    m, s = divmod(seconds, 60)
+    if m < 60:
+        return f"{m}m{s:02d}s"
+    h, m = divmod(m, 60)
+    if h < 24:
+        return f"{h}h{m:02d}m"
+    d, h = divmod(h, 24)
+    return f"{d}d{h:02d}h"
 
 
 def _printable_value(value: Any) -> Any:

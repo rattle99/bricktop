@@ -27,12 +27,17 @@ def test_printable_drops_what_a_terminal_would_obey(text, shown):
 
 
 @pytest.mark.parametrize(
-    ("message", "shown"),
+    ("error", "shown"),
     [
-        ("Not found.\nConfig: host=https://dbc.example. ", "Not found"),
+        (RuntimeError("Not found.\nConfig: host=https://dbc.example. "), "Not found"),
         # A first sentence too long to be one is cut at the cap instead.
-        ("x" * 210 + ". Config: " + "y" * 100, "x" * 210 + ". Config: " + "y" * 20),
+        (
+            RuntimeError("x" * 210 + ". Config: " + "y" * 100),
+            "x" * 210 + ". Config: " + "y" * 20,
+        ),
+        # Without text, the type names it: an empty reason would be no failure.
+        (TimeoutError(), "TimeoutError"),
     ],
 )
-def test_short_error_keeps_the_first_sentence_up_to_a_cap(message, shown):
-    assert short_error(RuntimeError(message)) == shown
+def test_short_error_keeps_the_first_sentence_up_to_a_cap(error, shown):
+    assert short_error(error) == shown

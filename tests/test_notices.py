@@ -8,6 +8,7 @@ from bricktop.notices import MAX_WATCHED, Notice, NoticeTracker
 from tests.helpers import (
     FIXED_MS,
     MINUTE_MS,
+    SECOND_MS,
     ended_run,
     failed_run,
     idle_cluster,
@@ -102,12 +103,18 @@ def test_only_news_gives_a_notice(kind, steps):
         assert feed(rows) == [Notice(severity, message) for message in messages]
 
 
-# Started twelve minutes ago and still running; then ended, either way.
-WATCHED = run_row(9, start_time_ms=FIXED_MS - 12 * MINUTE_MS)
+# Started 75 minutes ago and still running; then ended, or failed 45 seconds
+# after it started. Either time reads as the tables write it.
+WATCHED = run_row(9, start_time_ms=FIXED_MS - 75 * MINUTE_MS)
 SUCCEEDED = ended_run(WATCHED, "SUCCESS", end_time_ms=FIXED_MS)
-FAILED = ended_run(WATCHED, "FAILED", end_time_ms=FIXED_MS, termination_code=CODE)
+FAILED = ended_run(
+    WATCHED,
+    "FAILED",
+    end_time_ms=FIXED_MS - 75 * MINUTE_MS + 45 * SECOND_MS,
+    termination_code=CODE,
+)
 
-ENDED = Notice("information", "Run ended: nightly-etl: SUCCESS in 12m00s")
+ENDED = Notice("information", "Run ended: nightly-etl: SUCCESS in 1h15m")
 GONE = Notice("information", "Run ended: nightly-etl: no longer in the workspace")
 DROPPED = Notice("warning", "Watch dropped: nightly-etl: could not be read (denied)")
 
@@ -135,7 +142,7 @@ DROPPED = Notice("warning", "Watch dropped: nightly-etl: could not be read (deni
                 [
                     Notice(
                         "error",
-                        "Run ended: nightly-etl: FAILED in 12m00s: RUN_EXECUTION_ERROR",
+                        "Run ended: nightly-etl: FAILED in 45s: RUN_EXECUTION_ERROR",
                     ),
                     Notice("error", "Run failed: 4 runs, among them a, b, c"),
                 ],

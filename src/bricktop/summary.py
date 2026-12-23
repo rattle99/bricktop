@@ -14,6 +14,7 @@ from typing import Any
 
 from bricktop import links
 from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.services.text import fmt_duration
 
 # How far back a failed run still counts.
 FAILED_WINDOW_MS = 24 * 60 * 60 * 1000
@@ -94,9 +95,18 @@ def auto_stop(row: ClusterRow) -> str:
     return "off" if limit is None else f"{limit // 60}m"
 
 
+def fmt_idle(seconds: int | None) -> str:
+    """An idle time as bricktop writes it everywhere, like "42m" or "3h12m"."""
+    # Whole minutes below an hour: the auto-stop it is held against is in
+    # minutes too.
+    if seconds is None or seconds >= 3600:
+        return fmt_duration(seconds)
+    return f"{seconds // 60}m"
+
+
 def idle_reason(row: ClusterRow) -> str:
-    """How long the cluster has been idle, against its auto-stop."""
-    return f"idle {(row.idle_seconds or 0) // 60}m, auto-stop {auto_stop(row)}"
+    """How long the cluster has been idle, against its auto-stop, as a sentence."""
+    return f"idle {fmt_idle(row.idle_seconds)}, auto-stop {auto_stop(row)}"
 
 
 def _failed_entry(row: RunRow) -> dict[str, Any]:

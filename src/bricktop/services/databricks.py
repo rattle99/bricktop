@@ -464,7 +464,9 @@ def to_cluster_row(
     termination = c.termination_reason
     row = ClusterRow(
         cluster_id=c.cluster_id or "",
-        name=c.cluster_name or UNNAMED,
+        # Cleaned before the fallback: a name that is only an escape sequence
+        # is no name.
+        name=printable(c.cluster_name or "") or UNNAMED,
         state=_state_str(c.state),
         workers=current_workers,
         min_workers=min_w,

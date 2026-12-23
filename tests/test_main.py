@@ -432,11 +432,15 @@ def test_doctor_builds_its_client_through_the_factory(
     assert started.runs == []
 
 
+# What a failed sign-in says, with an escape sequence and a line break in it.
+SIGNED_OUT = f"default auth: {CLEAR}cannot\n  configure default credentials"
+
+
 class _SignedOutClient:
     host = ""
 
     def me(self) -> str:
-        raise ValueError("default auth: cannot configure default credentials")
+        raise ValueError(SIGNED_OUT)
 
 
 @pytest.mark.parametrize(
@@ -453,7 +457,7 @@ def test_doctor_reports_a_client_that_cannot_be_built(
 ):
     def fake_build(spec, on_transport_change=None):  # noqa: ARG001
         if failing == "client setup":
-            raise ValueError("default auth: cannot configure default credentials")
+            raise ValueError(SIGNED_OUT)
         return _SignedOutClient()
 
     monkeypatch.setattr(main_mod, "build_client", fake_build)
@@ -465,7 +469,9 @@ def test_doctor_reports_a_client_that_cannot_be_built(
 
     out = capsys.readouterr().out
     assert "  host       : https://dbc-env.example\n" in out
-    assert f"  status     : {failing} failed: default auth: cannot" in out
+    # On one line, without what a terminal would obey.
+    said = "default auth: cannot configure default credentials"
+    assert f"  status     : {failing} failed: {said}\n" in out
     # Only a session without a token is told how to sign in.
     token = "no (signs in without one)" if sign_in else "yes"
     assert f"  token      : {token}\n" in out
@@ -506,6 +512,8 @@ def _status_client() -> StubClient:
         (["status"], "raising", 2, "bricktop ?\n", "boom"),
         (["status", "--json"], "raising", 2, {"error": ANY}, "boom"),
         (["status"], "hanging", 2, "bricktop ?\n", "timed out"),
+        # Not the workspace: the summary of what it answered fails.
+        (["status"], "summary raising", 2, "bricktop ?\n", "bad row"),
         (
             ["--demo", "status"],
             "no credentials",
@@ -541,6 +549,12 @@ def test_status_prints_a_summary_or_a_placeholder(
     if client_state == "hanging":
         client.answering.clear()
         monkeypatch.setattr(main_mod, "STATUS_TIMEOUT_SECONDS", 0.05)
+    if client_state == "summary raising":
+
+        def broken(*_args):
+            raise ValueError("bad row")
+
+        monkeypatch.setattr("bricktop.status.summarize", broken)
     if client_state == "invalid toml":
         paths.CONFIG_FILE.parent.mkdir(parents=True)
         paths.CONFIG_FILE.write_bytes(INVALID_TOML)

@@ -22,6 +22,7 @@ from bricktop.services.databricks import (
     to_run_row,
 )
 from bricktop.services.runs import DEFAULT_RUN_WINDOW_MS
+from bricktop.services.text import UNNAMED
 from tests.helpers import CLEAR, ME, FakeCli, sdk_client
 
 CLUSTER = {
@@ -406,6 +407,12 @@ def test_event_row_is_the_same_on_both_transports(monkeypatch, wrapped):
             to_cluster_row,
             ClusterDetails.from_dict({**CLUSTER, "state_message": "Finding\tit\n"}),
             {"name": "eng-shared", "creator": ME, "state_message": "Finding\tit\n"},
+        ),
+        # A name that is only an escape sequence is no name.
+        (
+            to_cluster_row,
+            ClusterDetails.from_dict({**CLUSTER, "cluster_name": CLEAR}),
+            {"name": UNNAMED},
         ),
         (
             to_run_row,

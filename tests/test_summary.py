@@ -145,7 +145,7 @@ def test_as_json_describes_each_row_by_its_named_fields():
             "id": "0512-idle",
             "name": "agent-box",
             "state": "RUNNING",
-            "reason": "idle 120m, auto-stop 60m",
+            "reason": "idle 2h00m, auto-stop 60m",
             "message": "",
             "url": f"{HOST}/compute/clusters/0512-idle",
         },

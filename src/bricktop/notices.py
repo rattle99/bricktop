@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from bricktop.services.runs import MAX_LOOKUP_FAILURES
+from bricktop.services.text import fmt_duration
 from bricktop.summary import idle_reason
 
 if TYPE_CHECKING:
@@ -61,17 +62,12 @@ def _failed_run(row: RunRow) -> Notice:
     return Notice("error", RUN_FAILED + text)
 
 
-def _minutes(seconds: int) -> str:
-    minutes, seconds = divmod(seconds, 60)
-    return f"{minutes}m{seconds:02d}s"
-
-
 def _ended_run(row: RunRow) -> Notice:
     """The notice of a watched run that has ended: its result and how long it took."""
     text = f"{RUN_ENDED}{_run_name(row)}: {row.shown_state}"
     duration = row.duration_seconds
     if duration is not None:
-        text += f" in {_minutes(duration)}"
+        text += f" in {fmt_duration(duration)}"
     if row.is_failed:
         reason = row.reason
         text += f": {reason}" if reason else ""

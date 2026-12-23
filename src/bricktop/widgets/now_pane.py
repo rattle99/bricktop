@@ -22,7 +22,7 @@ from textual.containers import Vertical
 from textual.widgets import DataTable
 
 from bricktop.services.databricks import ClusterRow, RunRow
-from bricktop.summary import Summary, auto_stop, ended_ms
+from bricktop.summary import Summary, ended_ms, idle_reason
 from bricktop.widgets.activity_pane import ActivityPane
 from bricktop.widgets.formatting import (
     IDLE_STYLE,
@@ -39,18 +39,6 @@ from bricktop.widgets.formatting import (
 from bricktop.widgets.table_pane import TablePane
 
 Row = RunRow | ClusterRow
-
-
-def _idle_why(row: ClusterRow) -> str:
-    """Why an idle cluster needs attention, like "idle 3h 12m, auto-stop off"."""
-    minutes = (row.idle_seconds or 0) // 60
-    if minutes < 60:
-        idle = f"{minutes}m"
-    elif minutes < 24 * 60:
-        idle = f"{minutes // 60}h {minutes % 60}m"
-    else:
-        idle = f"{minutes // (24 * 60)}d {minutes // 60 % 24}h"
-    return f"idle {idle}, auto-stop {auto_stop(row)}"
 
 
 class NowTable(TablePane[Row]):
@@ -127,7 +115,7 @@ class AttentionPane(NowTable):
         since = None if idle is None else now_ms - idle * 1000
         return (
             fmt_ago(since, now_ms),
-            cell(_idle_why(row), IDLE_STYLE["alert"]),
+            cell(idle_reason(row), IDLE_STYLE["alert"]),
         )
 
 
@@ -165,7 +153,8 @@ class NowPane(Vertical):
     def compose(self) -> ComposeResult:
         yield AttentionPane(id="now-attention")
         yield RunningPane(id="now-running")
-        feed = ActivityPane(id="now-activity-pane")
+        # The border title names the feed, so it needs no line of its own.
+        feed = ActivityPane(id="now-activity-pane", header=False)
         feed.border_title = "Recent activity"
         yield feed
 

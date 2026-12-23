@@ -9,9 +9,11 @@ from textual.screen import Screen
 from textual.widgets import DataTable, Static, TabbedContent, Tabs
 
 from bricktop.app import NO_SUCH_RUN, BricktopApp
+from bricktop.screens.help import HelpScreen
 from bricktop.screens.run_detail import ON_SHOW, RunDetailScreen
 from bricktop.services.run_detail import RunDetail, TaskRow
 from bricktop.widgets.clusters_pane import ClustersPane
+from bricktop.widgets.runs_pane import RunsPane
 from tests.helpers import (
     HOST,
     HOUR_MS,
@@ -200,11 +202,35 @@ async def test_active_run_is_loaded_with_every_refresh_while_its_screen_is_open(
 
 
 @pytest.mark.asyncio
+async def test_detail_reaches_its_screen_under_another_which_keeps_the_keys():
+    run = run_row(RUN_ID, start_time_ms=now_ms() - HOUR_MS)
+    client = StubClient(runs=[run])
+    client.details[RUN_ID] = RunDetail(run, [_task("load")], [], [])
+    app = make_app(client)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await settled(app)
+        client.answering.clear()
+        screen = await open_detail(pilot)
+        # As the command palette would be.
+        await app.push_screen(HelpScreen())
+        client.answering.set()
+        await settled(app)
+        assert _task_count(screen) == 1
+        assert not screen.query_one("#run-detail-status").display
+        # The run on show underneath is not the one a key acts on.
+        await pilot.press("w")
+        await pilot.pause()
+        assert not app.query_one(RunsPane).watched
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("error", "said", "late"),
     [
         (RuntimeError("no [/] route"), "no [/] route", False),
         (None, NO_SUCH_RUN, False),
+        # An error without text still says why, not "loading" for good.
+        (TimeoutError(), "TimeoutError", False),
         # Held back, the load fails only once the screen is up.
         (RuntimeError("no [/] route"), "no [/] route", True),
     ],

@@ -64,6 +64,10 @@ async def test_tab_keys_show_their_tabs_and_slash_filters_the_table_there():
         tabs = app.query_one(TabbedContent)
         labels = [t.label_text for t in tabs.query(Tab)]
         assert labels == ["Now", "Clusters", "Runs", "Activity"]
+        # The feed of the Now tab has its border title, so only the Activity
+        # tab has a line over its feed.
+        (header,) = app.query("#activity-header")
+        assert header.parent is app.query_one("#activity")
         assert app.active_bindings["1"].binding.description == "Now"
         assert app.active_bindings["3"].binding.description == "Runs"
         footer = {footer_key.key for footer_key in app.query("FooterKey")}
@@ -97,6 +101,8 @@ async def test_tab_keys_show_their_tabs_and_slash_filters_the_table_there():
             assert box.display and box.value == "q1", tab
     assert "Now / Clusters / Runs / Activity" in HELP_BODY
     assert "[b]Enter[/b]" in HELP_BODY
+    # Enter on a cluster of the Now tab, as the README has it.
+    assert "Clusters tab" in HELP_BODY
     assert "[b]w[/b]" in HELP_BODY
 
 
@@ -733,10 +739,11 @@ async def test_events_of_the_cluster_under_the_cursor_are_read_once_it_rests(
 
 
 @pytest.mark.asyncio
-async def test_events_that_cannot_be_read_are_one_dim_line_and_no_error():
+async def test_events_that_cannot_be_read_are_one_dim_line_and_no_error(caplog):
     client = StubClient()
 
     def fail(cluster_id: str, limit: int) -> list[ClusterEventRow]:
+        client.event_requests.append(cluster_id)
         raise RuntimeError("no events today")
 
     client.fetch_cluster_events = fail
@@ -744,11 +751,19 @@ async def test_events_that_cannot_be_read_are_one_dim_line_and_no_error():
     async with app.run_test(size=(140, 40), notifications=True) as pilot:
         await settled(app)
         await pilot.press("2")
-        await refresh(pilot)
+        await eventually(lambda: client.event_requests)
+        await settled(app)
+        # Held as events are, the failure is not read again on the next tick.
+        app._tick()
+        await settled(app)
+        assert client.event_requests == ["0512-abc"]
         lines = _cluster_panel(app).splitlines()
         tail = lines[lines.index("recent events") + 1 :]
         assert len(tail) == 1 and "could not be read" in tail[0]
         assert app.last_error == "" and toasts(app) == []
+    # One line in the log, without a traceback.
+    logged = [r for r in caplog.records if "no events today" in r.getMessage()]
+    assert [(r.levelname, r.exc_info) for r in logged] == [("WARNING", None)]
 
 
 def _shown(table: DataTable) -> list[str]:
@@ -780,7 +795,7 @@ async def test_now_tab_and_cards_show_what_needs_attention_and_what_runs():
     # With auto-stop off, as the helper leaves it. Its last activity is from
     # before the restart, so it has been idle for as long as it has been up.
     idle = idle_cluster(
-        3 * HOUR_MS, "c-1", name="adhoc", last_restarted_ms=now - 40 * MINUTE_MS
+        4 * HOUR_MS, "c-1", name="adhoc", last_restarted_ms=now - 192 * MINUTE_MS
     )
     busy = cluster_row(
         "c-2", "shared", start_time_ms=now - 9 * HOUR_MS, last_activity_ms=now
@@ -804,7 +819,7 @@ async def test_now_tab_and_cards_show_what_needs_attention_and_what_runs():
         text = table_text(attention)
         assert "RUN_EXECUTION_ERROR - ValueError: bad input" in text
         (adhoc,) = [line for line in text.splitlines() if "adhoc" in line]
-        assert "40m ago" in adhoc and "idle 40m, auto-stop off" in adhoc
+        assert "3h ago" in adhoc and "idle 3h12m, auto-stop off" in adhoc
         # The reason is cut off at the edge of the pane: nothing scrolls sideways.
         assert attention.virtual_size.width > attention.size.width
         assert not attention.show_horizontal_scrollbar

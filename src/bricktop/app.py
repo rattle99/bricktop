@@ -339,11 +339,17 @@ class BricktopApp(App):
         except Exception:  # noqa: BLE001
             return ""
 
-    def _detail_screen(self) -> RunDetailScreen | None:
-        """The detail screen of a run, while it is the screen on top."""
+    def _detail_screen(self, on_top: bool = False) -> RunDetailScreen | None:
+        """The detail screen of a run while it is open; on_top: while it is on top.
+
+        Another screen, such as the help or the command palette, can be over
+        it. The keys go to the screen on top, so whatever acts on a key asks
+        for on_top.
+        """
         # Not self.screen, which raises once a closing app has no screen left.
-        top = self.screen_stack[-1:]
-        return top[0] if top and isinstance(top[0], RunDetailScreen) else None
+        stack = self.screen_stack
+        screens = stack[-1:] if on_top else reversed(stack)
+        return next((s for s in screens if isinstance(s, RunDetailScreen)), None)
 
     # worker entry points (run in threads; never touch widgets directly)
 
@@ -474,7 +480,10 @@ class BricktopApp(App):
         for cid, label in running:
             try:
                 raw = self._client.fetch_cluster_events(cid, limit=10)
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                # No banner and no toast: the feed goes on without them.
+                reason = short_error(exc)
+                log.warning("events fetch of cluster %s failed: %s", cid, reason)
                 continue
             for r in raw:
                 events.append(
@@ -498,9 +507,10 @@ class BricktopApp(App):
             events = tuple(
                 self._client.fetch_cluster_events(cluster_id, limit=RECENT_EVENTS)
             )
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             # Like the events of the Activity feed: no banner and no toast.
-            log.exception("events fetch of cluster %s failed", cluster_id)
+            reason = short_error(exc)
+            log.warning("events fetch of cluster %s failed: %s", cluster_id, reason)
         self.call_from_thread(self._apply_panel_events, cluster_id, events, began)
 
     @work(exclusive=True, thread=True, group="detail")
@@ -740,7 +750,7 @@ class BricktopApp(App):
         pane = self.query_one(ClustersPane)
         row = pane.selected_row()
         if row is not None and row.cluster_id == cluster_id:
-            pane.show_events(cluster_id, "failed" if events is None else events)
+            pane.show_events(cluster_id, self._panel_events.shown(cluster_id))
 
     def _load_panel_events(self, force: bool = False) -> None:
         """Read the events of the selected cluster, unless held or being read.
@@ -753,7 +763,7 @@ class BricktopApp(App):
         if row is None:
             return
         cid = row.cluster_id
-        if not force and not self._panel_events.due(cid):
+        if not self._panel_events.due(cid, force):
             return
         self._fetch_panel_events(cid, self._panel_events.begin(cid))
 
@@ -773,9 +783,8 @@ class BricktopApp(App):
         if row is None:
             return
         cid = row.cluster_id
-        held = self._panel_events.held(cid)
         # Events held too long stay on show until the new ones come.
-        pane.show_events(cid, "reading" if held is None else held)
+        pane.show_events(cid, self._panel_events.shown(cid))
         if self._panel_events.due(cid):
             self._panel_events_timer = self.set_timer(
                 PANEL_EVENTS_DEBOUNCE_SECONDS, self._panel_events_wait_over
@@ -784,7 +793,7 @@ class BricktopApp(App):
     def _apply_run_detail(
         self, run_id: int, detail: RunDetail | None, reason: str
     ) -> None:
-        """Hand a loaded detail to the screen of its run, if that is still on top.
+        """Hand a loaded detail to the screen of its run, if that is still open.
 
         Without a detail the screen is told reason, which says why there is
         none. That stays out of the banner and the toasts: only this screen
@@ -953,7 +962,7 @@ class BricktopApp(App):
 
     def action_reload_detail(self) -> None:
         """r in the detail screen: load its run again, kept or not."""
-        screen = self._detail_screen()
+        screen = self._detail_screen(on_top=True)
         if screen is not None:
             self._fetch_run_detail(screen.run_id)
 
@@ -1012,7 +1021,7 @@ class BricktopApp(App):
         picks. Without such a row a toast says why, and None is returned.
         While the detail screen is on top it is the run on show there.
         """
-        screen = self._detail_screen()
+        screen = self._detail_screen(on_top=True)
         if screen is not None:
             return screen.run
         tab = self._active_tab()
