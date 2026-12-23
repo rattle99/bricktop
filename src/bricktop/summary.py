@@ -25,7 +25,7 @@ class Summary:
 
     running: active runs, newest start first. failed: runs that failed inside
     FAILED_WINDOW_MS, newest end first. idle: clusters whose idle level is
-    alert, longest idle first. up: alive clusters.
+    alert, longest idle first. up: alive clusters, longest uptime first.
     """
 
     running: list[RunRow]
@@ -34,7 +34,7 @@ class Summary:
     up: list[ClusterRow]
 
 
-def _ended_ms(row: RunRow) -> int | None:
+def ended_ms(row: RunRow) -> int | None:
     """When the run ended, or started when the end is unknown."""
     return row.end_time_ms or row.start_time_ms
 
@@ -54,10 +54,10 @@ def summarize(
             r
             for r in runs
             if r.is_failed
-            and (ended := _ended_ms(r)) is not None
+            and (ended := ended_ms(r)) is not None
             and now_ms - ended <= FAILED_WINDOW_MS
         ),
-        key=lambda r: (_ended_ms(r) or 0, r.run_id),
+        key=lambda r: (ended_ms(r) or 0, r.run_id),
         reverse=True,
     )
     idle = sorted(
@@ -65,7 +65,11 @@ def summarize(
         key=lambda c: c.idle_seconds or 0,
         reverse=True,
     )
-    up = [c for c in clusters if c.is_alive]
+    up = sorted(
+        (c for c in clusters if c.is_alive),
+        key=lambda c: c.uptime_seconds or 0,
+        reverse=True,
+    )
     return Summary(running=running, failed=failed, idle=idle, up=up)
 
 
@@ -84,13 +88,15 @@ def _iso(ms: int | None) -> str | None:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def auto_stop(row: ClusterRow) -> str:
+    """The auto-stop setting in minutes, as the workspace has it, or "off"."""
+    limit = row.auto_stop_seconds
+    return "off" if limit is None else f"{limit // 60}m"
+
+
 def idle_reason(row: ClusterRow) -> str:
     """How long the cluster has been idle, against its auto-stop."""
-    idle = f"idle {(row.idle_seconds or 0) // 60}m"
-    limit = row.auto_stop_seconds
-    if limit is None:
-        return f"{idle}, auto-stop off"
-    return f"{idle}, auto-stop {limit // 60}m"
+    return f"idle {(row.idle_seconds or 0) // 60}m, auto-stop {auto_stop(row)}"
 
 
 def _failed_entry(row: RunRow) -> dict[str, Any]:

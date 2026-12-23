@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Literal
 
-from rich.text import Text
 from textual.message import Message
 
 from bricktop.services.databricks import (
@@ -13,31 +12,22 @@ from bricktop.services.databricks import (
     ClusterEventRow,
     ClusterRow,
 )
+from bricktop.summary import auto_stop
 from bricktop.widgets.formatting import (
+    IDLE_STYLE,
+    STATE_STYLE,
     cell,
     esc,
     fmt_ago,
     fmt_duration,
     fmt_started,
     fmt_workers,
+    idle_cell,
     join_texts,
     short_user,
     state_cell,
 )
 from bricktop.widgets.table_pane import TablePane
-
-STATE_STYLE = {
-    "RUNNING": "bold green",
-    "PENDING": "yellow",
-    "RESTARTING": "yellow",
-    "RESIZING": "yellow",
-    "TERMINATING": "red",
-    "TERMINATED": "dim",
-    "ERROR": "bold red",
-    "UNKNOWN": "dim",
-}
-
-IDLE_STYLE = {"warn": "yellow", "alert": "bold red"}
 
 # How many of a cluster's latest events the panel shows.
 RECENT_EVENTS = 5
@@ -78,7 +68,7 @@ def _event_lines(events: Events) -> list[str]:
         shown = ["[dim]no recent events[/dim]"]
     else:
         shown = [
-            f"[dim]{fmt_ago(e.timestamp_ms)}[/dim] {esc(e.type)} {esc(e.details)}"
+            f"[dim]{fmt_ago(e.timestamp_ms)}[/dim] {esc(e.line)}"
             for e in events[:RECENT_EVENTS]
         ]
     return ["", "[b]recent events[/b]", *shown]
@@ -87,22 +77,6 @@ def _event_lines(events: Events) -> list[str]:
 def _started_lines(row: ClusterRow) -> list[str]:
     """The detail line on when the cluster started; none unless it is alive."""
     return [f"started: {fmt_started(row.started_ms)}"] if row.is_alive else []
-
-
-def auto_stop(row: ClusterRow) -> str:
-    """The auto-stop setting in minutes, as the workspace has it, or "off"."""
-    limit = row.auto_stop_seconds
-    return "off" if limit is None else f"{limit // 60}m"
-
-
-def idle_cell(row: ClusterRow) -> Text:
-    """Idle time against the auto-stop setting; "-" for a cluster not alive."""
-    if not row.is_alive:
-        return cell("-")
-    idle = row.idle_seconds
-    # Whole minutes below an hour: the setting next to it is in minutes too.
-    shown = fmt_duration(idle) if idle is None or idle >= 3600 else f"{idle // 60}m"
-    return cell(f"{shown} / {auto_stop(row)}", IDLE_STYLE.get(row.idle_level, ""))
 
 
 def _idle_lines(row: ClusterRow) -> list[str]:
@@ -177,9 +151,7 @@ class ClustersPane(TablePane[ClusterRow]):
         state = f"{row.state} {row.reason}"
         return f"{shown} {state} {row.creator} {row.cluster_id}"
 
-    def render_detail(self, row: ClusterRow | None) -> str:
-        if row is None:
-            return f"[dim]{self.empty_label}[/dim]"
+    def render_detail(self, row: ClusterRow) -> str:
         return "\n".join(
             [
                 f"[b]{esc(row.name)}[/b]",

@@ -3,15 +3,62 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Collection
 
 from rich.text import Text
 
-from bricktop.services.databricks import ClusterRow
+from bricktop.services.databricks import ClusterRow, RunLike, RunRow
+from bricktop.services.text import UNNAMED
+from bricktop.summary import auto_stop
 
 DAY_SECONDS = 24 * 60 * 60
 
 # The most a state cell shows of a reason; the detail panel has the rest.
 REASON_WIDTH = 28
+
+# The style of each state of a cluster.
+STATE_STYLE = {
+    "RUNNING": "bold green",
+    "PENDING": "yellow",
+    "RESTARTING": "yellow",
+    "RESIZING": "yellow",
+    "TERMINATING": "red",
+    "TERMINATED": "dim",
+    "ERROR": "bold red",
+    "UNKNOWN": "dim",
+}
+
+# The style of each idle level of a cluster.
+IDLE_STYLE = {"warn": "yellow", "alert": "bold red"}
+
+# The style of each lifecycle state and of each result of a run or a task.
+LIFECYCLE_STYLE = {
+    "RUNNING": "bold green",
+    "PENDING": "yellow",
+    "QUEUED": "yellow",
+    "BLOCKED": "yellow",
+    "WAITING_FOR_RETRY": "yellow",
+    "TERMINATING": "red",
+    "TERMINATED": "dim",
+    "INTERNAL_ERROR": "bold red",
+    "SKIPPED": "dim",
+}
+
+RESULT_STYLE = {
+    "SUCCESS": "green",
+    "FAILED": "bold red",
+    "TIMEDOUT": "red",
+    "CANCELED": "dim",
+    "SUCCESS_WITH_FAILURES": "yellow",
+    "UPSTREAM_FAILED": "red",
+    "UPSTREAM_CANCELED": "dim",
+    "EXCLUDED": "dim",
+    "MAXIMUM_CONCURRENT_RUNS_REACHED": "yellow",
+    "DISABLED": "dim",
+}
+
+# Before the name of a watched run, wherever a table shows one.
+WATCH_MARK = "* "
 
 
 def esc(value: object) -> str:
@@ -125,3 +172,37 @@ def fmt_workers(row: ClusterRow) -> str:
     if row.min_workers is not None and row.max_workers is not None:
         return f"{row.workers} ({row.min_workers}-{row.max_workers})"
     return str(row.workers)
+
+
+def idle_cell(row: ClusterRow) -> Text:
+    """Idle time against the auto-stop setting; "-" for a cluster not alive."""
+    if not row.is_alive:
+        return cell("-")
+    idle = row.idle_seconds
+    # Whole minutes below an hour: the setting next to it is in minutes too.
+    shown = fmt_duration(idle) if idle is None or idle >= 3600 else f"{idle // 60}m"
+    return cell(f"{shown} / {auto_stop(row)}", IDLE_STYLE.get(row.idle_level, ""))
+
+
+def state_text(row: RunLike, with_reason: bool) -> Text:
+    """The shown state of a run, or of a task of one, in the style of that state."""
+    shown = row.shown_state
+    styles = LIFECYCLE_STYLE if shown == row.lifecycle_state else RESULT_STYLE
+    return state_cell(shown, styles.get(shown, ""), row.reason if with_reason else "")
+
+
+def name_cell(row: RunRow, watched: Collection[int]) -> Text:
+    """The name of a run as a cell, after WATCH_MARK when its id is in watched."""
+    mark = WATCH_MARK if row.run_id in watched else ""
+    return cell(f"{mark}{row.run_name or UNNAMED}")
+
+
+def why(row: RunRow) -> str:
+    """Why the run failed or is waiting, in full; empty for any other run."""
+    if row.is_failed:
+        return join_texts(
+            row.termination_code, row.termination_message, row.state_message
+        )
+    if row.is_waiting:
+        return join_texts(row.queue_reason, row.state_message)
+    return ""

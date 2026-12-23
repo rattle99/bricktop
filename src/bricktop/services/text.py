@@ -12,6 +12,9 @@ from typing import Any, TypeVar
 
 R = TypeVar("R")
 
+# What a cluster or a run without a name is shown as.
+UNNAMED = "(unnamed)"
+
 # What a terminal obeys instead of showing. Neither Rich nor Textual drops ESC,
 # so a name could clear the screen and the colours of a notebook traceback
 # would repaint the card. In turn: a CSI sequence; an OSC string up to its BEL

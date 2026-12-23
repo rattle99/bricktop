@@ -6,6 +6,7 @@ import argparse
 import dataclasses
 import functools
 import json
+import logging
 import os
 import sys
 import threading
@@ -27,6 +28,8 @@ from bricktop.services.protocol import Client
 from bricktop.services.runs import combine_runs
 from bricktop.services.text import printable
 from bricktop.summary import FAILED_WINDOW_MS, as_json, one_line, summarize
+
+log = logging.getLogger(__name__)
 
 _INVALID_TOML = (tomllib.TOMLDecodeError, UnicodeDecodeError)
 
@@ -130,6 +133,16 @@ _SHARED_OPTIONS: dict[str, dict] = {
 }
 
 
+# What the subcommands that talk to the workspace accept after their name.
+_WORKSPACE_OPTIONS = (
+    "--config",
+    "--databricks-cfg",
+    "--profile",
+    "--transport",
+    "--debug",
+)
+
+
 def _add_options(
     parser: argparse.ArgumentParser, *flags: str, after_command: bool = False
 ) -> None:
@@ -175,15 +188,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     doctor = sub.add_parser(
         "doctor", help="Print resolved paths and credential source", allow_abbrev=False
     )
-    _add_options(
-        doctor,
-        "--config",
-        "--databricks-cfg",
-        "--profile",
-        "--transport",
-        "--debug",
-        after_command=True,
-    )
+    _add_options(doctor, *_WORKSPACE_OPTIONS, after_command=True)
     status = sub.add_parser(
         "status",
         help="Print one line of running, failed and idle work, or JSON, and exit",
@@ -198,15 +203,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Whose work to count; omit to use the scope saved in config.toml",
     )
-    _add_options(
-        status,
-        "--config",
-        "--databricks-cfg",
-        "--profile",
-        "--transport",
-        "--debug",
-        after_command=True,
-    )
+    _add_options(status, *_WORKSPACE_OPTIONS, after_command=True)
 
     return parser.parse_args(argv)
 
@@ -304,10 +301,8 @@ def _one_line_reason(reason: str) -> str:
 
 
 def _status_failed(args: argparse.Namespace, exc: _StatusError) -> int:
-    import logging
-
     reason = _one_line_reason(str(exc))
-    logging.getLogger(__name__).warning("status: %s", reason)
+    log.warning("status: %s", reason)
     print(json.dumps({"error": reason}, indent=2) if args.json else "bricktop ?")
     print(f"bricktop: {reason}", file=sys.stderr)
     return exc.code
@@ -403,8 +398,10 @@ def _run_status(args: argparse.Namespace) -> int:
         else:
             _align_environment(args, resolved)
             factory = functools.partial(build_client, _client_spec(args, resolved))
-        # A status bar asks often, and a failed run older than this is not
-        # counted anyway.
+        # A status bar asks often, so the scan goes back no further than a
+        # failure counts. A run that started before that and failed within
+        # it counts on the Now tab but is missed here: the price of a fast
+        # scan.
         window_ms = min(config.ui.run_window_hours * ONE_HOUR_MS, FAILED_WINDOW_MS)
         summary, host, user, truncated, now_ms = _in_time(
             functools.partial(
@@ -483,9 +480,7 @@ def main(argv: list[str] | None = None) -> int:
         cfg.save(new_cfg, cli_config)
         resolved = cfg.Resolved(new_cfg, "first-run prompt")
 
-    import logging
-
-    logging.getLogger(__name__).info(
+    log.info(
         "credentials source: %s, transport: %s",
         resolved.source,
         args.transport or "auto",

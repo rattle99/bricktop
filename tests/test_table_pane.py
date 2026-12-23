@@ -480,6 +480,13 @@ def test_cluster_cells_and_panel(set_zone):
         ("c-1", "failed", 1),
         ("c-1", 0, ["no recent events"]),
         ("c-1", 6, [f"{n}m ago TYPE{n} [/d{n}]" for n in range(1, 6)]),
+        # An event without details ends with its type. An hour old, so the
+        # line still reads the same when the case runs well after collection.
+        (
+            "c-1",
+            (ClusterEventRow(now_ms() - HOUR_MS, "RUNNING", "", "c-1"),),
+            ["1h ago RUNNING"],
+        ),
         # Events of another cluster are no part of this one's panel.
         ("c-2", 0, None),
     ],

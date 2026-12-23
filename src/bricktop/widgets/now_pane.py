@@ -22,16 +22,20 @@ from textual.containers import Vertical
 from textual.widgets import DataTable
 
 from bricktop.services.databricks import ClusterRow, RunRow
-from bricktop.summary import Summary
+from bricktop.summary import Summary, auto_stop, ended_ms
 from bricktop.widgets.activity_pane import ActivityPane
-from bricktop.widgets.clusters_pane import (
+from bricktop.widgets.formatting import (
     IDLE_STYLE,
     STATE_STYLE,
-    auto_stop,
+    cell,
+    fmt_ago,
+    fmt_duration,
     idle_cell,
+    join_texts,
+    name_cell,
+    state_text,
+    why,
 )
-from bricktop.widgets.formatting import cell, fmt_ago, fmt_duration, join_texts
-from bricktop.widgets.runs_pane import name_cell, state_text
 from bricktop.widgets.table_pane import TablePane
 
 Row = RunRow | ClusterRow
@@ -113,10 +117,7 @@ class AttentionPane(NowTable):
     none_text = "Nothing needs attention"
 
     def run_cells(self, row: RunRow) -> tuple:
-        why = join_texts(
-            row.termination_code, row.termination_message, row.state_message
-        )
-        return (fmt_ago(row.end_time_ms or row.start_time_ms), cell(why))
+        return (fmt_ago(ended_ms(row)), cell(why(row)))
 
     def cluster_cells(self, row: ClusterRow) -> tuple:
         # From the idle time, not the last activity: that one may predate a
@@ -172,8 +173,8 @@ class NowPane(Vertical):
         """Show in both tables what the rows of scope come to."""
         attention: list[Row] = [*summary.failed, *summary.idle]
         self.query_one(AttentionPane).update_rows(attention, scope)
-        up = sorted(summary.up, key=lambda c: c.uptime_seconds or 0, reverse=True)
-        self.query_one(RunningPane).update_rows([*summary.running, *up], scope)
+        running: list[Row] = [*summary.running, *summary.up]
+        self.query_one(RunningPane).update_rows(running, scope)
         if self._placed is not None and self._placed.keeps_placed_focus:
             self._place_focus()
 

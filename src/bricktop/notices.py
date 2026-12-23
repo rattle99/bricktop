@@ -132,12 +132,13 @@ class NoticeTracker:
         """A notice for each watched run that has ended, and each new failure.
 
         gone holds the ids of watched runs the workspace no longer has, and
-        unreadable those whose lookup raised, with the reason. A
-        watched run is told once, when it ends, and its watch is dropped; so
-        is one whose lookup raised in MAX_LOOKUP_FAILURES calls in a row. Any
-        other run gives a notice when it was not seen failed before; more
-        than MAX_RUN_NOTICES of those share one. A failed run is remembered
-        for good, so it is never told twice.
+        unreadable those whose lookup raised, with the reason; a run among
+        rows was read, so it is in neither. A watched run is told once, when
+        it ends, and its watch is dropped; so is one whose lookup raised in
+        MAX_LOOKUP_FAILURES calls in a row. Any other run gives a notice when
+        it was not seen failed before; more than MAX_RUN_NOTICES of those
+        share one. A failed run is remembered for good, so it is never told
+        twice.
         """
         fetched = list(rows)
         # As before this call: a watched run that fails is told as ended only.
@@ -151,10 +152,9 @@ class NoticeTracker:
             Notice("information", f"{RUN_ENDED}{self._watched[run_id]}: {GONE}")
             for run_id in sorted(lost)
         ]
-        read = {r.run_id for r in fetched} | lost
-        told += self._count_failures(unreadable or {}, read)
         for run_id in {*ended, *lost}:
             del self._watched[run_id]
+        told += self._count_failures(unreadable or {})
         failed = {row.run_id: row for row in fetched if row.is_failed}
         if self._failed is None:
             # Silent for the failures only: a watch placed before this call
@@ -173,9 +173,7 @@ class NoticeTracker:
             return [*told, Notice("error", text)]
         return told + [_failed_run(row) for row in new]
 
-    def _count_failures(
-        self, unreadable: Mapping[int, str], read: set[int]
-    ) -> list[Notice]:
+    def _count_failures(self, unreadable: Mapping[int, str]) -> list[Notice]:
         """Count the lookups that raised; give up the watches at the most.
 
         A watched run whose lookup did not raise in this call, as one that
@@ -184,7 +182,7 @@ class NoticeTracker:
         counts = {
             run_id: self._lookup_failures.get(run_id, 0) + 1
             for run_id in unreadable
-            if run_id in self._watched and run_id not in read
+            if run_id in self._watched
         }
         given_up = sorted(r for r, n in counts.items() if n >= MAX_LOOKUP_FAILURES)
         self._lookup_failures = {

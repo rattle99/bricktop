@@ -157,7 +157,6 @@ def test_run_row_is_the_same_on_both_transports(monkeypatch, wrapped):
         "run_id": 884213,
         "job_id": 42,
         "run_name": "nightly-etl",
-        "job_name": "nightly-etl",
         "lifecycle_state": "TERMINATED",
         "result_state": "FAILED",
         "start_time_ms": 1_700_000_000_000,
@@ -423,7 +422,6 @@ def test_event_row_is_the_same_on_both_transports(monkeypatch, wrapped):
             ),
             {
                 "run_name": "nightly-etl",
-                "job_name": "nightly-etl",
                 "creator": ME,
                 "state_message": "Workload failed",
                 "termination_message": "Task failed",

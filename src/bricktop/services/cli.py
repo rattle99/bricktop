@@ -41,6 +41,11 @@ CLUSTER_PAGE_SIZE = 100
 MAX_CLUSTER_PAGES = 20
 
 
+def _listed(data: Any, key: str) -> list[Any]:
+    """The list the CLI printed: bare, or in an object under key."""
+    return data if isinstance(data, list) else (data or {}).get(key, [])
+
+
 class CliNotFoundError(RuntimeError):
     pass
 
@@ -170,7 +175,7 @@ class CliDatabricksClient:
     def _list_typed_cluster_json(self, sources: list[str]) -> list[dict[str, Any]]:
         """Each cluster as `clusters list` prints it, without last_activity_time."""
         data = self._run("clusters", "list", "--cluster-sources", ",".join(sources))
-        return data if isinstance(data, list) else (data or {}).get("clusters", [])
+        return _listed(data, "clusters")
 
     def fetch_active_runs(self) -> RunsResult:
         return RunsResult(*self._scan_runs("--active-only"))
@@ -186,7 +191,7 @@ class CliDatabricksClient:
         # The CLI's --limit caps the whole result; it is not the page size.
         cap = str(MAX_RUNS_SCANNED)
         data = self._run("jobs", "list-runs", *query, "--limit", cap)
-        runs = data if isinstance(data, list) else (data or {}).get("runs", [])
+        runs = _listed(data, "runs")
         scanned = [BaseRun.from_dict(item) for item in runs[:MAX_RUNS_SCANNED]]
         cut_off = len(scanned) == MAX_RUNS_SCANNED
         if cut_off:
@@ -219,8 +224,7 @@ class CliDatabricksClient:
             data = self._run(
                 "jobs", "list-runs", "--job-id", str(job_id), "--limit", str(limit)
             )
-            runs = data if isinstance(data, list) else (data or {}).get("runs", [])
-            return [BaseRun.from_dict(item) for item in runs]
+            return [BaseRun.from_dict(item) for item in _listed(data, "runs")]
 
         return load_run_detail(run_id, get_run, get_output, list_job_runs)
 
@@ -228,9 +232,9 @@ class CliDatabricksClient:
         self, cluster_id: str, limit: int = 20
     ) -> list[ClusterEventRow]:
         data = self._run("clusters", "events", cluster_id, "--limit", str(limit))
-        rows = data if isinstance(data, list) else (data or {}).get("events", [])
         return [
-            to_event_row(ClusterEvent.from_dict(e), cluster_id) for e in rows[:limit]
+            to_event_row(ClusterEvent.from_dict(e), cluster_id)
+            for e in _listed(data, "events")[:limit]
         ]
 
 

@@ -39,7 +39,7 @@ from databricks.sdk.service.jobs import (
 )
 
 from bricktop.services.runs import MAX_RUNS_SCANNED, RunsResult
-from bricktop.services.text import printable, printable_row
+from bricktop.services.text import UNNAMED, printable, printable_row
 
 if TYPE_CHECKING:
     from bricktop.services.run_detail import RunDetail
@@ -77,13 +77,18 @@ WAITING_LIFECYCLE_STATES = frozenset(
 )
 
 
-def _first_text(*candidates: str) -> str:
+def first_text(*candidates: object) -> str:
     """The first candidate that has text in it, on one line, single-spaced."""
     for candidate in candidates:
-        line = " ".join(candidate.split())
+        line = " ".join(str(candidate or "").split())
         if line:
             return line
     return ""
+
+
+def enum_str(value: Enum | None) -> str:
+    # The SDK parses a value its enum does not know to None.
+    return value.value if isinstance(value, Enum) else ""
 
 
 # How long a cluster with auto-stop off may sit idle before it is flagged:
@@ -132,9 +137,9 @@ class ClusterRow:
     def reason(self) -> str:
         """Why the cluster is unhealthy or still changing state; else empty."""
         if self.is_unhealthy:
-            return _first_text(self.termination_code, self.state_message)
+            return first_text(self.termination_code, self.state_message)
         if self.state in CHANGING_CLUSTER_STATES:
-            return _first_text(self.state_message)
+            return first_text(self.state_message)
         return ""
 
     @property
@@ -186,12 +191,47 @@ class ClusterRow:
         return "alert" if idle is not None and idle > limit else ""
 
 
+class RunLike:
+    """The rules a run and a task of a run share, read from fields of their rows.
+
+    Both rows are frozen dataclasses with these fields; this class has none.
+    """
+
+    lifecycle_state: str
+    result_state: str
+    start_time_ms: int | None
+    end_time_ms: int | None
+
+    @property
+    def shown_state(self) -> str:
+        """The result once it has ended with one, else the lifecycle state."""
+        ended = self.lifecycle_state in {"TERMINATED", "INTERNAL_ERROR"}
+        if ended and self.result_state:
+            return self.result_state
+        return self.lifecycle_state
+
+    @property
+    def is_failed(self) -> bool:
+        return (
+            self.result_state in FAILED_RESULT_STATES
+            or self.lifecycle_state == "INTERNAL_ERROR"
+        )
+
+    @property
+    def duration_seconds(self) -> int | None:
+        # End minus start: on a run of several tasks the API reports the setup,
+        # execution and cleanup durations of a task as 0.
+        if self.start_time_ms is None:
+            return None
+        end = self.end_time_ms or int(time.time() * 1000)
+        return max(0, (end - self.start_time_ms) // 1000)
+
+
 @dataclass(frozen=True)
-class RunRow:
+class RunRow(RunLike):
     run_id: int
     job_id: int | None
     run_name: str
-    job_name: str
     lifecycle_state: str
     result_state: str
     start_time_ms: int | None
@@ -210,42 +250,20 @@ class RunRow:
     termination_message: str = ""
 
     @property
-    def duration_seconds(self) -> int | None:
-        if self.start_time_ms is None:
-            return None
-        end = self.end_time_ms or int(time.time() * 1000)
-        return max(0, (end - self.start_time_ms) // 1000)
-
-    @property
     def is_active(self) -> bool:
         return self.lifecycle_state in _ACTIVE_LIFECYCLE_VALUES
-
-    @property
-    def is_failed(self) -> bool:
-        return (
-            self.result_state in FAILED_RESULT_STATES
-            or self.lifecycle_state == "INTERNAL_ERROR"
-        )
 
     @property
     def is_waiting(self) -> bool:
         return self.lifecycle_state in WAITING_LIFECYCLE_STATES
 
     @property
-    def shown_state(self) -> str:
-        """The result once the run has ended with one, else the lifecycle state."""
-        ended = self.lifecycle_state in {"TERMINATED", "INTERNAL_ERROR"}
-        if ended and self.result_state:
-            return self.result_state
-        return self.lifecycle_state
-
-    @property
     def reason(self) -> str:
         """Why the run failed or what it is waiting for; else empty."""
         if self.is_failed:
-            return _first_text(self.termination_code, self.state_message)
+            return first_text(self.termination_code, self.state_message)
         if self.is_waiting:
-            return _first_text(self.queue_reason, self.state_message)
+            return first_text(self.queue_reason, self.state_message)
         return ""
 
 
@@ -255,6 +273,11 @@ class ClusterEventRow:
     type: str
     details: str
     cluster_id: str
+
+    @property
+    def line(self) -> str:
+        """The event on one line: its type, then its details when it has any."""
+        return f"{self.type} {self.details}".strip()
 
 
 class NoBrowserCredentials(DefaultCredentials):
@@ -374,12 +397,17 @@ class DatabricksClient:
             log.debug("runs scan cut off after %d runs (%s)", MAX_RUNS_SCANNED, query)
         return [to_run_row(r) for r in scanned], cut_off
 
-    def fetch_run(self, run_id: int) -> RunRow | None:
-        """One run by id; None when the workspace has no such run."""
+    def _get_run(self, run_id: int) -> Run | None:
+        """One run as the SDK has it; None when the workspace has no such run."""
         try:
-            return to_run_row(self._w.jobs.get_run(run_id))
+            return self._w.jobs.get_run(run_id)
         except (NotFound, InvalidParameterValue):
             return None
+
+    def fetch_run(self, run_id: int) -> RunRow | None:
+        """One run by id; None when the workspace has no such run."""
+        run = self._get_run(run_id)
+        return None if run is None else to_run_row(run)
 
     def fetch_run_detail(self, run_id: int) -> RunDetail | None:
         """One run with its tasks; None when the workspace has no such run."""
@@ -388,21 +416,15 @@ class DatabricksClient:
 
         jobs = self._w.jobs
 
-        def get_run(run_id: int) -> Run | None:
-            try:
-                return jobs.get_run(run_id)
-            except (NotFound, InvalidParameterValue):
-                return None
-
         def get_output(task_run_id: int) -> RunOutput:
             return jobs.get_run_output(task_run_id)
 
-        def list_job_runs(job_id: int, limit: int) -> list[BaseRun]:
-            # limit is the page size here; islice is what stops the paging.
-            runs = jobs.list_runs(job_id=job_id, limit=limit, expand_tasks=False)
-            return list(itertools.islice(runs, limit))
+        def list_job_runs(job_id: int, limit: int) -> Iterator[BaseRun]:
+            # limit is the page size here; the loader stops the paging where
+            # it cuts the history.
+            return jobs.list_runs(job_id=job_id, limit=limit, expand_tasks=False)
 
-        return load_run_detail(run_id, get_run, get_output, list_job_runs)
+        return load_run_detail(run_id, self._get_run, get_output, list_job_runs)
 
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20
@@ -427,11 +449,6 @@ def _source_str(source: ClusterSource | None) -> str:
     return source.value if isinstance(source, ClusterSource) else str(source)
 
 
-def _enum_str(value: Enum | None) -> str:
-    # The SDK parses a value its enum does not know to None.
-    return value.value if isinstance(value, Enum) else ""
-
-
 def to_cluster_row(
     c: ClusterDetails, last_activity_ms: int | None = None
 ) -> ClusterRow:
@@ -447,7 +464,7 @@ def to_cluster_row(
     termination = c.termination_reason
     row = ClusterRow(
         cluster_id=c.cluster_id or "",
-        name=c.cluster_name or "(unnamed)",
+        name=c.cluster_name or UNNAMED,
         state=_state_str(c.state),
         workers=current_workers,
         min_workers=min_w,
@@ -461,8 +478,8 @@ def to_cluster_row(
         source=_source_str(c.cluster_source),
         raw=c,
         state_message=c.state_message or "",
-        termination_code=_enum_str(termination.code) if termination else "",
-        termination_type=_enum_str(termination.type) if termination else "",
+        termination_code=enum_str(termination.code) if termination else "",
+        termination_type=enum_str(termination.type) if termination else "",
         autotermination_minutes=c.autotermination_minutes,
         # The CLI prints the keys sorted and the SDK keeps the API's order,
         # so the pairs are sorted to be the same on both.
@@ -496,7 +513,7 @@ def _queue_reason(r: BaseRun | Run) -> str:
     queue = r.status.queue_details if r.status is not None else None
     if queue is None:
         return ""
-    return queue.message or _enum_str(queue.code)
+    return queue.message or enum_str(queue.code)
 
 
 def to_run_row(r: BaseRun | Run) -> RunRow:
@@ -510,7 +527,6 @@ def to_run_row(r: BaseRun | Run) -> RunRow:
         run_id=int(r.run_id or 0),
         job_id=r.job_id,
         run_name=r.run_name or "",
-        job_name=r.run_name or "",
         lifecycle_state=_lifecycle_str(state.life_cycle_state) if state else "",
         result_state=_result_str(state.result_state) if state else "",
         # The API reports a time it does not have as 0.
@@ -526,7 +542,7 @@ def to_run_row(r: BaseRun | Run) -> RunRow:
         raw=r,
         state_message=(state.state_message or "") if state else "",
         queue_reason=_queue_reason(r),
-        termination_code=_enum_str(termination.code) if termination else "",
+        termination_code=enum_str(termination.code) if termination else "",
         termination_message=(termination.message or "") if termination else "",
     )
     return printable_row(row)

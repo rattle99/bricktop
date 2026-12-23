@@ -19,15 +19,19 @@ from textual.widgets import DataTable, Static
 
 from bricktop.services.databricks import RunRow
 from bricktop.services.run_detail import RunDetail, TaskRow
-from bricktop.widgets.formatting import cell, fmt_duration, fmt_started
-from bricktop.widgets.runs_pane import RESULT_STYLE, state_text, why
+from bricktop.services.text import UNNAMED
+from bricktop.widgets.formatting import (
+    RESULT_STYLE,
+    cell,
+    fmt_duration,
+    fmt_started,
+    state_text,
+    why,
+)
 
 COLUMNS = ("Task", "State", "Time", "Runs", "Parameters")
 
-KEYS = (
-    "Esc or q close  o open in the browser  y copy link  r load again"
-    "  w watch"
-)
+KEYS = "Esc or q close  o open in the browser  y copy link  r load again  w watch"
 
 # Leads the line of the run on show among the last runs of its job.
 ON_SHOW = ">"
@@ -42,7 +46,7 @@ def _lines(*lines: Text | str) -> Text:
 def _header(run: RunRow, watching: bool) -> Text:
     """The run as the panel of the Runs tab tells it, on a few lines."""
     reason = why(run)
-    name = Text(run.run_name or "(unnamed)", "bold")
+    name = Text(run.run_name or UNNAMED, "bold")
     return _lines(
         Text.assemble(name, "  ", state_text(run, with_reason=False)),
         *([f"why: {reason}"] if reason else []),

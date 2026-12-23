@@ -10,10 +10,8 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import logging
-import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from enum import Enum
 from typing import Any
 
 from databricks.sdk.service.jobs import (
@@ -26,9 +24,11 @@ from databricks.sdk.service.jobs import (
 )
 
 from bricktop.services.databricks import (
-    FAILED_RESULT_STATES,
     WAITING_LIFECYCLE_STATES,
+    RunLike,
     RunRow,
+    enum_str,
+    first_text,
     to_run_row,
 )
 from bricktop.services.text import printable, printable_row
@@ -45,7 +45,7 @@ HISTORY_RUNS = 10
 
 
 @dataclass(frozen=True)
-class TaskRow:
+class TaskRow(RunLike):
     """One task of a run.
 
     run_id is the run of the task itself, which its output is read by. kind
@@ -67,30 +67,6 @@ class TaskRow:
     error: str = ""
     trace: str = ""
 
-    @property
-    def shown_state(self) -> str:
-        """The result once the task has ended with one, else the lifecycle state."""
-        ended = self.lifecycle_state in {"TERMINATED", "INTERNAL_ERROR"}
-        if ended and self.result_state:
-            return self.result_state
-        return self.lifecycle_state
-
-    @property
-    def is_failed(self) -> bool:
-        return (
-            self.result_state in FAILED_RESULT_STATES
-            or self.lifecycle_state == "INTERNAL_ERROR"
-        )
-
-    @property
-    def duration_seconds(self) -> int | None:
-        # End minus start: on a run of several tasks the API reports the setup,
-        # execution and cleanup durations of a task as 0.
-        if self.start_time_ms is None:
-            return None
-        end = self.end_time_ms or int(time.time() * 1000)
-        return max(0, (end - self.start_time_ms) // 1000)
-
 
 @dataclass(frozen=True)
 class RunDetail:
@@ -107,20 +83,6 @@ class RunDetail:
     parameters: list[tuple[str, str]]
     history: list[RunRow]
     tasks_cut: bool = False
-
-
-def _text(*candidates: object) -> str:
-    """The first candidate that has text in it, on one line, single-spaced."""
-    for candidate in candidates:
-        line = " ".join(str(candidate or "").split())
-        if line:
-            return line
-    return ""
-
-
-def _enum(value: Enum | None) -> str:
-    # The SDK parses a value its enum does not know to None.
-    return value.value if isinstance(value, Enum) else ""
 
 
 def _sql_code(task: SqlTask) -> str:
@@ -146,7 +108,7 @@ _TASK_KINDS: tuple[tuple[str, str, Callable[[Any], object]], ...] = (
     ("spark_submit_task", "spark-submit", lambda t: " ".join(t.parameters or [])),
     ("pipeline_task", "pipeline", lambda t: t.pipeline_id),
     ("run_job_task", "job", lambda t: t.job_id),
-    ("condition_task", "condition", lambda t: f"{t.left} {_enum(t.op)} {t.right}"),
+    ("condition_task", "condition", lambda t: f"{t.left} {enum_str(t.op)} {t.right}"),
     ("for_each_task", "for each", lambda t: t.inputs),
 )
 
@@ -184,7 +146,7 @@ def _what_it_runs(task: RunTask) -> tuple[str, str, str]:
                 for name in _PARAMETER_FIELDS
                 for item in _items(getattr(work, name, None))
             ]
-            return kind, _text(code(work)), _text(" ".join(items))
+            return kind, first_text(code(work)), first_text(" ".join(items))
     return "", "", ""
 
 
@@ -194,8 +156,8 @@ def _task_row(task: RunTask) -> TaskRow:
     row = TaskRow(
         task_key=task.task_key or "",
         run_id=int(task.run_id or 0),
-        lifecycle_state=_enum(state.life_cycle_state) if state else "",
-        result_state=_enum(state.result_state) if state else "",
+        lifecycle_state=enum_str(state.life_cycle_state) if state else "",
+        result_state=enum_str(state.result_state) if state else "",
         # The API reports a time it does not have as 0.
         start_time_ms=task.start_time or None,
         end_time_ms=task.end_time or None,
@@ -207,8 +169,8 @@ def _task_row(task: RunTask) -> TaskRow:
     if not (row.is_failed or row.lifecycle_state in WAITING_LIFECYCLE_STATES):
         return printable_row(row)
     ended = task.status.termination_details if task.status else None
-    why = _text(
-        _enum(ended.code) if ended else "",
+    why = first_text(
+        enum_str(ended.code) if ended else "",
         ended.message if ended else "",
         state.state_message if state else "",
     )
@@ -256,7 +218,8 @@ def load_run_detail(
     get_output takes the run id of a task, never that of the run, and is asked
     for the first MAX_FAILED_OUTPUTS failed tasks only; when it raises, that
     task stays without error and trace. list_job_runs(job_id, limit) lists the
-    runs of a job newest first and is asked only for a run of a job; when it
+    runs of a job newest first and is asked only for a run of a job; no more
+    than limit of them are read, so it may hand over a lazy iterator. When it
     raises, the history is empty.
     """
     run = get_run(run_id)

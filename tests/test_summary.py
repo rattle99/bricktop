@@ -56,7 +56,7 @@ def test_summarize_counts_what_needs_attention(clusters, runs, counts):
     ) == counts
 
 
-def test_summarize_puts_the_newest_and_the_longest_idle_first():
+def test_summarize_puts_the_newest_and_the_longest_idle_or_up_first():
     now = now_ms()
     runs = [
         run_row(1, start_time_ms=now - 2 * HOUR_MS),
@@ -64,13 +64,18 @@ def test_summarize_puts_the_newest_and_the_longest_idle_first():
         failed_run(3, end_time_ms=now - 3 * HOUR_MS),
         failed_run(4, end_time_ms=now - HOUR_MS),
     ]
-    clusters = [idle_cluster(HOUR_MS, "a"), idle_cluster(3 * HOUR_MS, "b")]
+    clusters = [
+        idle_cluster(HOUR_MS, "a"),
+        idle_cluster(3 * HOUR_MS, "b"),
+        cluster_row("c", start_time_ms=now - 9 * HOUR_MS),
+    ]
 
     summary = summarize(clusters, runs, now)
 
     assert [r.run_id for r in summary.running] == [2, 1]
     assert [r.run_id for r in summary.failed] == [4, 3]
     assert [c.cluster_id for c in summary.idle] == ["b", "a"]
+    assert [c.cluster_id for c in summary.up] == ["c", "a", "b"]
 
 
 @pytest.mark.parametrize(

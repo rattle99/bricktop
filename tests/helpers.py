@@ -96,7 +96,6 @@ def run_row(
         "raw": None,
         **fields,
     }
-    values.setdefault("job_name", values["run_name"])
     return RunRow(
         run_id=run_id,
         lifecycle_state=lifecycle_state,

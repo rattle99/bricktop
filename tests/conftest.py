@@ -8,13 +8,12 @@ from collections.abc import Callable, Iterator
 
 import pytest
 
-from bricktop import paths
-
 # No test is about an animation, and without them the suite takes about 74 s
-# instead of 84 s. Textual reads this once, when it is first imported, which
-# the helpers do.
+# instead of 84 s. Textual reads this once, when it is first imported, so it
+# is set before bricktop or the helpers are imported.
 os.environ.setdefault("TEXTUAL_ANIMATIONS", "none")
 
+from bricktop import paths  # noqa: E402
 from tests.helpers import FIXED_MS  # noqa: E402
 
 

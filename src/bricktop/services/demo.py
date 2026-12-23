@@ -284,7 +284,6 @@ def _run_row(run_id: int, began: float, run: _Run, now: float) -> RunRow:
         run_id=run_id,
         job_id=job_id,
         run_name=run.job,
-        job_name=run.job,
         lifecycle_state="TERMINATED" if ended else state,
         result_state=state if ended else "",
         start_time_ms=_ms(began),

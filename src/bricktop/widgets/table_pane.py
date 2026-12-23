@@ -1,4 +1,4 @@
-"""Generic table-with-detail pane used by the Clusters and Runs tabs.
+"""Generic table pane, detail panel optional, used by the Clusters, Runs and Now tabs.
 
 The pane keeps the latest rows, each under a stable string key (the row's
 id), and shows them through one view: an optional filter, then the order
@@ -32,7 +32,7 @@ one and hidden on a short one. bricktop.tcss places it. A pane with an empty
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
@@ -76,6 +76,11 @@ def empty_text(
         return f'Nothing matches "{needle}". Press Esc to clear the filter.'
     widen = "" if scope == "everyone" else " Press m to widen the scope."
     return f"{none or f'No {rows_label}'} in scope {scope}.{widen}"
+
+
+def plain_text(cells: Iterable[object]) -> str:
+    """Return the cells of a row as one line of plain text, as the filter reads it."""
+    return " ".join(v.plain if isinstance(v, Text) else str(v) for v in cells)
 
 
 def _cell_width(value: object) -> int:
@@ -125,19 +130,21 @@ class PaneTable(DataTable):
 
 
 class TablePane(Horizontal, Generic[R]):
-    """A DataTable with a detail panel for the row under the cursor.
+    """A DataTable with an optional detail panel for the row under the cursor.
 
     The panel is to the right of the table on a wide screen, below it on a
     narrow one and hidden on a short one.
 
-    Subclasses must set ``COLUMNS``, ``css_class``, ``table_id``, ``detail_id``,
-    ``empty_label`` and ``rows_label``; and override ``row_key``, ``cells``, and
-    ``render_detail``. One that leaves ``detail_id`` empty has no detail panel
-    and needs no ``render_detail``.
-    They may set ``loading_text`` and ``none_text`` to word the line shown
-    when there are no rows otherwise. They may override ``sort_key`` to order
-    the rows, ``search_text`` to let the filter find more than the cells show,
-    and ``above_table`` to put widgets over the table. ``cells`` may show more
+    Subclasses must set ``COLUMNS``, ``css_class`` and ``table_id``, and
+    override ``row_key`` and ``cells``. One with a detail panel also sets
+    ``detail_id`` and ``detail_content_id`` and overrides ``render_detail``;
+    it may set ``empty_label``, shown there while no row is selected. One
+    that leaves ``detail_id`` empty has no panel and needs none of these.
+    They may set ``rows_label`` to name the rows in the line shown when
+    there are none, or ``loading_text`` and ``none_text`` to word that line
+    otherwise. They may override ``sort_key`` to order the rows,
+    ``search_text`` to let the filter find more than the cells show, and
+    ``above_table`` to put widgets over the table. ``cells`` may show more
     while ``roomy`` is true.
     """
 
@@ -205,7 +212,7 @@ class TablePane(Horizontal, Generic[R]):
     def cells(self, row: R) -> tuple:
         raise NotImplementedError
 
-    def render_detail(self, row: R | None) -> str:
+    def render_detail(self, row: R) -> str:
         raise NotImplementedError
 
     def sort_key(self, row: R) -> Any:
@@ -214,9 +221,7 @@ class TablePane(Horizontal, Generic[R]):
 
     def search_text(self, row: R) -> str:
         """Return the text the filter looks in: the plain text of the cells."""
-        return " ".join(
-            v.plain if isinstance(v, Text) else str(v) for v in self.cells(row)
-        )
+        return plain_text(self.cells(row))
 
     def above_table(self) -> ComposeResult:
         """Return the widgets shown above the table; none by default."""

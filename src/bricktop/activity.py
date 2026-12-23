@@ -10,6 +10,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
+from bricktop.services.text import UNNAMED
+
 if TYPE_CHECKING:
     from bricktop.services.databricks import ClusterRow, RunRow
 
@@ -18,9 +20,6 @@ R = TypeVar("R")
 # A row seen for the first time is only worth a line while it is in one of these.
 CLUSTER_TRANSIENT_STATES = frozenset({"PENDING", "RUNNING", "RESTARTING"})
 RUN_TRANSIENT_STATES = frozenset({"PENDING", "RUNNING", "QUEUED"})
-
-# What the row of a cluster without a name carries in its place.
-UNNAMED = "(unnamed)"
 
 
 @dataclass(frozen=True)

@@ -554,7 +554,7 @@ class BricktopApp(App):
                         key=cid,
                         entity=label,
                         kind="CLUSTER",
-                        summary=f"{r.type} {r.details}".strip(),
+                        summary=r.line,
                     )
                 )
         if events:
