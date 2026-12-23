@@ -6,7 +6,7 @@
 
 A Textual TUI system monitor for Databricks. Think `btop` or `k9s`, but for your Databricks workspace.
 
-![bricktop over sample data: the Dashboard, Clusters, Runs and Activity tabs, a failed run with its reason, the scope widening to everyone and a filter on the runs](https://raw.githubusercontent.com/rattle99/bricktop/master/assets/demo.gif)
+![bricktop over sample data: the Now tab with a failed run and an idle cluster, the tasks and stack trace of that run, a cluster with its tags and recent events, the runs as the scope widens to everyone, a watched run and the toast when a run fails](https://raw.githubusercontent.com/rattle99/bricktop/master/assets/demo.gif)
 
 Recorded from `bricktop --demo`, which runs on sample data.
 
