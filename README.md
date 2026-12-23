@@ -62,8 +62,9 @@ go to **User Settings > Developer > Access tokens > Generate new token**.
 What you enter is saved to `~/.config/bricktop/config.toml` with permission
 `600`.
 
-When the sign-in fails, the banner names the command to run. See
-[Credentials](#credentials) for where bricktop looks for a workspace.
+When a sign-in without a token fails, the banner names the command to
+run. See [Credentials](#credentials) for where bricktop looks for a
+workspace.
 
 ## Credentials
 
@@ -93,9 +94,9 @@ a profile.
 |---|---|
 | `?` | Help overlay |
 | `f` | Freeze / unfreeze polling |
-| `+` / `-` | Adjust refresh interval (2 to 60s) |
+| `+` / `-` | Adjust refresh interval (2 to 60s); `=` works as `+` |
 | `r` | Force refresh now / retry a failed setup |
-| `Enter` | Show the detail of the selected run; on a cluster of the Now tab, go to it on the Clusters tab |
+| `Enter` | Show the detail of the selected run (`Esc` or `q` closes it); on a cluster of the Now tab, go to it on the Clusters tab |
 | `o` | Open the selected cluster or run in the browser |
 | `y` | Copy link to the page of the selected cluster or run |
 | `w` | Watch the selected run, or stop watching it: you are told once when it ends |
@@ -197,7 +198,8 @@ and exits:
 - up: running clusters.
 
 It counts the scope saved in `config.toml` unless `--scope` names another, and
-it looks at runs started in the last 24 hours. In tmux:
+it looks at runs started in the last 24 hours, or in the
+[run window](#run-window) when that is shorter. In tmux:
 
 ```
 set -g status-interval 30
@@ -223,10 +225,11 @@ had already failed or was already idle when bricktop started is not
 announced.
 
 To follow one run, press `w` on it on the Now or Runs tab or in its detail;
-any run can be watched, whoever started it. When it ends you are told once,
-with its result. Press `w` again to stop watching. Watches last until
-bricktop quits, and at most 20 runs are watched at once. A watched run that
-bricktop cannot read three times in a row is dropped, with a notification.
+any run that has not ended can be watched, whoever started it. When it
+ends you are told once, with its result. Press `w` again to stop watching.
+Watches last until bricktop quits, and at most 20 runs are watched at once.
+A watched run that bricktop cannot read three times in a row is dropped,
+with a notification.
 
 A notification is a toast in bricktop and the terminal bell, which a
 terminal or tmux can turn into a visual flag or mute.
@@ -273,7 +276,7 @@ run_window_hours = 168
 | `~/.local/state/bricktop/bricktop.log` | Rotating log file (2 MB, 3 backups). |
 | `~/.databrickscfg` | Read transparently if present; never written. |
 
-All three paths honour their `XDG_*_HOME` env vars if set.
+The first two paths honour `XDG_CONFIG_HOME` and `XDG_STATE_HOME` if set.
 
 ## Troubleshooting
 
@@ -286,19 +289,19 @@ bricktop doctor
 It prints the resolved paths, the credential source, and runs a
 `current-user me` call to verify connectivity. It takes the same
 `--profile`, `--config`, `--databricks-cfg` and `--transport` options as
-the app, so it checks the same credentials. Detailed traces of every
-refresh tick land in `~/.local/state/bricktop/bricktop.log`.
+the app, so it checks the same credentials. Errors and their tracebacks
+are logged to `~/.local/state/bricktop/bricktop.log`.
 
 bricktop falls back to the `databricks` CLI automatically when the
 Python SDK gets no response from your workspace (connection, TLS or
 timeout errors), or when the workspace refuses even to identify you, for
 example because an IP access list rejects the SDK's requests. A
 permission error on a single resource does not switch transports. A
-one-time toast notifies you and the active transport appears in the
-header subtitle. To force a specific transport, pass `--transport sdk` or
-`--transport cli`. The fallback is developed against Databricks CLI 1.28;
-older versions may lack flags it uses. Without a token, a sign-in that
-fails at start-up is reported and does not switch to the CLI.
+one-time toast notifies you of the switch. To force a specific transport,
+pass `--transport sdk` or `--transport cli`. The fallback is developed
+against Databricks CLI 1.32; older versions may lack flags it uses.
+Without a token, a sign-in that fails at start-up is reported and does
+not switch to the CLI.
 
 The fallback requires the official Databricks CLI on `PATH`:
 
@@ -319,14 +322,17 @@ bricktop doctor                         # prints resolved paths and connectivity
 bricktop doctor --profile staging       # options also work after the subcommand
 bricktop status                         # one line for a status bar, then exits
 bricktop status --json                  # the same summary as JSON for scripts
+bricktop status --scope tagged          # counts this scope, not the saved one
 bricktop --debug                        # enables debug logging
-bricktop --reset-config                 # deletes config.toml and relaunches
+bricktop --reset-config                 # deletes config.toml before launching
 bricktop --demo                         # sample data, no workspace or credentials
 bricktop --config /path/to/cfg.toml     # alternate bricktop config file
 bricktop --databricks-cfg /path/to/cfg  # alternate ~/.databrickscfg path
 bricktop --profile staging              # use this profile of the databricks cfg
 bricktop --transport sdk                # force the Python SDK transport
 bricktop --transport cli                # force the databricks CLI transport
+bricktop --version                      # prints the version and exits
+bricktop --help                         # lists the options; also after a subcommand
 ```
 
 An explicit `--profile` wins over `DATABRICKS_HOST` and `DATABRICKS_TOKEN`, and
