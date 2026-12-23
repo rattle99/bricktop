@@ -12,7 +12,7 @@ Recorded from `bricktop --demo`, which runs on sample data.
 
 ## Features
 
-- Now tab: what needs attention (runs that failed in the last 24 hours and clusters idling past their limit), what is running, and the recent activity.
+- Now tab: what needs attention (runs that failed in the last 24 hours and idle clusters with auto-stop off), what is running, and the recent activity.
 - Clusters tab: your all-purpose clusters with state, uptime, workers, and idle time; the detail panel adds the tags of the selected cluster and its five most recent events.
 - Runs tab: your runs started in the last 3 days by default, plus anything still active, with state, start time, and duration.
 - Run detail: press `Enter` on a run for its tasks and their states, the error and stack trace of a failed task, its parameters and the last runs of the same job.
@@ -172,10 +172,12 @@ lists each failure with its reason at any width. Press `Enter` on the run to
 see the error and stack trace of the task that failed. On a wide terminal, from
 about 175 columns, the reason is next to the state as well. A queued or
 waiting run shows why it waits in the same places. A cluster's idle time
-shows against its auto-stop, in red once past it, or after 30 minutes with
-auto-stop off. Press `y` to copy the link of the selected run and give it to
-the agent. When one of the agent's runs fails, bricktop tells you with a
-toast and the terminal bell (see [Notifications](#notifications)).
+shows against its auto-stop, in red when the cluster has auto-stop off and has
+reported no activity for 30 minutes. The idle time is the one the workspace
+reports, and shows as `-` when it reports none since the cluster last started.
+Press `y` to copy the link of the selected run and give it to the agent.
+When one of the agent's runs fails, bricktop tells you with a toast and the
+terminal bell (see [Notifications](#notifications)).
 
 A script or an agent can read the same summary without the interface, with
 `bricktop status --json --scope tagged`. Each failed run comes with its id,
@@ -190,8 +192,8 @@ and exits:
 
 - running: runs in scope that are active now.
 - failed: runs in scope that failed in the last 24 hours.
-- idle: running clusters idle past their auto-stop, or for 30 minutes with
-  auto-stop off.
+- idle: running clusters that have auto-stop off and have reported no
+  activity for 30 minutes.
 - up: running clusters.
 
 It counts the scope saved in `config.toml` unless `--scope` names another, and
@@ -213,8 +215,8 @@ clusters and active runs for scripts. To see it on sample data, run
 While it runs, bricktop tells you when something of yours needs you:
 
 - a run that fails,
-- a cluster that sits idle past its auto-stop, or for 30 minutes with
-  auto-stop off.
+- a cluster that has auto-stop off and has reported no activity for 30
+  minutes.
 
 This goes for your own work and for tagged work (see [Scope](#scope)). What
 had already failed or was already idle when bricktop started is not

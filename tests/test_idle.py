@@ -25,7 +25,10 @@ IDLE_COLUMN = ClustersPane.COLUMNS.index("Idle")
 def _cluster(
     state: str = "RUNNING", idle: int | None = None, auto_stop: int | None = None
 ) -> ClusterRow:
-    """A cluster idle for so many seconds, with auto-stop set to so many minutes."""
+    """A cluster idle for so many seconds, with auto-stop set to so many minutes.
+
+    It started three days ago: activity from before then leaves it no idle time.
+    """
     return cluster_row(
         state=state,
         start_time_ms=FIXED_MS - 3 * DAY * 1000,
@@ -65,39 +68,66 @@ def test_auto_stop_seconds(minutes, seconds):
         ("RUNNING", 30 * MINUTE, 0, "alert"),
         ("RESIZING", 45 * MINUTE, 0, "alert"),
         ("RESTARTING", 45 * MINUTE, None, "alert"),
-        # Auto-stop off and no idle time reported: a warning.
+        # Auto-stop off and no idle time known, none reported or only from
+        # before the start: a warning.
         ("RUNNING", None, None, "warn"),
         ("RUNNING", None, 0, "warn"),
         ("RESIZING", None, None, "warn"),
-        # Auto-stop on: an alert only once the idle time is beyond the limit.
+        ("RUNNING", 4 * DAY, None, "warn"),
+        # Auto-stop on: never an alert, the workspace stops the cluster itself.
         ("RUNNING", 12 * MINUTE, 60, ""),
-        ("RUNNING", 60 * MINUTE - 1, 60, ""),
-        ("RUNNING", 60 * MINUTE, 60, ""),
-        ("RUNNING", 60 * MINUTE + 1, 60, "alert"),
-        ("RUNNING", 3 * HOUR, 60, "alert"),
-        ("RESTARTING", 11 * MINUTE, 10, "alert"),
-        # The 30 minutes do not count for a cluster that stops by itself.
+        ("RUNNING", 60 * MINUTE + 1, 60, ""),
+        ("RUNNING", 3 * DAY, 60, ""),
+        ("RESTARTING", 11 * MINUTE, 10, ""),
         ("RUNNING", 45 * MINUTE, 120, ""),
-        ("RUNNING", 12 * MINUTE, 10, "alert"),
-        # Auto-stop on and no idle time reported: the cluster still stops.
         ("RUNNING", None, 60, ""),
         ("RESIZING", None, 10, ""),
+        ("RUNNING", 4 * DAY, 60, ""),
     ],
 )
 def test_idle_level(state, idle, auto_stop, level):
     assert _cluster(state, idle, auto_stop).idle_level == level
 
 
-def test_uptime_counts_from_the_last_start_and_bounds_the_idle_time():
+def test_uptime_counts_from_the_last_start():
     assert _cluster("RUNNING").uptime_seconds == 3 * DAY
-    # Restarted ten minutes ago, still carrying the activity time of before.
     row = dataclasses.replace(
-        _cluster("RUNNING", 2 * HOUR, 60),
-        last_restarted_ms=FIXED_MS - 10 * MINUTE * 1000,
+        _cluster("RUNNING"), last_restarted_ms=FIXED_MS - 10 * MINUTE * 1000
     )
 
-    assert row.idle_seconds == row.uptime_seconds == 10 * MINUTE
-    assert row.idle_level == ""
+    assert row.uptime_seconds == 10 * MINUTE
+
+
+def _ago(seconds: int | None) -> int | None:
+    return None if seconds is None else FIXED_MS - seconds * 1000
+
+
+@pytest.mark.parametrize(
+    ("start", "restart", "activity", "idle"),
+    [
+        # Activity since the current start, or at it: the time since then.
+        (3 * DAY, None, 2 * HOUR, 2 * HOUR),
+        (3 * DAY, None, 3 * DAY, 3 * DAY),
+        (3 * DAY, 10 * MINUTE, 5 * MINUTE, 5 * MINUTE),
+        # Activity from before the current start says nothing about this run,
+        # also when it falls between the first start and a restart.
+        (3 * DAY, None, 3 * DAY + 1, None),
+        (3 * DAY, 10 * MINUTE, 2 * HOUR, None),
+        # The start unknown: the time since the activity, however long.
+        (None, None, 4 * DAY, 4 * DAY),
+        (3 * DAY, None, None, None),
+    ],
+)
+def test_idle_time_counts_only_activity_since_the_current_start(
+    start, restart, activity, idle
+):
+    row = cluster_row(
+        start_time_ms=_ago(start),
+        last_restarted_ms=_ago(restart),
+        last_activity_ms=_ago(activity),
+    )
+
+    assert row.idle_seconds == idle
 
 
 @pytest.mark.parametrize(
@@ -107,12 +137,12 @@ def test_uptime_counts_from_the_last_start_and_bounds_the_idle_time():
         (_cluster("TERMINATED", 2 * HOUR, 60), "-", ""),
         (_cluster("TERMINATED", None, 0), "-", ""),
         (_cluster("PENDING", None, None), "-", ""),
-        # Auto-stop on.
+        # Auto-stop on: no colour, even past the limit.
         (_cluster("RUNNING", 12 * MINUTE, 60), "12m / 60m", ""),
         (_cluster("RUNNING", 60 * MINUTE, 60), "1h00m / 60m", ""),
-        (_cluster("RUNNING", 60 * MINUTE + 1, 60), "1h00m / 60m", "bold red"),
-        (_cluster("RUNNING", 75 * MINUTE, 60), "1h15m / 60m", "bold red"),
+        (_cluster("RUNNING", 75 * MINUTE, 60), "1h15m / 60m", ""),
         (_cluster("RUNNING", None, 60), "- / 60m", ""),
+        (_cluster("RUNNING", 4 * DAY, 60), "- / 60m", ""),
         (_cluster("RUNNING", 12 * MINUTE, 10_000), "12m / 10000m", ""),
         # Auto-stop off.
         (_cluster("RUNNING", 12 * MINUTE, None), "12m / off", ""),
@@ -123,6 +153,7 @@ def test_uptime_counts_from_the_last_start_and_bounds_the_idle_time():
         (_cluster("RUNNING", 2 * DAY + 3 * HOUR, 0), "2d03h / off", "bold red"),
         (_cluster("RUNNING", None, None), "- / off", "yellow"),
         (_cluster("RESTARTING", None, 0), "- / off", "yellow"),
+        (_cluster("RUNNING", 4 * DAY, None), "- / off", "yellow"),
         # Below an hour the idle time is in whole minutes.
         (_cluster("RUNNING", 0, 60), "0m / 60m", ""),
         (_cluster("RUNNING", 45, 60), "0m / 60m", ""),
@@ -151,13 +182,9 @@ def _style(line: Content) -> str:
     ("row", "idle", "style", "auto_stop"),
     [
         (_cluster("RUNNING", 12 * MINUTE, 60), "idle: 12m00s", "", "auto-stop: 60m"),
-        (
-            _cluster("RUNNING", 75 * MINUTE, 60),
-            "idle: 1h15m",
-            "bold red",
-            "auto-stop: 60m",
-        ),
+        (_cluster("RUNNING", 75 * MINUTE, 60), "idle: 1h15m", "", "auto-stop: 60m"),
         (_cluster("RUNNING", None, 60), "idle: -", "", "auto-stop: 60m"),
+        (_cluster("RUNNING", 4 * DAY, 60), "idle: -", "", "auto-stop: 60m"),
         (_cluster("RUNNING", 12 * MINUTE, 0), "idle: 12m00s", "", "auto-stop: off"),
         (
             _cluster("RUNNING", 45 * MINUTE, None),
@@ -167,6 +194,7 @@ def _style(line: Content) -> str:
         ),
         (_cluster("RUNNING", None, None), "idle: -", "yellow", "auto-stop: off"),
         (_cluster("RUNNING", None, 0), "idle: -", "yellow", "auto-stop: off"),
+        (_cluster("RUNNING", 4 * DAY, 0), "idle: -", "yellow", "auto-stop: off"),
         # A cluster that is not alive keeps both lines, in no colour, and has
         # no idle time, as in the cell.
         (_cluster("TERMINATED", 2 * HOUR, 60), "idle: -", "", "auto-stop: 60m"),

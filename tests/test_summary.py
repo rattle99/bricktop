@@ -11,7 +11,6 @@ from tests.helpers import (
     FIXED_MS,
     HOST,
     HOUR_MS,
-    MINUTE_MS,
     cluster_row,
     failed_run,
     idle_cluster,
@@ -37,11 +36,12 @@ from tests.helpers import (
             (0, 0, 0, 0),
         ),
         ([], [run_row(lifecycle_state="RUNNING")], (1, 0, 0, 0)),
-        # Idle levels: alert counts, warn and none do not.
+        # Idle levels: alert counts, warn and none do not, nor does a cluster
+        # idle past its auto-stop.
         ([idle_cluster(2 * HOUR_MS)], [], (0, 0, 1, 1)),
         ([idle_cluster(None)], [], (0, 0, 0, 1)),
         (
-            [idle_cluster(10 * MINUTE_MS, autotermination_minutes=60)],
+            [idle_cluster(2 * HOUR_MS, autotermination_minutes=60)],
             [],
             (0, 0, 0, 1),
         ),
@@ -107,9 +107,7 @@ def test_as_json_describes_each_row_by_its_named_fields():
         state_message="Task failed",
         termination_message="ValueError: bad input",
     )
-    idle = idle_cluster(
-        2 * HOUR_MS, "0512-idle", name="agent-box", autotermination_minutes=60
-    )
+    idle = idle_cluster(2 * HOUR_MS, "0512-idle", name="agent-box")
     running = run_row(
         8, "QUEUED", start_time_ms=FIXED_MS, queue_reason="Max concurrent runs"
     )
@@ -145,7 +143,7 @@ def test_as_json_describes_each_row_by_its_named_fields():
             "id": "0512-idle",
             "name": "agent-box",
             "state": "RUNNING",
-            "reason": "idle 2h00m, auto-stop 60m",
+            "reason": "idle 2h00m, auto-stop off",
             "message": "",
             "url": f"{HOST}/compute/clusters/0512-idle",
         },

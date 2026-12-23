@@ -97,7 +97,7 @@ class NowTable(TablePane[Row]):
 
 
 class AttentionPane(NowTable):
-    """The runs that failed and the clusters that idle past their limit."""
+    """The runs that failed and the clusters that are flagged as idle."""
 
     BORDER_TITLE = "Needs attention"
     COLUMNS = ("What", "Name", "State", "Since", "Why")
@@ -108,8 +108,7 @@ class AttentionPane(NowTable):
         return (fmt_ago(ended_ms(row)), cell(why(row)))
 
     def cluster_cells(self, row: ClusterRow) -> tuple:
-        # From the idle time, not the last activity: that one may predate a
-        # restart, and Why goes by the idle time.
+        # From the idle time, as Why is, so that the two cells always agree.
         idle = row.idle_seconds
         now_ms = int(time.time() * 1000)
         since = None if idle is None else now_ms - idle * 1000

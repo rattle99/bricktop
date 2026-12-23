@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from bricktop.scope import SCOPES, Scope
-from bricktop.services.databricks import IDLE_ALERT_SECONDS, ClusterRow, RunRow
+from bricktop.services.databricks import ClusterRow, RunRow
 from bricktop.services.demo import TAG_PREFIX, TAG_USER, DemoClient
+from bricktop.summary import summarize
 from tests.helpers import DAY_MS, HOUR_MS, FakeClock
 
 T0 = 1_750_000_000.0
@@ -128,7 +131,7 @@ def test_detail_of_an_active_run_has_a_running_task_between_done_and_waiting():
     assert client.fetch_run_detail(0) is None
 
 
-def test_each_scope_shows_runs_and_clusters_of_its_own():
+def test_each_scope_shows_runs_and_clusters_of_its_own(monkeypatch):
     client = _client_at(30)
     runs = client.fetch_recent_runs(WEEK_MS).rows
     clusters = client.fetch_all_purpose_clusters()
@@ -145,16 +148,13 @@ def test_each_scope_shows_runs_and_clusters_of_its_own():
         cluster_sets.add(cluster_ids)
 
     assert len(run_sets) == len(cluster_sets) == len(SCOPES)
-    # The default scope must show the idle flag; idle_seconds reads the real clock.
+    # The default scope must show its idle cluster in Needs attention. The rows
+    # read their idle time off the clock, so it stands where the client's does.
+    monkeypatch.setattr(time, "time", lambda: T0 + 30)
     mine = Scope("mine", client.me(), TAG_PREFIX, TAG_USER)
-    assert any(
-        c.state == "RUNNING"
-        and not c.autotermination_minutes
-        and c.last_activity_ms is not None
-        and T0 + 30 - c.last_activity_ms / 1000 >= IDLE_ALERT_SECONDS
-        for c in clusters
-        if mine.matches_cluster(c)
-    )
+    shown = [c for c in clusters if mine.matches_cluster(c)]
+    idle = summarize(shown, [], int((T0 + 30) * 1000)).idle
+    assert [c.name for c in idle] == ["analytics-adhoc"]
     # And the detail panel has tags to show.
     assert any(c.custom_tags for c in clusters if mine.matches_cluster(c))
 

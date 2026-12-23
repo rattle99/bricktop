@@ -792,11 +792,8 @@ async def test_now_tab_and_cards_show_what_needs_attention_and_what_runs():
         start_time_ms=now - 5 * MINUTE_MS,
         queue_reason="Max concurrent runs",
     )
-    # With auto-stop off, as the helper leaves it. Its last activity is from
-    # before the restart, so it has been idle for as long as it has been up.
-    idle = idle_cluster(
-        4 * HOUR_MS, "c-1", name="adhoc", last_restarted_ms=now - 192 * MINUTE_MS
-    )
+    # With auto-stop off, as the helper leaves it.
+    idle = idle_cluster(192 * MINUTE_MS, "c-1", name="adhoc")
     busy = cluster_row(
         "c-2", "shared", start_time_ms=now - 9 * HOUR_MS, last_activity_ms=now
     )

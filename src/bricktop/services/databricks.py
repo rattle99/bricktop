@@ -162,12 +162,16 @@ class ClusterRow:
 
     @property
     def idle_seconds(self) -> int | None:
+        """Seconds since the activity the workspace reports; None when unknown."""
         if self.last_activity_ms is None:
             return None
-        idle = max(0, int(time.time()) - self.last_activity_ms // 1000)
-        # The API may not reset the activity time when the cluster restarts.
-        uptime = self.uptime_seconds
-        return idle if uptime is None else min(idle, uptime)
+        # The API updates the activity time on a best-effort basis, and may not
+        # update it at all during a run of the cluster: one from before the
+        # current start says nothing about this run.
+        started = self.started_ms
+        if started is not None and self.last_activity_ms < started:
+            return None
+        return max(0, int(time.time()) - self.last_activity_ms // 1000)
 
     @property
     def auto_stop_seconds(self) -> int | None:
@@ -180,15 +184,16 @@ class ClusterRow:
         """How much the idle time of an alive cluster matters: "", warn or alert."""
         if not self.is_alive:
             return ""
-        idle, limit = self.idle_seconds, self.auto_stop_seconds
-        if limit is None:
-            # The API reports activity on a best-effort basis, so an unknown
-            # idle time may be a long one, and here nothing would end it.
-            if idle is None:
-                return "warn"
-            return "alert" if idle >= IDLE_ALERT_SECONDS else ""
-        # Idle past its own limit: auto-stop should have ended it by now.
-        return "alert" if idle is not None and idle > limit else ""
+        if self.auto_stop_seconds is not None:
+            # The workspace stops a cluster it finds idle for that long, so one
+            # that still runs is in use by the workspace's own judgement.
+            return ""
+        # Nothing would end this cluster but a person. An unknown idle time
+        # may be a long one.
+        idle = self.idle_seconds
+        if idle is None:
+            return "warn"
+        return "alert" if idle >= IDLE_ALERT_SECONDS else ""
 
 
 class RunLike:

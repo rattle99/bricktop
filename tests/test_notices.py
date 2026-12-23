@@ -7,6 +7,7 @@ import pytest
 from bricktop.notices import MAX_WATCHED, Notice, NoticeTracker
 from tests.helpers import (
     FIXED_MS,
+    HOUR_MS,
     MINUTE_MS,
     SECOND_MS,
     ended_run,
@@ -73,13 +74,23 @@ OLD_CLUSTER = idle_cluster(90 * MINUTE_MS, "0512-old", now=FIXED_MS)
             ],
         ),
         # Told on reaching the alert, not while it lasts, and again when the
-        # cluster comes back to it after being used.
+        # cluster comes back to it after being used. One idle past its own
+        # auto-stop is not told.
         (
             "clusters",
             [
                 ([idle_cluster(10 * MINUTE_MS, now=FIXED_MS), OLD_CLUSTER], []),
                 (
-                    [idle_cluster(35 * MINUTE_MS, now=FIXED_MS), OLD_CLUSTER],
+                    [
+                        idle_cluster(35 * MINUTE_MS, now=FIXED_MS),
+                        OLD_CLUSTER,
+                        idle_cluster(
+                            2 * HOUR_MS,
+                            "0512-auto",
+                            now=FIXED_MS,
+                            autotermination_minutes=60,
+                        ),
+                    ],
                     ["Cluster idle: analytics-adhoc: idle 35m, auto-stop off"],
                 ),
                 ([idle_cluster(36 * MINUTE_MS, now=FIXED_MS), OLD_CLUSTER], []),
