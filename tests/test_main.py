@@ -17,7 +17,16 @@ from bricktop import config as cfg
 from bricktop import paths
 from bricktop.services.demo import DEMO_HOST, DemoClient
 from bricktop.services.factory import ClientSpec, sign_in_command
-from tests.helpers import CLEAR, HOUR_MS, OTHER, StubClient, now_ms, run_row
+from tests.helpers import (
+    CLEAR,
+    DAY_MS,
+    HOUR_MS,
+    OTHER,
+    StubClient,
+    failed_run,
+    now_ms,
+    run_row,
+)
 
 INVALID_TOML = b'[workspace\nhost = "https://dbc.example"\n'
 
@@ -467,7 +476,7 @@ def test_doctor_reports_a_client_that_cannot_be_built(
 
 def _status_client() -> StubClient:
     """One cluster up, two runs running (one another user's) and one failed."""
-    failed = run_row(3, "TERMINATED", "FAILED", end_time_ms=now_ms() - HOUR_MS)
+    failed = failed_run(3, end_time_ms=now_ms() - HOUR_MS)
     return StubClient(runs=[run_row(1), run_row(2, creator=OTHER), failed])
 
 
@@ -490,7 +499,10 @@ def _status_client() -> StubClient:
             "",
         ),
         (["status"], "no credentials", 1, "bricktop ?\n", "bricktop: "),
+        (["status"], "invalid toml", 1, "bricktop ?\n", "not valid TOML"),
+        (["status", "--profile", "x"], "", 1, "bricktop ?\n", "profile 'x'"),
         (["status", "--scope", "tagged"], "", 1, "bricktop ?\n", "bricktop: "),
+        (["status"], "unbuildable", 2, "bricktop ?\n", "no route"),
         (["status"], "raising", 2, "bricktop ?\n", "boom"),
         (["status", "--json"], "raising", 2, {"error": ANY}, "boom"),
         (["status"], "hanging", 2, "bricktop ?\n", "timed out"),
@@ -510,7 +522,13 @@ def test_status_prints_a_summary_or_a_placeholder(
         raise AssertionError("status asked for what it must not")
 
     client = _status_client()
-    monkeypatch.setattr(main_mod, "build_client", lambda spec, **_: client)
+
+    def build(spec, **_):  # noqa: ARG001
+        if client_state == "unbuildable":
+            raise RuntimeError("no route")
+        return client
+
+    monkeypatch.setattr(main_mod, "build_client", build)
     monkeypatch.setattr(main_mod, "prompt_for_config", fail)
     if client_state == "no credentials":
         if "--demo" in argv:
@@ -523,6 +541,9 @@ def test_status_prints_a_summary_or_a_placeholder(
     if client_state == "hanging":
         client.answering.clear()
         monkeypatch.setattr(main_mod, "STATUS_TIMEOUT_SECONDS", 0.05)
+    if client_state == "invalid toml":
+        paths.CONFIG_FILE.parent.mkdir(parents=True)
+        paths.CONFIG_FILE.write_bytes(INVALID_TOML)
     # Never the real cfg file in the home directory.
     argv = [*argv, "--databricks-cfg", str(tmp_path / "none.cfg")]
 
@@ -541,6 +562,10 @@ def test_status_prints_a_summary_or_a_placeholder(
         assert captured.out == out
     if code == 0:
         assert captured.err == ""
+        if "--demo" not in argv:
+            # Failed runs older than a day are not counted, so the default
+            # window of three days is not scanned.
+            assert client.windows == [DAY_MS]
     else:
         assert captured.err.startswith("bricktop: ") and err in captured.err
         assert captured.err.count("\n") == 1

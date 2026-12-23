@@ -19,8 +19,8 @@ from tests.helpers import (
     HOST,
     StubClient,
     cluster_row,
+    failed_run,
     make_app,
-    now_ms,
     run_row,
     settled,
     toasts,
@@ -83,8 +83,7 @@ async def test_o_opens_and_y_copies_the_selected_row_of_either_tab(outside):
 
 @pytest.mark.asyncio
 async def test_o_on_the_now_tab_opens_the_row_of_the_table_that_has_the_focus(outside):
-    failed = run_row(1, "TERMINATED", "FAILED", end_time_ms=now_ms())
-    app = make_app(StubClient(runs=[failed, run_row(2)]))
+    app = make_app(StubClient(runs=[failed_run(1), run_row(2)]))
     async with app.run_test(size=(140, 40), notifications=True) as pilot:
         await settled(app)
         # The focus starts on Needs attention, which has a row. Tab moves it to

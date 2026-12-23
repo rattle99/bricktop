@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from bricktop.services.text import printable
+from bricktop.services.text import printable, printable_row
+from tests.helpers import run_row
 
 
 @pytest.mark.parametrize(
@@ -19,5 +20,7 @@ from bricktop.services.text import printable
 )
 def test_printable_drops_what_a_terminal_would_obey(text, shown):
     assert printable(text) == shown
-    # Text with nothing to drop is not copied.
+    # Text with nothing to drop is not copied, nor is a row of such text.
     assert printable(shown) is shown
+    row = run_row(run_name=shown)
+    assert printable_row(row) is row

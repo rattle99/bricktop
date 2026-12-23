@@ -2,47 +2,26 @@
 
 from __future__ import annotations
 
-import dataclasses
-import time
-
 import pytest
 
 from bricktop.notices import MAX_WATCHED, Notice, NoticeTracker
-from bricktop.services.databricks import ClusterRow, RunRow
-from tests.helpers import HOUR_MS, MINUTE_MS, cluster_row, run_row
+from tests.helpers import (
+    FIXED_MS,
+    MINUTE_MS,
+    ended_run,
+    failed_run,
+    idle_cluster,
+    run_row,
+)
 
-NOW_MS = 1_700_000_000_000
+# Idle time is measured against the clock, and a message has its minutes.
+pytestmark = pytest.mark.usefixtures("clock_stands_still")
 
-
-@pytest.fixture(autouse=True)
-def clock_stands_still(monkeypatch):
-    """Idle time is measured against the clock, and a message has its minutes."""
-    monkeypatch.setattr(time, "time", lambda: NOW_MS / 1000)
-
-
-def _failed(run_id: int, name: str = "nightly-etl") -> RunRow:
-    return run_row(
-        run_id,
-        "TERMINATED",
-        "FAILED",
-        run_name=name,
-        termination_code="RUN_EXECUTION_ERROR",
-    )
-
-
-def _cluster(idle_minutes: int, cluster_id: str = "0512-abc") -> ClusterRow:
-    """A running cluster with auto-stop off, idle for so many minutes."""
-    return cluster_row(
-        cluster_id,
-        "analytics-adhoc",
-        start_time_ms=NOW_MS - 5 * HOUR_MS,
-        last_activity_ms=NOW_MS - idle_minutes * MINUTE_MS,
-    )
-
+CODE = "RUN_EXECUTION_ERROR"
 
 # Failed, or idle, since before the first call.
-OLD_RUN = _failed(2, "old-failure")
-OLD_CLUSTER = _cluster(90, "0512-old")
+OLD_RUN = failed_run(2, run_name="old-failure")
+OLD_CLUSTER = idle_cluster(90 * MINUTE_MS, "0512-old", now=FIXED_MS)
 
 
 @pytest.mark.parametrize(
@@ -55,10 +34,10 @@ OLD_CLUSTER = _cluster(90, "0512-old")
             [
                 ([run_row(1), OLD_RUN], []),
                 (
-                    [_failed(1), OLD_RUN],
+                    [failed_run(1, termination_code=CODE), OLD_RUN],
                     ["Run failed: nightly-etl: RUN_EXECUTION_ERROR"],
                 ),
-                ([_failed(1), OLD_RUN], []),
+                ([failed_run(1, termination_code=CODE), OLD_RUN], []),
             ],
         ),
         # More than three at once share one notice.
@@ -67,7 +46,7 @@ OLD_CLUSTER = _cluster(90, "0512-old")
             [
                 ([], []),
                 (
-                    [_failed(n, name) for n, name in enumerate("abcd")],
+                    [failed_run(n, run_name=name) for n, name in enumerate("abcd")],
                     ["Run failed: 4 runs, among them a, b, c"],
                 ),
             ],
@@ -80,7 +59,9 @@ OLD_CLUSTER = _cluster(90, "0512-old")
                 ([], []),
                 (
                     [
-                        _failed(1, "--help\n -rf\r\n\tx"),
+                        failed_run(
+                            1, run_name="--help\n -rf\r\n\tx", termination_code=CODE
+                        ),
                         run_row(7, "INTERNAL_ERROR", run_name=" "),
                     ],
                     [
@@ -95,15 +76,15 @@ OLD_CLUSTER = _cluster(90, "0512-old")
         (
             "clusters",
             [
-                ([_cluster(10), OLD_CLUSTER], []),
+                ([idle_cluster(10 * MINUTE_MS, now=FIXED_MS), OLD_CLUSTER], []),
                 (
-                    [_cluster(35), OLD_CLUSTER],
+                    [idle_cluster(35 * MINUTE_MS, now=FIXED_MS), OLD_CLUSTER],
                     ["Cluster idle: analytics-adhoc: idle 35m, auto-stop off"],
                 ),
-                ([_cluster(36), OLD_CLUSTER], []),
-                ([_cluster(1), OLD_CLUSTER], []),
+                ([idle_cluster(36 * MINUTE_MS, now=FIXED_MS), OLD_CLUSTER], []),
+                ([idle_cluster(MINUTE_MS, now=FIXED_MS), OLD_CLUSTER], []),
                 (
-                    [_cluster(31), OLD_CLUSTER],
+                    [idle_cluster(31 * MINUTE_MS, now=FIXED_MS), OLD_CLUSTER],
                     ["Cluster idle: analytics-adhoc: idle 31m, auto-stop off"],
                 ),
             ],
@@ -121,19 +102,10 @@ def test_only_news_gives_a_notice(kind, steps):
         assert feed(rows) == [Notice(severity, message) for message in messages]
 
 
-# Started twelve minutes ago and still running.
-WATCHED = run_row(9, start_time_ms=NOW_MS - 12 * MINUTE_MS)
-
-
-def _ended(result: str) -> RunRow:
-    return dataclasses.replace(
-        WATCHED,
-        lifecycle_state="TERMINATED",
-        result_state=result,
-        end_time_ms=NOW_MS,
-        termination_code="RUN_EXECUTION_ERROR" if result == "FAILED" else "",
-    )
-
+# Started twelve minutes ago and still running; then ended, either way.
+WATCHED = run_row(9, start_time_ms=FIXED_MS - 12 * MINUTE_MS)
+SUCCEEDED = ended_run(WATCHED, "SUCCESS", end_time_ms=FIXED_MS)
+FAILED = ended_run(WATCHED, "FAILED", end_time_ms=FIXED_MS, termination_code=CODE)
 
 ENDED = Notice("information", "Run ended: nightly-etl: SUCCESS in 12m00s")
 GONE = Notice("information", "Run ended: nightly-etl: no longer in the workspace")
@@ -148,9 +120,9 @@ DROPPED = Notice("warning", "Watch dropped: nightly-etl: could not be read (deni
         [
             ("watch", [WATCHED], ["watched"]),
             ("feed", [WATCHED], []),
-            ("feed", [_ended("SUCCESS")], [ENDED]),
-            ("feed", [_ended("SUCCESS")], []),
-            ("watch", [_ended("SUCCESS")], ["ended"]),
+            ("feed", [SUCCEEDED], [ENDED]),
+            ("feed", [SUCCEEDED], []),
+            ("watch", [SUCCEEDED], ["ended"]),
         ],
         # A watched run that fails is told as ended, not as failed, then or
         # later, and is left out of the count of the failures it came with.
@@ -159,7 +131,7 @@ DROPPED = Notice("warning", "Watch dropped: nightly-etl: could not be read (deni
             ("watch", [WATCHED], ["watched"]),
             (
                 "feed",
-                [_ended("FAILED"), *(_failed(n, c) for n, c in enumerate("abcd"))],
+                [FAILED, *(failed_run(n, run_name=c) for n, c in enumerate("abcd"))],
                 [
                     Notice(
                         "error",
@@ -168,13 +140,13 @@ DROPPED = Notice("warning", "Watch dropped: nightly-etl: could not be read (deni
                     Notice("error", "Run failed: 4 runs, among them a, b, c"),
                 ],
             ),
-            ("feed", [_ended("FAILED")], []),
+            ("feed", [FAILED], []),
         ],
         # Pressed twice, no watch is left.
         [
             ("feed", [], []),
             ("watch", [WATCHED, WATCHED], ["watched", "unwatched"]),
-            ("feed", [_ended("SUCCESS")], []),
+            ("feed", [SUCCEEDED], []),
         ],
         # One watch more than the most is refused.
         [

@@ -7,45 +7,41 @@ import json
 import pytest
 
 from bricktop.summary import Summary, as_json, one_line, summarize
-from tests.helpers import HOST, HOUR_MS, MINUTE_MS, cluster_row, now_ms, run_row
-
-# 2023-11-14T22:13:20Z
-FIXED_MS = 1_700_000_000_000
-
-
-def _failed(run_id: int = 1, ended_ago: int | None = HOUR_MS, started_ago=None):
-    """A failed run that ended ended_ago before now; None for no end time."""
-    now = now_ms()
-    start = now - (started_ago or (ended_ago or 0) + HOUR_MS)
-    end = None if ended_ago is None else now - ended_ago
-    return run_row(
-        run_id, "TERMINATED", "FAILED", start_time_ms=start, end_time_ms=end
-    )
-
-
-def _cluster(cluster_id: str = "0512-abc", idle_ms: int | None = 2 * HOUR_MS, **f):
-    """A running cluster idle for idle_ms, with auto-stop off unless f sets it."""
-    now = now_ms()
-    last = None if idle_ms is None else now - idle_ms
-    return cluster_row(
-        cluster_id, start_time_ms=now - 5 * HOUR_MS, last_activity_ms=last, **f
-    )
+from tests.helpers import (
+    FIXED_MS,
+    HOST,
+    HOUR_MS,
+    MINUTE_MS,
+    cluster_row,
+    failed_run,
+    idle_cluster,
+    now_ms,
+    run_row,
+)
 
 
 @pytest.mark.parametrize(
     ("clusters", "runs", "counts"),
     [
-        ([], [_failed(ended_ago=23 * HOUR_MS)], (0, 1, 0, 0)),
-        ([], [_failed(ended_ago=25 * HOUR_MS)], (0, 0, 0, 0)),
+        ([], [failed_run(end_time_ms=now_ms() - 23 * HOUR_MS)], (0, 1, 0, 0)),
+        ([], [failed_run(end_time_ms=now_ms() - 25 * HOUR_MS)], (0, 0, 0, 0)),
         # Without an end time the start decides.
-        ([], [_failed(ended_ago=None, started_ago=HOUR_MS)], (0, 1, 0, 0)),
-        ([], [_failed(ended_ago=None, started_ago=25 * HOUR_MS)], (0, 0, 0, 0)),
+        (
+            [],
+            [failed_run(end_time_ms=None, start_time_ms=now_ms() - HOUR_MS)],
+            (0, 1, 0, 0),
+        ),
+        (
+            [],
+            [failed_run(end_time_ms=None, start_time_ms=now_ms() - 25 * HOUR_MS)],
+            (0, 0, 0, 0),
+        ),
         ([], [run_row(lifecycle_state="RUNNING")], (1, 0, 0, 0)),
         # Idle levels: alert counts, warn and none do not.
-        ([_cluster()], [], (0, 0, 1, 1)),
-        ([_cluster(idle_ms=None)], [], (0, 0, 0, 1)),
+        ([idle_cluster(2 * HOUR_MS)], [], (0, 0, 1, 1)),
+        ([idle_cluster(None)], [], (0, 0, 0, 1)),
         (
-            [_cluster(idle_ms=10 * MINUTE_MS, autotermination_minutes=60)],
+            [idle_cluster(10 * MINUTE_MS, autotermination_minutes=60)],
             [],
             (0, 0, 0, 1),
         ),
@@ -65,10 +61,10 @@ def test_summarize_puts_the_newest_and_the_longest_idle_first():
     runs = [
         run_row(1, start_time_ms=now - 2 * HOUR_MS),
         run_row(2, start_time_ms=now - HOUR_MS),
-        _failed(3, ended_ago=3 * HOUR_MS),
-        _failed(4, ended_ago=HOUR_MS),
+        failed_run(3, end_time_ms=now - 3 * HOUR_MS),
+        failed_run(4, end_time_ms=now - HOUR_MS),
     ]
-    clusters = [_cluster("a", idle_ms=HOUR_MS), _cluster("b", idle_ms=3 * HOUR_MS)]
+    clusters = [idle_cluster(HOUR_MS, "a"), idle_cluster(3 * HOUR_MS, "b")]
 
     summary = summarize(clusters, runs, now)
 
@@ -81,7 +77,12 @@ def test_summarize_puts_the_newest_and_the_longest_idle_first():
     ("summary", "line"),
     [
         (
-            Summary([run_row(1), run_row(2)], [_failed()], [_cluster()], [_cluster()]),
+            Summary(
+                [run_row(1), run_row(2)],
+                [failed_run()],
+                [idle_cluster(2 * HOUR_MS)],
+                [idle_cluster(2 * HOUR_MS)],
+            ),
             "2 running, 1 failed, 1 idle, 1 up",
         ),
         (Summary([], [], [], []), "0 running, 0 failed, 0 idle, 0 up"),
@@ -92,10 +93,8 @@ def test_one_line_names_all_four_counts(summary, line):
 
 
 def test_as_json_describes_each_row_by_its_named_fields():
-    failed = run_row(
+    failed = failed_run(
         7,
-        "TERMINATED",
-        "FAILED",
         run_name="agent-train",
         start_time_ms=FIXED_MS,
         end_time_ms=FIXED_MS,
@@ -103,7 +102,9 @@ def test_as_json_describes_each_row_by_its_named_fields():
         state_message="Task failed",
         termination_message="ValueError: bad input",
     )
-    idle = _cluster("0512-idle", name="agent-box", autotermination_minutes=60)
+    idle = idle_cluster(
+        2 * HOUR_MS, "0512-idle", name="agent-box", autotermination_minutes=60
+    )
     running = run_row(
         8, "QUEUED", start_time_ms=FIXED_MS, queue_reason="Max concurrent runs"
     )

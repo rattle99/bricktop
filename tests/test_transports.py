@@ -135,10 +135,17 @@ def test_sdk_reports_the_sign_in_its_config_settled_on(monkeypatch):
     assert sdk_client(monkeypatch, config=config).auth_type == "pat"
 
 
-def test_sdk_user_name_comes_without_what_a_terminal_would_obey(monkeypatch):
-    user = SimpleNamespace(user_name=f"{CLEAR}{ME}")
-    current_user = SimpleNamespace(me=lambda: user)
-    assert sdk_client(monkeypatch, current_user=current_user).me() == ME
+@pytest.mark.parametrize("transport", ["sdk", "cli"])
+def test_user_name_comes_without_what_a_terminal_would_obey(monkeypatch, transport):
+    name = f"{CLEAR}{ME}"
+    if transport == "sdk":
+        user = SimpleNamespace(user_name=name)
+        current_user = SimpleNamespace(me=lambda: user)
+        client = sdk_client(monkeypatch, current_user=current_user)
+    else:
+        FakeCli(monkeypatch, lambda cmd: {"userName": name})
+        client = CliDatabricksClient(cli_path="databricks")
+    assert client.me() == ME
 
 
 def test_sdk_refuses_the_sign_in_that_opens_a_browser():

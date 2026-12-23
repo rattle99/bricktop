@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import time
 
 import pytest
 from rich.text import Text
@@ -11,20 +10,16 @@ from textual.content import Content
 
 from bricktop.services.databricks import ClusterRow
 from bricktop.widgets.clusters_pane import ClustersPane
-from tests.helpers import cluster_row, panel
+from tests.helpers import FIXED_MS, cluster_row, panel
 
-NOW_MS = 1_700_000_000_000
+# Idle time is measured against the clock; a limit is tested to the second.
+pytestmark = pytest.mark.usefixtures("clock_stands_still")
+
 MINUTE = 60
 HOUR = 60 * MINUTE
 DAY = 24 * HOUR
 
 IDLE_COLUMN = ClustersPane.COLUMNS.index("Idle")
-
-
-@pytest.fixture(autouse=True)
-def clock_stands_still(monkeypatch):
-    """Idle time is measured against the clock; a limit is tested to the second."""
-    monkeypatch.setattr(time, "time", lambda: NOW_MS / 1000)
 
 
 def _cluster(
@@ -33,8 +28,8 @@ def _cluster(
     """A cluster idle for so many seconds, with auto-stop set to so many minutes."""
     return cluster_row(
         state=state,
-        start_time_ms=NOW_MS - 3 * DAY * 1000,
-        last_activity_ms=None if idle is None else NOW_MS - idle * 1000,
+        start_time_ms=FIXED_MS - 3 * DAY * 1000,
+        last_activity_ms=None if idle is None else FIXED_MS - idle * 1000,
         autotermination_minutes=auto_stop,
     )
 
@@ -97,7 +92,8 @@ def test_uptime_counts_from_the_last_start_and_bounds_the_idle_time():
     assert _cluster("RUNNING").uptime_seconds == 3 * DAY
     # Restarted ten minutes ago, still carrying the activity time of before.
     row = dataclasses.replace(
-        _cluster("RUNNING", 2 * HOUR, 60), last_restarted_ms=NOW_MS - 10 * MINUTE * 1000
+        _cluster("RUNNING", 2 * HOUR, 60),
+        last_restarted_ms=FIXED_MS - 10 * MINUTE * 1000,
     )
 
     assert row.idle_seconds == row.uptime_seconds == 10 * MINUTE

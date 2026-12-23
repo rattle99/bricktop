@@ -24,6 +24,7 @@ from bricktop.widgets.runs_pane import RunsPane
 from bricktop.widgets.table_pane import TablePane
 from tests.helpers import (
     DAY_MS,
+    FIXED_MS,
     HOUR_MS,
     MINUTE_MS,
     OTHER,
@@ -34,11 +35,9 @@ from tests.helpers import (
     table_text,
 )
 
-T0_MS = 1_700_000_000_000
-
 
 def _run(
-    run_id: int, lifecycle_state: str = "RUNNING", start_time_ms: int | None = T0_MS
+    run_id: int, lifecycle_state: str = "RUNNING", start_time_ms: int | None = FIXED_MS
 ) -> RunRow:
     """A run called run-<id>; one that is TERMINATED took a second and succeeded."""
     ended = lifecycle_state == "TERMINATED" and start_time_ms is not None
@@ -415,12 +414,12 @@ def test_search_text_has_what_the_cells_of_a_narrow_table_lack(pane_type, row, f
         (
             RunsPane,
             [
-                _run(1, "TERMINATED", T0_MS - 10 * MINUTE_MS),
-                _run(2, "RUNNING", T0_MS - 30 * MINUTE_MS),
-                _run(5, "RUNNING", T0_MS - 5 * MINUTE_MS),
+                _run(1, "TERMINATED", FIXED_MS - 10 * MINUTE_MS),
+                _run(2, "RUNNING", FIXED_MS - 30 * MINUTE_MS),
+                _run(5, "RUNNING", FIXED_MS - 5 * MINUTE_MS),
                 _run(4, "QUEUED", None),
-                _run(3, "PENDING", T0_MS - 5 * MINUTE_MS),
-                _run(6, "TERMINATED", T0_MS - MINUTE_MS),
+                _run(3, "PENDING", FIXED_MS - 5 * MINUTE_MS),
+                _run(6, "TERMINATED", FIXED_MS - MINUTE_MS),
             ],
             ["3", "5", "2", "4", "6", "1"],
         ),

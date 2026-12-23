@@ -14,12 +14,15 @@ from bricktop.widgets.clusters_pane import ClustersPane
 from bricktop.widgets.formatting import esc
 from bricktop.widgets.runs_pane import RunsPane
 from tests.helpers import (
+    FIXED_MS,
     StubClient,
     cluster_row,
+    failed_run,
     feed_lines,
     make_app,
     now_ms,
     panel,
+    refresh,
     run_row,
     settled,
     table_text,
@@ -119,18 +122,9 @@ def _plain(cell: object) -> str:
 @pytest.mark.asyncio
 async def test_workspace_text_shows_literally_in_the_app():
     host = "https://dbc.example/[/b]"
-    failed = run_row(
-        FAILED_ID,
-        "TERMINATED",
-        "FAILED",
-        run_name=FAILED_NAME,
-        end_time_ms=now_ms(),
-        termination_message=WHY,
-    )
+    failed = failed_run(FAILED_ID, run_name=FAILED_NAME, termination_message=WHY)
     client = StubClient([_cluster()], [_run(), failed], host=host, me=USER_NAME)
-    client.events = [
-        ClusterEventRow(1_700_000_000_000, "EDITED", f"by {USER_NAME}", "")
-    ]
+    client.events = [ClusterEventRow(FIXED_MS, "EDITED", f"by {USER_NAME}", "")]
     # The rows have several creators, hence the scope.
     app = make_app(client, host=host, scope="everyone")
     async with app.run_test(size=(140, 40)) as pilot:
@@ -169,8 +163,8 @@ async def test_workspace_text_shows_literally_in_the_app():
         assert RUN_NAME in table_text(table)
 
         # Cluster events are fetched only while the Activity tab is showing.
-        await pilot.press("4", "r")
-        await settled(app)
+        await pilot.press("4")
+        await refresh(pilot)
         await pilot.pause()
         expected = {
             f"[CLUSTER] {CLUSTER_NAME}  first seen as RUNNING",

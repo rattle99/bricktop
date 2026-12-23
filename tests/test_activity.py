@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import subprocess
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -21,9 +19,7 @@ from bricktop.activity import (
     run_labels,
 )
 from bricktop.widgets.activity_pane import ActivityPane, _entity_color
-from tests.helpers import cluster_row, run_row
-
-NOW_MS = 1_700_000_000_000
+from tests.helpers import FIXED_MS, cluster_row, run_row
 
 Row = tuple[str, str]
 
@@ -245,8 +241,8 @@ def test_activity_of_a_transition(kind, prev, new, summary):
         key, activity, row = "884213", run_activity, run_row(884213, new)
     transition = Transition(key=key, prev=prev, new=new, row=row)
     # The line carries the label it is given; the key stays the id.
-    expected = ActivityEvent(NOW_MS, key, "a label", kind, summary)
-    assert activity(transition, "a label", NOW_MS) == (expected if summary else None)
+    expected = ActivityEvent(FIXED_MS, key, "a label", kind, summary)
+    assert activity(transition, "a label", FIXED_MS) == (expected if summary else None)
 
 
 def test_feed_line_keeps_its_colour_when_its_label_changes(monkeypatch):
@@ -258,7 +254,7 @@ def test_feed_line_keeps_its_colour_when_its_label_changes(monkeypatch):
     # The label gains a suffix once another cluster takes the same name.
     pane.merge(
         [
-            ActivityEvent(NOW_MS + i, "0512-aaaa1111", label, "CLUSTER", "RESIZING")
+            ActivityEvent(FIXED_MS + i, "0512-aaaa1111", label, "CLUSTER", "RESIZING")
             for i, label in enumerate(labels)
         ]
     )
@@ -270,26 +266,3 @@ def test_feed_line_keeps_its_colour_when_its_label_changes(monkeypatch):
         if line.plain[span.start : span.end] == label
     ]
     assert colours == [_entity_color("0512-aaaa1111")] * 2
-
-
-@pytest.mark.parametrize(
-    "module",
-    [
-        "bricktop.activity",
-        "bricktop.summary",
-        "bricktop.notices",
-        "bricktop.services.run_detail",
-    ],
-)
-def test_module_imports_neither_the_widgets_nor_textual(module):
-    # Other tests have already imported both, so ask a fresh interpreter.
-    code = (
-        "import sys\n"
-        f"import {module}\n"
-        "print(sorted(m for m in sys.modules"
-        " if m.split('.')[0] == 'textual' or m.startswith('bricktop.widgets')))\n"
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=True
-    )
-    assert result.stdout.strip() == "[]"

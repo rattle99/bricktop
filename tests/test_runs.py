@@ -26,7 +26,7 @@ from bricktop.services.runs import (
     combine_runs,
     merge_runs,
 )
-from tests.helpers import DAY_MS, HOUR_MS, ME, OTHER, FakeCli, sdk_client
+from tests.helpers import DAY_MS, FIXED_MS, HOUR_MS, ME, OTHER, FakeCli, sdk_client
 
 Run = dict[str, Any]
 
@@ -73,8 +73,7 @@ def test_merge_runs_orders_by_newest_start_then_highest_run_id_then_no_start():
 
 
 # The tracker tests pass their own clock. LONG_AGO is before any window they use.
-NOW = 1_700_000_000_000
-LONG_AGO = NOW - 10 * DAY_MS
+LONG_AGO = FIXED_MS - 10 * DAY_MS
 
 
 def _ended(run_id: int, end_ms: int | None) -> RunRow:
@@ -112,25 +111,25 @@ class _Lookup:
 )
 @pytest.mark.parametrize(
     ("end_ms", "kept_from"),
-    [(NOW + 5_000, NOW + 5_000), (None, NOW + 10_000)],
+    [(FIXED_MS + 5_000, FIXED_MS + 5_000), (None, FIXED_MS + 10_000)],
     ids=["end time", "no end time"],
 )
 def test_tracker_looks_up_a_run_that_left_the_lists_once_and_keeps_it_a_window(
     end_ms, kept_from, window_ms
 ):
     tracker = RunTracker(window_ms)
-    recent = _row(1, NOW - HOUR_MS)
+    recent = _row(1, FIXED_MS - HOUR_MS)
     finished = _ended(7, end_ms)
     lookup = _Lookup({7: finished})
 
-    first = tracker.settle([_row(7, LONG_AGO, "RUNNING"), recent], lookup, NOW)
+    first = tracker.settle([_row(7, LONG_AGO, "RUNNING"), recent], lookup, FIXED_MS)
 
     assert _states(first) == [(1, "TERMINATED"), (7, "RUNNING")]
     assert lookup.calls == []
 
     # Kept until one window after its end, or after the lookup without one.
     last = kept_from + window_ms
-    for now in (NOW + 10_000, NOW + 20_000, last):
+    for now in (FIXED_MS + 10_000, FIXED_MS + 20_000, last):
         assert tracker.settle([recent], lookup, now) == [recent, finished]
     assert tracker.settle([recent], lookup, last + 1) == [recent]
     assert lookup.calls == [7]
@@ -138,12 +137,12 @@ def test_tracker_looks_up_a_run_that_left_the_lists_once_and_keeps_it_a_window(
 
 def test_tracker_reports_a_run_that_ended_more_than_a_window_ago_once():
     tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
-    finished = _ended(7, NOW + HOUR_MS)
+    finished = _ended(7, FIXED_MS + HOUR_MS)
     lookup = _Lookup({7: finished})
-    tracker.settle([_row(7, LONG_AGO, "RUNNING")], lookup, NOW)
+    tracker.settle([_row(7, LONG_AGO, "RUNNING")], lookup, FIXED_MS)
 
     # The next refresh comes days later, as after a suspended machine wakes up.
-    later = NOW + 2 * DEFAULT_RUN_WINDOW_MS
+    later = FIXED_MS + 2 * DEFAULT_RUN_WINDOW_MS
 
     assert tracker.settle([], lookup, later) == [finished]
     assert tracker.settle([], lookup, later + 10_000) == []
@@ -154,36 +153,38 @@ def test_tracker_returns_a_run_the_cap_cut_off_as_active_and_asks_again():
     tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
     listed = _row(7, LONG_AGO, "RUNNING")
     lookup = _Lookup({7: _row(7, LONG_AGO, "TERMINATING")})
-    tracker.settle([listed], lookup, NOW)
+    tracker.settle([listed], lookup, FIXED_MS)
 
     for n in (1, 2):
-        rows = tracker.settle([], lookup, NOW + n * 10_000)
+        rows = tracker.settle([], lookup, FIXED_MS + n * 10_000)
 
         assert _states(rows) == [(7, "TERMINATING")]
         assert rows[0].is_active
         assert lookup.calls == [7] * n
 
-    assert _states(tracker.settle([listed], lookup, NOW + 30_000)) == [(7, "RUNNING")]
+    assert _states(tracker.settle([listed], lookup, FIXED_MS + 30_000)) == [
+        (7, "RUNNING")
+    ]
     assert lookup.calls == [7, 7]
 
 
 def test_tracker_returns_the_other_rows_when_a_lookup_raises_and_retries_it(caplog):
     tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
-    recent = _row(1, NOW - HOUR_MS)
-    lookup = _Lookup({7: TimeoutError("no answer"), 8: _ended(8, NOW + 5_000)})
+    recent = _row(1, FIXED_MS - HOUR_MS)
+    lookup = _Lookup({7: TimeoutError("no answer"), 8: _ended(8, FIXED_MS + 5_000)})
     active = [_row(7, LONG_AGO, "RUNNING"), _row(8, LONG_AGO, "RUNNING")]
-    tracker.settle([recent, *active], lookup, NOW)
+    tracker.settle([recent, *active], lookup, FIXED_MS)
 
     with caplog.at_level(logging.DEBUG, logger="bricktop.services"):
-        rows = tracker.settle([recent], lookup, NOW + 10_000)
+        rows = tracker.settle([recent], lookup, FIXED_MS + 10_000)
 
     assert _states(rows) == [(1, "TERMINATED"), (8, "TERMINATED")]
     assert sorted(lookup.calls) == [7, 8]
     assert [r.levelno for r in caplog.records] == [logging.DEBUG]
     assert "run 7" in caplog.text and "no answer" in caplog.text
 
-    lookup.answers[7] = _ended(7, NOW + 15_000)
-    rows = tracker.settle([recent], lookup, NOW + 20_000)
+    lookup.answers[7] = _ended(7, FIXED_MS + 15_000)
+    rows = tracker.settle([recent], lookup, FIXED_MS + 20_000)
 
     assert _states(rows) == [(1, "TERMINATED"), (8, "TERMINATED"), (7, "TERMINATED")]
     assert sorted(lookup.calls) == [7, 7, 8]
@@ -197,10 +198,10 @@ def test_tracker_returns_the_other_rows_when_a_lookup_raises_and_retries_it(capl
 def test_tracker_forgets_a_run_it_cannot_find(answer, lookups):
     tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
     lookup = _Lookup({7: answer})
-    tracker.settle([_row(7, LONG_AGO, "RUNNING")], lookup, NOW)
+    tracker.settle([_row(7, LONG_AGO, "RUNNING")], lookup, FIXED_MS)
 
     for n in range(1, 6):
-        assert tracker.settle([], lookup, NOW + n * 10_000) == []
+        assert tracker.settle([], lookup, FIXED_MS + n * 10_000) == []
 
     assert lookup.calls == [7] * lookups
 
@@ -212,32 +213,32 @@ def test_tracker_takes_a_run_listed_again_from_rows_and_stops_keeping_it(
     state, lookups
 ):
     tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
-    finished = _ended(7, NOW + 5_000)
+    finished = _ended(7, FIXED_MS + 5_000)
     lookup = _Lookup({7: finished})
-    tracker.settle([_row(7, LONG_AGO, "RUNNING")], lookup, NOW)
-    assert tracker.settle([], lookup, NOW + 10_000) == [finished]
+    tracker.settle([_row(7, LONG_AGO, "RUNNING")], lookup, FIXED_MS)
+    assert tracker.settle([], lookup, FIXED_MS + 10_000) == [finished]
 
     listed = _row(7, LONG_AGO, state)
-    rows = tracker.settle([listed], lookup, NOW + 20_000)
+    rows = tracker.settle([listed], lookup, FIXED_MS + 20_000)
 
     assert [r is listed for r in rows] == [True]
 
     # Were the old row still kept, it would be back now that the run is gone.
     lookup.answers[7] = None
-    assert tracker.settle([], lookup, NOW + 30_000) == []
+    assert tracker.settle([], lookup, FIXED_MS + 30_000) == []
     assert lookup.calls == lookups
 
 
 def test_tracker_does_not_look_up_a_run_that_is_listed_as_finished():
     tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
     lookup = _Lookup()
-    tracker.settle([_row(5, NOW - HOUR_MS, "RUNNING")], lookup, NOW)
+    tracker.settle([_row(5, FIXED_MS - HOUR_MS, "RUNNING")], lookup, FIXED_MS)
 
-    rows = tracker.settle([_row(5, NOW - HOUR_MS)], lookup, NOW + 10_000)
+    rows = tracker.settle([_row(5, FIXED_MS - HOUR_MS)], lookup, FIXED_MS + 10_000)
 
     assert _states(rows) == [(5, "TERMINATED")]
     # Later it leaves the window, and nothing is left to ask about.
-    assert tracker.settle([], lookup, NOW + 2 * DEFAULT_RUN_WINDOW_MS) == []
+    assert tracker.settle([], lookup, FIXED_MS + 2 * DEFAULT_RUN_WINDOW_MS) == []
     assert lookup.calls == []
 
 
@@ -245,19 +246,19 @@ def test_tracker_makes_twenty_lookups_per_call_and_the_rest_on_the_next():
     assert MAX_RUN_LOOKUPS == 20
     tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
     ids = list(range(100, 125))
-    lookup = _Lookup({n: _ended(n, NOW + 5_000) for n in ids})
-    tracker.settle([_row(n, LONG_AGO, "RUNNING") for n in ids], lookup, NOW)
+    lookup = _Lookup({n: _ended(n, FIXED_MS + 5_000) for n in ids})
+    tracker.settle([_row(n, LONG_AGO, "RUNNING") for n in ids], lookup, FIXED_MS)
 
-    first = tracker.settle([], lookup, NOW + 10_000)
+    first = tracker.settle([], lookup, FIXED_MS + 10_000)
 
     assert len(lookup.calls) == 20
     assert sorted(r.run_id for r in first) == sorted(lookup.calls)
 
-    second = tracker.settle([], lookup, NOW + 20_000)
+    second = tracker.settle([], lookup, FIXED_MS + 20_000)
 
     assert sorted(lookup.calls) == ids
     assert sorted(r.run_id for r in second) == ids
-    assert len(tracker.settle([], lookup, NOW + 30_000)) == 25
+    assert len(tracker.settle([], lookup, FIXED_MS + 30_000)) == 25
     assert len(lookup.calls) == 25
 
 
@@ -270,11 +271,11 @@ def test_tracker_asks_first_for_the_runs_that_had_to_wait(answer):
     tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
     ids = set(range(100, 125))
     lookup = _Lookup({n: answer(n) for n in ids})
-    tracker.settle([_row(n, LONG_AGO, "RUNNING") for n in ids], lookup, NOW)
+    tracker.settle([_row(n, LONG_AGO, "RUNNING") for n in ids], lookup, FIXED_MS)
 
-    tracker.settle([], lookup, NOW + 10_000)
+    tracker.settle([], lookup, FIXED_MS + 10_000)
     waited = ids - set(lookup.calls)
-    tracker.settle([], lookup, NOW + 20_000)
+    tracker.settle([], lookup, FIXED_MS + 20_000)
 
     assert len(waited) == 5
     assert set(lookup.calls[20:25]) == waited
@@ -283,8 +284,8 @@ def test_tracker_asks_first_for_the_runs_that_had_to_wait(answer):
 
 def test_tracker_slow_lookup_does_not_hold_up_an_overlapping_call():
     tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
-    finished = _ended(7, NOW + 5_000)
-    tracker.settle([_row(7, LONG_AGO, "RUNNING")], _Lookup(), NOW)
+    finished = _ended(7, FIXED_MS + 5_000)
+    tracker.settle([_row(7, LONG_AGO, "RUNNING")], _Lookup(), FIXED_MS)
     started, release = threading.Event(), threading.Event()
     results: dict[str, list[RunRow]] = {}
 
@@ -294,7 +295,7 @@ def test_tracker_slow_lookup_does_not_hold_up_an_overlapping_call():
         return finished
 
     def settle(name: str, lookup: Callable[[int], RunRow | None]) -> None:
-        results[name] = tracker.settle([], lookup, NOW + 10_000)
+        results[name] = tracker.settle([], lookup, FIXED_MS + 10_000)
 
     quick = _Lookup({7: finished})
     old = threading.Thread(target=settle, args=("old", slow))
@@ -310,7 +311,7 @@ def test_tracker_slow_lookup_does_not_hold_up_an_overlapping_call():
 
     assert not new_was_held_up
     assert results == {"old": [finished], "new": [finished]}
-    assert tracker.settle([], quick, NOW + 20_000) == [finished]
+    assert tracker.settle([], quick, FIXED_MS + 20_000) == [finished]
     assert quick.calls == [7]
 
 
@@ -328,16 +329,16 @@ def test_scan_row_the_active_list_should_have_but_lacks_is_looked_up_once(
     state, cut_off, kept
 ):
     tracker = RunTracker(DEFAULT_RUN_WINDOW_MS)
-    held, older = _row(7, NOW - HOUR_MS, state), _row(1, NOW - 2 * HOUR_MS)
+    held, older = _row(7, FIXED_MS - HOUR_MS, state), _row(1, FIXED_MS - 2 * HOUR_MS)
     finished = dataclasses.replace(held, lifecycle_state="TERMINATED")
     scan = RunsResult([held, older])
     lookup = _Lookup({7: finished})
-    tracker.settle(scan.rows, lookup, NOW)
+    tracker.settle(scan.rows, lookup, FIXED_MS)
 
     # The scan is held while the run ends. A list that was cut off may only
     # have missed it, and a run in another active state is never on the
     # list, so the row of the scan stays as it is.
-    for now in (NOW + 10_000, NOW + 20_000):
+    for now in (FIXED_MS + 10_000, FIXED_MS + 20_000):
         result = combine_runs(scan, RunsResult([], cut_off))
         rows = tracker.settle(result.rows, lookup, now)
 

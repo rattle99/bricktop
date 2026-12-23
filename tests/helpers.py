@@ -15,10 +15,12 @@ from typing import Any
 
 from textual.app import App
 from textual.content import Content
+from textual.pilot import Pilot
 from textual.widgets import DataTable, RichLog
 
 from bricktop import config as cfg
 from bricktop.app import BricktopApp
+from bricktop.screens.run_detail import RunDetailScreen
 from bricktop.services import databricks as databricks_mod
 from bricktop.services.databricks import (
     ClusterEventRow,
@@ -40,6 +42,8 @@ SECOND_MS = 1000
 MINUTE_MS = 60 * SECOND_MS
 HOUR_MS = 60 * MINUTE_MS
 DAY_MS = 24 * HOUR_MS
+# 2023-11-14T22:13:20Z, where the clock_stands_still fixture holds the clock.
+FIXED_MS = 1_700_000_000_000
 
 
 def now_ms() -> int:
@@ -99,6 +103,42 @@ def run_row(
         result_state=result_state,
         **values,
     )
+
+
+def failed_run(run_id: int = 884213, **fields: Any) -> RunRow:
+    """A run that has just failed; fields set the others, its end among them."""
+    values = {"end_time_ms": now_ms(), **fields}
+    return run_row(run_id, "TERMINATED", "FAILED", **values)
+
+
+def ended_run(run: RunRow, result: str, **fields: Any) -> RunRow:
+    """run as it has just ended with result; fields set others, its end among them."""
+    values = {"end_time_ms": now_ms(), **fields}
+    return dataclasses.replace(
+        run, lifecycle_state="TERMINATED", result_state=result, **values
+    )
+
+
+def idle_cluster(
+    idle_ms: int | None,
+    cluster_id: str = "0512-abc",
+    *,
+    now: int | None = None,
+    **fields: Any,
+) -> ClusterRow:
+    """analytics-adhoc, up for five hours with auto-stop off and idle for idle_ms.
+
+    None leaves the idle time unknown. Both count back from now, the clock by
+    default; fields set the others, the name and auto-stop among them.
+    """
+    now = now_ms() if now is None else now
+    values: dict[str, Any] = {
+        "name": "analytics-adhoc",
+        "start_time_ms": now - 5 * HOUR_MS,
+        "last_activity_ms": None if idle_ms is None else now - idle_ms,
+        **fields,
+    }
+    return cluster_row(cluster_id, **values)
 
 
 def sample_clusters() -> list[ClusterRow]:
@@ -256,6 +296,32 @@ async def settled(app: App) -> None:
     for the main thread to apply it.
     """
     await eventually(lambda: not app.workers)
+
+
+async def refresh(pilot: Pilot) -> None:
+    """Press r, then wait until each fetch it started has been applied."""
+    await pilot.press("r")
+    await settled(pilot.app)
+
+
+async def open_detail(pilot: Pilot, *keys: str) -> RunDetailScreen:
+    """Press keys, then Enter on the row of the table they leave the focus on.
+
+    Returns the detail screen of that run. Without keys, the Runs tab comes up
+    on its first row.
+    """
+    app = pilot.app
+    await settled(app)
+    await pilot.press(*(keys or ("3",)))
+    await eventually(lambda: isinstance(app.focused, DataTable))
+    await pilot.press("enter")
+    await eventually(lambda: isinstance(app.screen, RunDetailScreen))
+    return app.screen
+
+
+def screen_text(app: App) -> str:
+    """What the screen on top of app shows, line by line."""
+    return "\n".join(strip.text for strip in app.screen._compositor.render_strips())
 
 
 def feed_lines(app: App, pane: str = "#activity") -> list[str]:
