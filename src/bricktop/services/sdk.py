@@ -25,9 +25,11 @@ from bricktop.services.databricks import (
     ClusterEventRow,
     ClusterRow,
     RunRow,
+    WarehouseRow,
     cluster_row_from_json,
     to_event_row,
     to_run_row,
+    to_warehouse_row,
 )
 from bricktop.services.run_detail import RunDetail, load_run_detail
 from bricktop.services.runs import MAX_RUNS_SCANNED, RunsResult
@@ -134,6 +136,9 @@ class DatabricksClient:
             if not token:
                 return
             query = {**query, "page_token": token}
+
+    def fetch_warehouses(self) -> list[WarehouseRow]:
+        return [to_warehouse_row(w) for w in self._w.warehouses.list()]
 
     def fetch_active_runs(self) -> RunsResult:
         return RunsResult(*self._scan_runs(active_only=True))

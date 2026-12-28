@@ -8,7 +8,7 @@ import pytest
 
 from bricktop.scope import SCOPES, Scope
 from bricktop.services.databricks import ClusterRow, RunRow
-from bricktop.services.demo import TAG_PREFIX, TAG_USER, DemoClient
+from bricktop.services.demo import ANALYST, ME, TAG_PREFIX, TAG_USER, DemoClient
 from bricktop.summary import summarize
 from tests.helpers import DAY_MS, HOUR_MS, FakeClock
 
@@ -157,6 +157,13 @@ def test_each_scope_shows_runs_and_clusters_of_its_own(monkeypatch):
     assert [c.name for c in idle] == ["analytics-adhoc"]
     # And the detail panel has tags to show.
     assert any(c.custom_tags for c in clusters if mine.matches_cluster(c))
+    # Of the warehouses, only the one of someone else never stops itself.
+    warehouses = client.fetch_warehouses()
+    assert [(w.creator, w.state, w.auto_stop_seconds) for w in warehouses] == [
+        (ME, "RUNNING", 600),
+        (ME, "STOPPED", 900),
+        (ANALYST, "RUNNING", None),
+    ]
 
 
 def test_runs_stay_bounded_and_their_ids_unique():

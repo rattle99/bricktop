@@ -1,8 +1,9 @@
 """The rows bricktop shows, and the mappers both transports share.
 
-The to_*_row mappers flatten the SDK's objects into the ClusterRow, RunRow and
-ClusterEventRow dataclasses for the UI. The SDK transport hands them what the
-API returned, the CLI transport the same objects parsed from the CLI's JSON.
+The to_*_row mappers flatten the SDK's objects into the ClusterRow,
+WarehouseRow, RunRow and ClusterEventRow dataclasses for the UI. The SDK
+transport hands them what the API returned, the CLI transport the same objects
+parsed from the CLI's JSON.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from databricks.sdk.service.jobs import (
     RunLifeCycleState,
     RunResultState,
 )
+from databricks.sdk.service.sql import EndpointInfo
 
 from bricktop.services.text import UNNAMED, printable, printable_row
 
@@ -50,6 +52,8 @@ TERMINATED_CLUSTER_STATES = frozenset({"TERMINATING", "TERMINATED"})
 # Cluster states that are a step on the way to another one; the state message
 # says what the cluster is waiting for.
 CHANGING_CLUSTER_STATES = frozenset({"PENDING", "RESIZING", "RESTARTING"})
+
+ALIVE_WAREHOUSE_STATES = frozenset({"RUNNING"})
 
 # INTERNAL_ERROR is not among them: it is a lifecycle state, not a result.
 FAILED_RESULT_STATES = frozenset({"FAILED", "TIMEDOUT"})
@@ -176,6 +180,51 @@ class ClusterRow:
         if idle is None:
             return "warn"
         return "alert" if idle >= IDLE_ALERT_SECONDS else ""
+
+
+@dataclass(frozen=True)
+class WarehouseRow:
+    """A SQL warehouse. The API gives no start time and no activity time of one."""
+
+    warehouse_id: str
+    name: str
+    state: str
+    size: str
+    clusters: int
+    min_clusters: int | None
+    max_clusters: int | None
+    auto_stop_minutes: int | None
+    creator: str
+    warehouse_type: str
+    serverless: bool
+    raw: Any
+    sessions: int | None = None
+    health: str = ""
+    health_message: str = ""
+    # (key, value) pairs in key order: a tuple keeps the row hashable.
+    custom_tags: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def is_alive(self) -> bool:
+        return self.state in ALIVE_WAREHOUSE_STATES
+
+    @property
+    def auto_stop_seconds(self) -> int | None:
+        """The idle time after which the warehouse stops itself; None for never."""
+        minutes = self.auto_stop_minutes or 0
+        return minutes * 60 if minutes > 0 else None
+
+    @property
+    def idle_level(self) -> str:
+        """How much an alive warehouse without auto-stop matters: "" or warn."""
+        # Nothing would end it but a person. Without an activity time there is
+        # no telling how long it has been idle, so it is never an alert.
+        return "warn" if self.is_alive and self.auto_stop_seconds is None else ""
+
+    @property
+    def reason(self) -> str:
+        """Why the warehouse is degraded or failed; else empty."""
+        return self.health_message if self.health in {"DEGRADED", "FAILED"} else ""
 
 
 class RunLike:
@@ -324,6 +373,34 @@ def cluster_row_from_json(item: dict[str, Any]) -> ClusterRow:
     """The row for one cluster of the clusters API's JSON, on either transport."""
     details = ClusterDetails.from_dict(item)
     return to_cluster_row(details, last_activity_ms=item.get("last_activity_time"))
+
+
+def to_warehouse_row(w: EndpointInfo) -> WarehouseRow:
+    health = w.health
+    tags = (w.tags.custom_tags if w.tags else None) or []
+    row = WarehouseRow(
+        warehouse_id=w.id or "",
+        # Cleaned before the fallback, as the name of a cluster is.
+        name=printable(w.name or "") or UNNAMED,
+        state=enum_str(w.state) or "UNKNOWN",
+        size=w.cluster_size or "",
+        clusters=int(w.num_clusters or 0),
+        min_clusters=w.min_num_clusters,
+        max_clusters=w.max_num_clusters,
+        auto_stop_minutes=w.auto_stop_mins,
+        creator=w.creator_name or "",
+        warehouse_type=enum_str(w.warehouse_type),
+        serverless=bool(w.enable_serverless_compute),
+        raw=w,
+        sessions=w.num_active_sessions,
+        health=enum_str(health.status) if health else "",
+        health_message=(
+            first_text(health.summary, health.message, health.details) if health else ""
+        ),
+        # Sorted to be the same on both transports, as the tags of a cluster are.
+        custom_tags=tuple(sorted((t.key or "", t.value or "") for t in tags)),
+    )
+    return printable_row(row)
 
 
 def _lifecycle_str(s: RunLifeCycleState | None) -> str:

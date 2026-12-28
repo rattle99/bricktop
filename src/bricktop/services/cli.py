@@ -20,15 +20,18 @@ from urllib.parse import urlencode
 
 from databricks.sdk.service.compute import ClusterEvent
 from databricks.sdk.service.jobs import BaseRun, Run, RunOutput
+from databricks.sdk.service.sql import EndpointInfo
 
 from bricktop.services.databricks import (
     ALL_PURPOSE_SOURCES,
     ClusterEventRow,
     ClusterRow,
     RunRow,
+    WarehouseRow,
     cluster_row_from_json,
     to_event_row,
     to_run_row,
+    to_warehouse_row,
 )
 from bricktop.services.run_detail import RunDetail, load_run_detail
 from bricktop.services.runs import MAX_RUNS_SCANNED, RunsResult
@@ -176,6 +179,13 @@ class CliDatabricksClient:
         """Each cluster as `clusters list` prints it, without last_activity_time."""
         data = self._run("clusters", "list", "--cluster-sources", ",".join(sources))
         return _listed(data, "clusters")
+
+    def fetch_warehouses(self) -> list[WarehouseRow]:
+        data = self._run("warehouses", "list")
+        return [
+            to_warehouse_row(EndpointInfo.from_dict(item))
+            for item in _listed(data, "warehouses")
+        ]
 
     def fetch_active_runs(self) -> RunsResult:
         return RunsResult(*self._scan_runs("--active-only"))

@@ -489,6 +489,7 @@ def test_protocol_names_the_calls_the_app_makes():
     assert {
         "me",
         "fetch_all_purpose_clusters",
+        "fetch_warehouses",
         "fetch_active_runs",
         "fetch_recent_runs",
         "fetch_run",

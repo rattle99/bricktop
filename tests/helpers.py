@@ -22,7 +22,12 @@ from bricktop import config as cfg
 from bricktop.app import BricktopApp
 from bricktop.screens.run_detail import RunDetailScreen
 from bricktop.services import sdk as sdk_mod
-from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
+from bricktop.services.databricks import (
+    ClusterEventRow,
+    ClusterRow,
+    RunRow,
+    WarehouseRow,
+)
 from bricktop.services.run_detail import RunDetail
 from bricktop.services.runs import RunsResult
 from bricktop.services.sdk import DatabricksClient
@@ -172,11 +177,13 @@ class StubClient:
         runs: list[RunRow] | None = None,
         host: str = HOST,
         me: str = ME,
+        warehouses: list[WarehouseRow] | None = None,
     ) -> None:
         self.host = host
         self.user = me
         self.clusters = sample_clusters() if clusters is None else clusters
         self.runs = sample_runs() if runs is None else runs
+        self.warehouses = [] if warehouses is None else warehouses
         self.truncated = False
         self.events: list[ClusterEventRow] = []
         self.finished: dict[int, RunRow] = {}
@@ -206,6 +213,10 @@ class StubClient:
     def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
         self._answer("fetch_all_purpose_clusters")
         return list(self.clusters)
+
+    def fetch_warehouses(self) -> list[WarehouseRow]:
+        self._answer("fetch_warehouses")
+        return list(self.warehouses)
 
     def fetch_active_runs(self) -> RunsResult:
         self._answer("fetch_active_runs")
