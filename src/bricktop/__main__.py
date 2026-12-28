@@ -382,6 +382,8 @@ def _run_demo() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
+    # Logging first: a directory that cannot be made private is then reported
+    # in the log and not on stderr.
     logging_setup.configure(debug=args.debug)
     paths.ensure_dirs()
 

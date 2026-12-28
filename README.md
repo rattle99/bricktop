@@ -277,6 +277,8 @@ run_window_hours = 168
 | `~/.databrickscfg` | Read transparently if present; never written. |
 
 The first two paths honour `XDG_CONFIG_HOME` and `XDG_STATE_HOME` if set.
+bricktop creates its own directories readable only by you (mode 700) and
+keeps the log and its backups at mode 600.
 
 ## Troubleshooting
 
