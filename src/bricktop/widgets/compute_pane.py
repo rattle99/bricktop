@@ -1,4 +1,4 @@
-"""Clusters tab: table of all-purpose clusters with a detail rail."""
+"""Compute tab, still all-purpose clusters for now: a table with a detail rail."""
 
 from __future__ import annotations
 
@@ -88,12 +88,12 @@ def _idle_lines(row: ClusterRow) -> list[str]:
     return [idle, f"auto-stop: {auto_stop(row)}"]
 
 
-class ClustersPane(TablePane[ClusterRow]):
+class ComputePane(TablePane[ClusterRow]):
     COLUMNS = ("Name", "State", "Workers", "Uptime", "Idle", "Creator")
-    css_class = "clusters-pane"
-    table_id = "clusters-table"
-    detail_id = "clusters-detail"
-    detail_content_id = "cluster-detail-content"
+    css_class = "compute-pane"
+    table_id = "compute-table"
+    detail_id = "compute-detail"
+    detail_content_id = "compute-detail-content"
     empty_label = "Select a cluster"
     rows_label = "clusters"
 

@@ -12,7 +12,7 @@ from bricktop.app import NO_SUCH_RUN, BricktopApp
 from bricktop.screens.help import HelpScreen
 from bricktop.screens.run_detail import ON_SHOW, RunDetailScreen
 from bricktop.services.run_detail import RunDetail, TaskRow
-from bricktop.widgets.clusters_pane import ClustersPane
+from bricktop.widgets.compute_pane import ComputePane
 from bricktop.widgets.runs_pane import RunsPane
 from tests.helpers import (
     HOST,
@@ -113,12 +113,12 @@ async def test_enter_on_the_now_tab_opens_a_run_and_goes_to_a_cluster():
         assert screen.run_id == RUN_ID
         await _close(pilot)
 
-        # Running has the cluster that is up the longest first, the Clusters
+        # Running has the cluster that is up the longest first, the Compute
         # tab has it last.
         await pilot.press("tab", "enter")
-        pane = app.query_one(ClustersPane)
+        pane = app.query_one(ComputePane)
         await eventually(lambda: app.focused is pane.query_one(DataTable))
-        assert app.query_one(TabbedContent).active == "tab-clusters"
+        assert app.query_one(TabbedContent).active == "tab-compute"
         assert pane.selected_row() == clusters[1]
 
 

@@ -18,7 +18,7 @@ from textual.widgets.data_table import ColumnKey
 
 import bricktop.app
 from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
-from bricktop.widgets.clusters_pane import ClustersPane
+from bricktop.widgets.compute_pane import ComputePane
 from bricktop.widgets.formatting import cell
 from bricktop.widgets.runs_pane import RunsPane
 from bricktop.widgets.table_pane import TablePane
@@ -151,7 +151,7 @@ def _last_visible_row(table: DataTable) -> int:
 
 @pytest.mark.asyncio
 async def test_cursor_stays_on_its_row_through_refreshes():
-    pane = ClustersPane()
+    pane = ComputePane()
     async with HostApp(pane).run_test(size=(140, 40)) as pilot:
         table = _table(pane)
 
@@ -215,7 +215,7 @@ async def test_cursor_stays_on_its_row_through_refreshes():
 async def test_new_first_row_takes_the_cursor_only_until_the_user_has_moved_it(
     keys: tuple[str, ...], sent_to: str | None, selected: ClusterRow
 ):
-    pane = ClustersPane()
+    pane = ComputePane()
     async with HostApp(pane).run_test(size=(140, 40)) as pilot:
         assert pane.selected_row() is None
         assert _detail(pane) == [pane.empty_label]
@@ -235,7 +235,7 @@ async def test_new_first_row_takes_the_cursor_only_until_the_user_has_moved_it(
 
 @pytest.mark.asyncio
 async def test_filter_hides_rows_and_keeps_the_cursor_on_its_row():
-    pane = ClustersPane()
+    pane = ComputePane()
     async with HostApp(pane).run_test(size=(140, 40)) as pilot:
         pane.update_rows([DELTA, GAMMA, BETA, ALPHA])
         await _settle(pilot)
@@ -281,7 +281,7 @@ async def test_filter_hides_rows_and_keeps_the_cursor_on_its_row():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("escape_from", ["input", "table"])
 async def test_typed_filter_holds_through_a_refresh_until_esc(escape_from: str):
-    pane = ClustersPane()
+    pane = ComputePane()
     async with HostApp(pane).run_test(size=(140, 40)) as pilot:
         box = pane.query_one(Input)
         pane.update_rows([ALPHA, BETA, GAMMA])
@@ -322,7 +322,7 @@ async def test_typed_filter_holds_through_a_refresh_until_esc(escape_from: str):
     ("make_pane", "row", "missing", "columns"),
     [
         (
-            ClustersPane,
+            ComputePane,
             ALPHA,
             "clusters",
             ("Name", "State", "Workers", "Uptime", "Idle", "Creator"),
@@ -375,7 +375,7 @@ async def test_table_has_its_columns_and_says_why_it_has_no_rows(
     ("pane_type", "row", "found"),
     [
         (
-            ClustersPane,
+            ComputePane,
             cluster_row("c-9", state="PENDING", state_message="Finding", creator=OTHER),
             ["PENDING Finding", OTHER],
         ),
@@ -399,7 +399,7 @@ def test_search_text_has_what_the_cells_of_a_narrow_table_lack(pane_type, row, f
     [
         # Alive first, then by name whatever its case, then by id.
         (
-            ClustersPane,
+            ComputePane,
             [
                 cluster_row("c-5", "Zeta"),
                 cluster_row("c-4", "alpha", "TERMINATED"),
@@ -440,7 +440,7 @@ def _texts(cells: tuple) -> list[Text]:
 def test_cluster_cells_and_panel(set_zone):
     set_zone("UTC0")
     now = now_ms()
-    pane = ClustersPane()
+    pane = ComputePane()
     # Name, state, idle and creator are workspace text.
     cells = pane.cells(ALPHA)
     assert len(_texts(cells)) == 4
@@ -500,7 +500,7 @@ def test_cluster_panel_ends_with_its_latest_events_or_how_their_read_went(
             ClusterEventRow(now_ms() - n * MINUTE_MS, f"TYPE{n}", f"[/d{n}]", of)
             for n in range(1, events + 1)
         )
-    pane = ClustersPane()
+    pane = ComputePane()
     pane.show_events(of, events)
 
     lines = [str(line) for line in panel(pane, ALPHA)]
@@ -571,7 +571,7 @@ async def test_pane_with_an_empty_detail_id_is_a_table_over_its_whole_width():
 
 @pytest.mark.asyncio
 async def test_rebuild_keeps_the_scroll_offset_in_a_tab_shown_or_hidden():
-    pane = ClustersPane()
+    pane = ComputePane()
     rows = _many_clusters(60)
     app = TabbedHostApp(pane)
     async with app.run_test(size=(120, 24)) as pilot:
@@ -638,7 +638,7 @@ async def test_rebuild_keeps_the_scroll_offset_in_a_tab_shown_or_hidden():
 
 @pytest.mark.asyncio
 async def test_in_place_update_widens_a_column_only_when_needed(monkeypatch):
-    pane = ClustersPane()
+    pane = ComputePane()
     long_name = "beta with a much longer name than any other cluster"
     async with HostApp(pane).run_test(size=(140, 40)) as pilot:
         table = _table(pane)
@@ -866,7 +866,7 @@ def _says_why(pane: TablePane, row: ClusterRow | RunRow, label: str) -> list[str
 )
 def test_state_cell_and_panel_say_why(row, parts, told):
     is_cluster = isinstance(row, ClusterRow)
-    pane = ClustersPane() if is_cluster else RunsPane()
+    pane = ComputePane() if is_cluster else RunsPane()
     state = pane.COLUMNS.index("State")
     # Without the room the cell is the state alone; the panel says why anyway.
     assert _parts(pane.cells(row)[state]) == parts[:1]
@@ -880,7 +880,7 @@ def test_state_cell_and_panel_say_why(row, parts, told):
 
 @pytest.mark.asyncio
 async def test_reason_is_in_the_state_cell_only_while_the_table_is_roomy():
-    pane = ClustersPane()
+    pane = ComputePane()
     waiting = _cluster_with("PENDING", state_message="Finding instances")
     async with HostApp(pane).run_test(size=(130, 36)) as pilot:
         pane.update_rows([waiting, BETA])
@@ -907,7 +907,7 @@ async def test_reason_is_in_the_state_cell_only_while_the_table_is_roomy():
 def test_state_cell_cuts_a_reason_longer_than_28_characters(reason, shown):
     cluster = _cluster_with("PENDING", state_message=reason)
     run = _run_with("QUEUED", queue_reason=reason)
-    clusters, runs = ClustersPane(), RunsPane()
+    clusters, runs = ComputePane(), RunsPane()
     clusters.roomy = runs.roomy = True
 
     assert clusters.cells(cluster)[1].plain == f"PENDING {shown}"

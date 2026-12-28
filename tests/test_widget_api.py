@@ -21,7 +21,7 @@ from bricktop.screens.config import ConfigScreen
 from bricktop.screens.help import HelpScreen
 from bricktop.screens.run_detail import RunDetailScreen
 from bricktop.widgets.activity_pane import ActivityPane
-from bricktop.widgets.clusters_pane import ClustersPane
+from bricktop.widgets.compute_pane import ComputePane
 from bricktop.widgets.header_bar import FitStatic, HeaderBar
 from bricktop.widgets.now_pane import AttentionPane, NowPane, NowTable, RunningPane
 from bricktop.widgets.runs_pane import RunsPane
@@ -80,8 +80,8 @@ def test_table_pane_does_not_shadow_textual_widget_methods():
     assert _check(PaneTable) == []
 
 
-def test_clusters_pane_does_not_shadow_textual_widget_methods():
-    assert _check(ClustersPane, TABLE_PANE_HOOKS) == []
+def test_compute_pane_does_not_shadow_textual_widget_methods():
+    assert _check(ComputePane, TABLE_PANE_HOOKS) == []
 
 
 def test_runs_pane_does_not_shadow_textual_widget_methods():

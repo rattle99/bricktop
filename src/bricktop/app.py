@@ -53,7 +53,7 @@ from bricktop.services.runs import (
 from bricktop.services.text import short_error
 from bricktop.summary import Summary, summarize
 from bricktop.widgets.activity_pane import ActivityPane
-from bricktop.widgets.clusters_pane import RECENT_EVENTS, ClustersPane
+from bricktop.widgets.compute_pane import RECENT_EVENTS, ComputePane
 from bricktop.widgets.formatting import esc
 from bricktop.widgets.header_bar import HeaderBar
 from bricktop.widgets.now_pane import NowPane, NowTable
@@ -63,7 +63,7 @@ from bricktop.widgets.table_pane import TablePane
 
 log = logging.getLogger(__name__)
 
-# How long the cursor of the Clusters table rests on a cluster before its
+# How long the cursor of the Compute table rests on a cluster before its
 # events are read for the panel, so that moving over several rows reads the
 # last one only.
 PANEL_EVENTS_DEBOUNCE_SECONDS = 0.3
@@ -118,7 +118,7 @@ class BricktopApp(App):
         ("minus", "bump_rate(-1)", "Faster"),
         ("t", "cycle_theme", "Theme"),
         ("1", "show_tab('tab-now')", "Now"),
-        ("2", "show_tab('tab-clusters')", "Clusters"),
+        ("2", "show_tab('tab-compute')", "Compute"),
         ("3", "show_tab('tab-runs')", "Runs"),
         ("4", "show_tab('tab-activity')", "Activity"),
     ]
@@ -176,7 +176,7 @@ class BricktopApp(App):
         )
         # The details of runs that had ended when they were loaded.
         self._details = KeptDetails()
-        # The events of the Clusters panel: those held for each cluster, and
+        # The events of the Compute panel: those held for each cluster, and
         # the read under way.
         self._panel_events = HeldEvents(PANEL_EVENTS_HOLD_SECONDS, clock)
         # The wait for the cursor to rest before a read of panel events.
@@ -205,8 +205,8 @@ class BricktopApp(App):
         with TabbedContent(id="tabs", initial="tab-now"):
             with TabPane("Now", id="tab-now"):
                 yield NowPane(id="now")
-            with TabPane("Clusters", id="tab-clusters"):
-                yield ClustersPane(id="clusters")
+            with TabPane("Compute", id="tab-compute"):
+                yield ComputePane(id="compute")
             with TabPane("Runs", id="tab-runs"):
                 yield RunsPane(id="runs", window_ms=self._run_window_ms)
             with TabPane("Activity", id="tab-activity"):
@@ -611,7 +611,7 @@ class BricktopApp(App):
         """Put the clusters of fetched that are in scope on every view of them."""
         rows = [r for r in fetched if self._scope.matches_cluster(r)]
         self._cluster_rows = rows
-        self.query_one(ClustersPane).update_rows(rows, self._scope.name)
+        self.query_one(ComputePane).update_rows(rows, self._scope.name)
 
         now_ms = int(time.time() * 1000)
         labels = cluster_labels(rows)
@@ -747,7 +747,7 @@ class BricktopApp(App):
         """
         if not self._panel_events.end(cluster_id, events, began):
             return
-        pane = self.query_one(ClustersPane)
+        pane = self.query_one(ComputePane)
         row = pane.selected_row()
         if row is not None and row.cluster_id == cluster_id:
             pane.show_events(cluster_id, self._panel_events.shown(cluster_id))
@@ -755,11 +755,11 @@ class BricktopApp(App):
     def _load_panel_events(self, force: bool = False) -> None:
         """Read the events of the selected cluster, unless held or being read.
 
-        Only while the Clusters tab is showing; force reads them regardless.
+        Only while the Compute tab is showing; force reads them regardless.
         """
-        if self._client is None or self._active_tab() != "tab-clusters":
+        if self._client is None or self._active_tab() != "tab-compute":
             return
-        row = self.query_one(ClustersPane).selected_row()
+        row = self.query_one(ComputePane).selected_row()
         if row is None:
             return
         cid = row.cluster_id
@@ -776,9 +776,9 @@ class BricktopApp(App):
         if self._panel_events_timer is not None:
             self._panel_events_timer.stop()
             self._panel_events_timer = None
-        if self._active_tab() != "tab-clusters":
+        if self._active_tab() != "tab-compute":
             return
-        pane = self.query_one(ClustersPane)
+        pane = self.query_one(ComputePane)
         row = pane.selected_row()
         if row is None:
             return
@@ -889,10 +889,10 @@ class BricktopApp(App):
             return
         for pane in showing.query(TablePane):
             pane.focus_table()
-        if showing.id == "tab-clusters":
+        if showing.id == "tab-compute":
             self._cluster_selected()
 
-    def on_clusters_pane_cluster_selected(self) -> None:
+    def on_compute_pane_cluster_selected(self) -> None:
         self._cluster_selected()
 
     def action_detail(self) -> None:
@@ -907,19 +907,19 @@ class BricktopApp(App):
         """Enter on a table that has the focus, or a click on its cursor row."""
         panes = (n for n in event.data_table.ancestors if isinstance(n, TablePane))
         pane = next(panes, None)
-        # Not the Clusters tab: its panel shows the cluster already.
+        # Not the Compute tab: its panel shows the cluster already.
         if isinstance(pane, (RunsPane, NowTable)):
             self._enter(pane.selected_row())
 
     def _enter(self, row: ClusterRow | RunRow | None) -> None:
-        """Open the detail of a run; show a cluster on the Clusters tab."""
+        """Open the detail of a run; show a cluster on the Compute tab."""
         # Only from the main screen: a second Enter can be on its way here
         # while the detail screen of the first one comes up.
         if row is None or self.screen is not self.default_screen:
             return
         if isinstance(row, ClusterRow):
-            self.action_show_tab("tab-clusters")
-            self.query_one(ClustersPane).move_cursor_to(row.cluster_id)
+            self.action_show_tab("tab-compute")
+            self.query_one(ComputePane).move_cursor_to(row.cluster_id)
             return
         # An active run is loaded anew: it moves on, and a run that had ended
         # is active again after a repair.
@@ -1009,13 +1009,13 @@ class BricktopApp(App):
         # are only checked when the Key event bubbles up to the App, and the
         # input stops every printable Key event and types it instead.
         tab = self._active_tab()
-        if tab == "tab-clusters":
-            self.query_one(ClustersPane).open_filter()
+        if tab == "tab-compute":
+            self.query_one(ComputePane).open_filter()
         elif tab == "tab-runs":
             self.query_one(RunsPane).open_filter()
 
     def _selected_row(self) -> ClusterRow | RunRow | None:
-        """The row under the cursor of the Now, Clusters or Runs tab, if showing.
+        """The row under the cursor of the Now, Compute or Runs tab, if showing.
 
         On the Now tab that is the cursor of the table NowPane.selected_row
         picks. Without such a row a toast says why, and None is returned.
@@ -1025,17 +1025,15 @@ class BricktopApp(App):
         if screen is not None:
             return screen.run
         tab = self._active_tab()
-        pane: NowPane | ClustersPane | RunsPane
+        pane: NowPane | ComputePane | RunsPane
         if tab == "tab-now":
             pane = self.query_one(NowPane)
-        elif tab == "tab-clusters":
-            pane = self.query_one(ClustersPane)
+        elif tab == "tab-compute":
+            pane = self.query_one(ComputePane)
         elif tab == "tab-runs":
             pane = self.query_one(RunsPane)
         else:
-            self._toast(
-                "Select a row on the Now, Clusters or Runs tab first", "warning"
-            )
+            self._toast("Select a row on the Now, Compute or Runs tab first", "warning")
             return None
         row = pane.selected_row()
         if row is None:

@@ -10,7 +10,7 @@ from textual.content import Content
 from textual.widgets import DataTable, Static
 
 from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
-from bricktop.widgets.clusters_pane import ClustersPane
+from bricktop.widgets.compute_pane import ComputePane
 from bricktop.widgets.formatting import esc
 from bricktop.widgets.runs_pane import RunsPane
 from tests.helpers import (
@@ -101,7 +101,7 @@ def _run() -> RunRow:
 
 
 def test_detail_panels_show_bracketed_values_literally():
-    clusters = [str(line) for line in panel(ClustersPane(), _cluster())]
+    clusters = [str(line) for line in panel(ComputePane(), _cluster())]
     assert clusters[0] == CLUSTER_NAME
     for value in (CLUSTER_ID, "14.3 [/dbr]", "[/node]", USER_NAME, "[/src]"):
         assert value in "\n".join(clusters)
@@ -148,7 +148,7 @@ async def test_workspace_text_shows_literally_in_the_app():
 
         await pilot.press("2")
         await pilot.pause()
-        table = app.query_one("#clusters-table", DataTable)
+        table = app.query_one("#compute-table", DataTable)
         assert _plain(table.get_cell(CLUSTER_ID, "Name")) == CLUSTER_NAME
         assert _plain(table.get_cell(CLUSTER_ID, "Creator")) == USER_NAME
         assert CLUSTER_NAME in table_text(table)

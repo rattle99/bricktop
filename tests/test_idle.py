@@ -9,7 +9,7 @@ from rich.text import Text
 from textual.content import Content
 
 from bricktop.services.databricks import ClusterRow
-from bricktop.widgets.clusters_pane import ClustersPane
+from bricktop.widgets.compute_pane import ComputePane
 from tests.helpers import FIXED_MS, cluster_row, panel
 
 # Idle time is measured against the clock; a limit is tested to the second.
@@ -19,7 +19,7 @@ MINUTE = 60
 HOUR = 60 * MINUTE
 DAY = 24 * HOUR
 
-IDLE_COLUMN = ClustersPane.COLUMNS.index("Idle")
+IDLE_COLUMN = ComputePane.COLUMNS.index("Idle")
 
 
 def _cluster(
@@ -162,7 +162,7 @@ def test_idle_time_counts_only_activity_since_the_current_start(
     ],
 )
 def test_idle_cell_sets_idle_time_against_auto_stop(row, shown, style):
-    made = ClustersPane().cells(row)[IDLE_COLUMN]
+    made = ComputePane().cells(row)[IDLE_COLUMN]
 
     assert isinstance(made, Text)
     assert (made.plain, made.style, made.spans) == (shown, style, [])
@@ -204,8 +204,8 @@ def _style(line: Content) -> str:
 def test_panel_ends_with_the_idle_line_and_the_auto_stop_line(
     row, idle, style, auto_stop
 ):
-    made = ClustersPane().cells(row)[IDLE_COLUMN]
-    uptime_line, idle_line, auto_stop_line = panel(ClustersPane(), row)[-3:]
+    made = ComputePane().cells(row)[IDLE_COLUMN]
+    uptime_line, idle_line, auto_stop_line = panel(ComputePane(), row)[-3:]
 
     assert uptime_line.plain.startswith("uptime: ")
     assert (idle_line.plain, _style(idle_line)) == (idle, style)

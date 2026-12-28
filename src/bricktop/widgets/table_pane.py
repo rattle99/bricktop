@@ -1,4 +1,4 @@
-"""Generic table pane, detail panel optional, used by the Clusters, Runs and Now tabs.
+"""Generic table pane, detail panel optional, used by the Compute, Runs and Now tabs.
 
 The pane keeps the latest rows, each under a stable string key (the row's
 id), and shows them through one view: an optional filter, then the order

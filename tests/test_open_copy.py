@@ -65,7 +65,7 @@ async def test_o_opens_and_y_copies_the_selected_row_of_either_tab(outside):
         assert outside.untouched
 
         await pilot.press("2", "o")
-        app.query_one("#clusters-table", DataTable).move_cursor(row=1)
+        app.query_one("#compute-table", DataTable).move_cursor(row=1)
         await pilot.press("o", "y", "3", "o", "y")
         await pilot.pause()
         assert outside.opened == [

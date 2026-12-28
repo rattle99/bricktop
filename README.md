@@ -13,7 +13,7 @@ Recorded from `bricktop --demo`, which runs on sample data.
 ## Features
 
 - Now tab: what needs attention (runs that failed in the last 24 hours and idle clusters with auto-stop off), what is running, and the recent activity.
-- Clusters tab: your all-purpose clusters with state, uptime, workers, and idle time; the detail panel adds the tags of the selected cluster and its five most recent events.
+- Compute tab: your all-purpose clusters with state, uptime, workers, and idle time; the detail panel adds the tags of the selected cluster and its five most recent events.
 - Runs tab: your runs started in the last 3 days by default, plus anything still active, with state, start time, and duration.
 - Run detail: press `Enter` on a run for its tasks and their states, the error and stack trace of a failed task, its parameters and the last runs of the same job.
 - Activity tab: live merged feed of cluster events and run state transitions.
@@ -96,14 +96,14 @@ a profile.
 | `f` | Freeze / unfreeze polling |
 | `+` / `-` | Adjust refresh interval (2 to 60s); `=` works as `+` |
 | `r` | Force refresh now / retry a failed setup |
-| `Enter` | Show the detail of the selected run (`Esc` or `q` closes it); on a cluster of the Now tab, go to it on the Clusters tab |
+| `Enter` | Show the detail of the selected run (`Esc` or `q` closes it); on a cluster of the Now tab, go to it on the Compute tab |
 | `o` | Open the selected cluster or run in the browser |
 | `y` | Copy link to the page of the selected cluster or run |
 | `w` | Watch the selected run, or stop watching it: you are told once when it ends |
-| `/` | Filter the Clusters or Runs table by text or id; Enter keeps the filter, Esc clears it |
+| `/` | Filter the Compute or Runs table by text or id; Enter keeps the filter, Esc clears it |
 | `m` | Cycle the scope: mine, tagged, everyone |
 | `t` | Cycle theme |
-| `1` `2` `3` `4` | Jump to Now, Clusters, Runs, Activity |
+| `1` `2` `3` `4` | Jump to Now, Compute, Runs, Activity |
 | `q` | Quit |
 
 ## Scope
@@ -118,8 +118,9 @@ current one.
 | `tagged` | Work that something else launched on your behalf, such as a script, CI or a scheduler. |
 | `everyone` | Everything in the workspace. |
 
-Earlier versions listed everyone's clusters on the Clusters tab. That tab now
-follows the scope like the rest, so press `m` to see the other clusters again.
+Earlier versions listed everyone's clusters on what was then the Clusters tab;
+the Compute tab follows the scope like the rest, so press `m` to see the other
+clusters again.
 
 Three keys in the `[ui]` section of `config.toml` control the scope:
 

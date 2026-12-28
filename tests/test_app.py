@@ -21,7 +21,7 @@ from bricktop.screens.help import HELP_BODY
 from bricktop.services.databricks import ClusterEventRow
 from bricktop.services.demo import DEMO_HOST, TAG_PREFIX, TAG_USER, DemoClient
 from bricktop.services.runs import WINDOW_RESCAN_SECONDS, RunsResult
-from bricktop.widgets.clusters_pane import ClustersPane
+from bricktop.widgets.compute_pane import ComputePane
 from bricktop.widgets.header_bar import HeaderBar, host_forms
 from bricktop.widgets.runs_pane import RunsPane
 from bricktop.widgets.stat_cards import StatCard
@@ -63,7 +63,7 @@ async def test_tab_keys_show_their_tabs_and_slash_filters_the_table_there():
         await pilot.pause()
         tabs = app.query_one(TabbedContent)
         labels = [t.label_text for t in tabs.query(Tab)]
-        assert labels == ["Now", "Clusters", "Runs", "Activity"]
+        assert labels == ["Now", "Compute", "Runs", "Activity"]
         # The feed of the Now tab has its border title, so only the Activity
         # tab has a line over its feed.
         (header,) = app.query("#activity-header")
@@ -81,7 +81,7 @@ async def test_tab_keys_show_their_tabs_and_slash_filters_the_table_there():
             assert app.focused is focused, other
             assert not any(box.display for box in app.query(Input)), other
 
-        panes = [("2", "tab-clusters", ClustersPane), ("3", "tab-runs", RunsPane)]
+        panes = [("2", "tab-compute", ComputePane), ("3", "tab-runs", RunsPane)]
         for key, tab, pane in panes:
             # The tab comes up with the focus on its table.
             await pilot.press(key)
@@ -99,10 +99,10 @@ async def test_tab_keys_show_their_tabs_and_slash_filters_the_table_there():
             await pilot.press(key)
             assert tabs.active == tab
             assert box.display and box.value == "q1", tab
-    assert "Now / Clusters / Runs / Activity" in HELP_BODY
+    assert "Now / Compute / Runs / Activity" in HELP_BODY
     assert "[b]Enter[/b]" in HELP_BODY
     # Enter on a cluster of the Now tab, as the README has it.
-    assert "Clusters tab" in HELP_BODY
+    assert "Compute tab" in HELP_BODY
     assert "[b]w[/b]" in HELP_BODY
 
 
@@ -137,7 +137,7 @@ async def test_demo_shows_sample_data_and_opens_and_saves_nothing(
         await settled(app)
         # The Now tab of the default scope has work of both kinds to show.
         tables = ("#now-attention-table", "#now-running-table")
-        for table in (*tables, "#clusters-table", "#runs-table"):
+        for table in (*tables, "#compute-table", "#runs-table"):
             assert app.query_one(table, DataTable).row_count, table
         assert app.last_error == ""
         left = str(app.query_one("#header-left", Static).visual)
@@ -171,7 +171,7 @@ async def test_tables_fit_their_pane_with_all_six_columns(size):
     )
     async with app.run_test(size=size) as pilot:
         await settled(app)
-        for key, table_id in (("2", "#clusters-table"), ("3", "#runs-table")):
+        for key, table_id in (("2", "#compute-table"), ("3", "#runs-table")):
             await pilot.press(key)
             await pilot.pause()
             await pilot.pause()
@@ -195,7 +195,7 @@ async def test_setup_failure_shows_banner_and_r_retries(caplog):
     async with app.run_test(size=(140, 40)) as pilot:
         await settled(app)
         banner = app.query_one("#error-banner", Static)
-        table = app.query_one("#clusters-table", DataTable)
+        table = app.query_one("#compute-table", DataTable)
         assert app.is_running and app.return_code is None
         assert banner.has_class("visible")
         assert "attempt 1 failed" in str(banner.visual)
@@ -417,7 +417,7 @@ async def test_interface_responds_while_the_client_is_being_built(blocked_factor
     async with app.run_test(size=(140, 40)) as pilot:
         await eventually(blocked_factory.started.is_set)
         header = app.query_one(HeaderBar)
-        clusters = app.query_one("#clusters-table", DataTable)
+        clusters = app.query_one("#compute-table", DataTable)
         runs = app.query_one("#runs-table", DataTable)
         await pilot.press("f")
         await eventually(lambda: app.paused)
@@ -687,7 +687,7 @@ async def test_events_are_fetched_for_the_first_ten_running_clusters():
 
 
 def _cluster_panel(app: BricktopApp) -> str:
-    return str(app.query_one("#cluster-detail-content", Static).visual)
+    return str(app.query_one("#compute-detail-content", Static).visual)
 
 
 @pytest.mark.asyncio
@@ -850,7 +850,7 @@ async def test_now_tab_comes_up_with_the_focus_on_needs_attention_if_it_has_rows
     app = make_app(StubClient(runs=[ended, *sample_runs()]))
     async with app.run_test(size=(140, 40)) as pilot:
         table = app.query_one(focused, DataTable)
-        clusters = app.query_one("#clusters-table", DataTable)
+        clusters = app.query_one("#compute-table", DataTable)
         await settled(app)
         # At the start the tab is up before its rows, later it comes up with them.
         await eventually(lambda: app.focused is table)
@@ -889,7 +889,7 @@ async def test_now_tab_waits_for_clusters_and_runs_then_says_why_it_is_empty():
     client.scanning.clear()
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            clusters = app.query_one("#clusters-table", DataTable)
+            clusters = app.query_one("#compute-table", DataTable)
             await eventually(lambda: clusters.row_count == 1)
             assert line("now-attention") == line("now-running") == "Loading..."
             client.scanning.set()
@@ -940,7 +940,7 @@ async def test_m_cycles_the_scope_and_every_view_follows_it():
 
         def counts() -> tuple[int, ...]:
             """Rows of the two tables, then the cluster, run and failed cards."""
-            tables = ("#clusters-table", "#runs-table")
+            tables = ("#compute-table", "#runs-table")
             cards = ("#card-clusters", "#card-runs", "#card-failed")
             return (
                 *(app.query_one(table, DataTable).row_count for table in tables),
@@ -1107,7 +1107,7 @@ async def test_layout_fits_the_size_of_the_terminal(size, classes, detail, stats
         assert header.user_name in line
         assert str(app.query_one("#header-scope", Static).visual) in line
 
-        for key, name in [("2", "clusters"), ("3", "runs")]:
+        for key, name in [("2", "compute"), ("3", "runs")]:
             await pilot.press(key)
             await pilot.pause()
             table = app.query_one(f"#{name}-table-wrap")
