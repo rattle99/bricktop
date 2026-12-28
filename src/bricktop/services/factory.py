@@ -8,8 +8,8 @@ from pathlib import Path
 
 from bricktop.services.auto import AutoFallbackClient, TransportChangedCb
 from bricktop.services.cli import CliDatabricksClient
-from bricktop.services.databricks import DatabricksClient
 from bricktop.services.protocol import Client
+from bricktop.services.sdk import DatabricksClient
 
 
 @dataclass(frozen=True)

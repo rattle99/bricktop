@@ -27,7 +27,7 @@ from bricktop.services.cli import (
     CliNotFoundError,
     is_cli_available,
 )
-from bricktop.services.databricks import DatabricksClient
+from bricktop.services.sdk import DatabricksClient
 
 log = logging.getLogger(__name__)
 

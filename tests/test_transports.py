@@ -18,18 +18,15 @@ import pytest
 from databricks.sdk.errors import InvalidParameterValue, NotFound, PermissionDenied
 from databricks.sdk.service.jobs import BaseRun, Run, RunOutput
 
-from bricktop.services import databricks as databricks_mod
+from bricktop.services import sdk as sdk_mod
 from bricktop.services.auto import AutoFallbackClient
 from bricktop.services.cli import CliCallError, CliDatabricksClient, CliNotFoundError
-from bricktop.services.databricks import (
-    ClusterRow,
-    DatabricksClient,
-    NoBrowserCredentials,
-)
+from bricktop.services.databricks import ClusterRow
 from bricktop.services.demo import DemoClient
 from bricktop.services.protocol import Client
 from bricktop.services.run_detail import HISTORY_RUNS
 from bricktop.services.runs import DEFAULT_RUN_WINDOW_MS
+from bricktop.services.sdk import DatabricksClient, NoBrowserCredentials
 from tests.helpers import CLEAR, HOST, ME, FakeCli, StubClient, sdk_client
 
 AUTO = "bricktop.services.auto"
@@ -110,9 +107,9 @@ def test_cli_exit_with_an_error_raises_with_its_stderr(monkeypatch):
     ],
 )
 def test_sdk_config_gets_the_token_or_is_left_to_sign_in(monkeypatch, token, sign_in):
-    monkeypatch.setattr(databricks_mod, "Config", lambda **kwargs: kwargs)
+    monkeypatch.setattr(sdk_mod, "Config", lambda **kwargs: kwargs)
     monkeypatch.setattr(
-        databricks_mod, "WorkspaceClient", lambda config: SimpleNamespace(config=config)
+        sdk_mod, "WorkspaceClient", lambda config: SimpleNamespace(config=config)
     )
 
     client = DatabricksClient(**{**GIVEN, "token": token}, profile="staging")

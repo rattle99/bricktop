@@ -14,7 +14,6 @@ from databricks.sdk.service.jobs import BaseRun
 from bricktop.services.cli import CliDatabricksClient
 from bricktop.services.databricks import (
     ClusterEventRow,
-    DatabricksClient,
     cluster_row_from_json,
     format_event_details,
     to_cluster_row,
@@ -22,6 +21,7 @@ from bricktop.services.databricks import (
     to_run_row,
 )
 from bricktop.services.runs import DEFAULT_RUN_WINDOW_MS
+from bricktop.services.sdk import DatabricksClient
 from bricktop.services.text import UNNAMED
 from tests.helpers import CLEAR, ME, FakeCli, sdk_client
 

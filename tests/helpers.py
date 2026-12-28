@@ -21,15 +21,11 @@ from textual.widgets import DataTable, RichLog
 from bricktop import config as cfg
 from bricktop.app import BricktopApp
 from bricktop.screens.run_detail import RunDetailScreen
-from bricktop.services import databricks as databricks_mod
-from bricktop.services.databricks import (
-    ClusterEventRow,
-    ClusterRow,
-    DatabricksClient,
-    RunRow,
-)
+from bricktop.services import sdk as sdk_mod
+from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
 from bricktop.services.run_detail import RunDetail
 from bricktop.services.runs import RunsResult
+from bricktop.services.sdk import DatabricksClient
 from bricktop.widgets.table_pane import TablePane
 
 ME = "me@example.com"
@@ -371,8 +367,8 @@ def sdk_client(monkeypatch, **workspace: Any) -> DatabricksClient:
     Nothing can leave it: asking for a part it lacks fails the test.
     """
     workspace.setdefault("config", SimpleNamespace(host=HOST, workspace_id=None))
-    monkeypatch.setattr(databricks_mod, "Config", lambda **kwargs: kwargs)
+    monkeypatch.setattr(sdk_mod, "Config", lambda **kwargs: kwargs)
     monkeypatch.setattr(
-        databricks_mod, "WorkspaceClient", lambda config: SimpleNamespace(**workspace)
+        sdk_mod, "WorkspaceClient", lambda config: SimpleNamespace(**workspace)
     )
     return DatabricksClient()
