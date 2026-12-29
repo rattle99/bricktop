@@ -6,6 +6,7 @@ import dataclasses
 import json
 import os
 import re
+import threading
 import tomllib
 from types import SimpleNamespace
 from unittest.mock import ANY
@@ -26,6 +27,7 @@ from tests.helpers import (
     failed_run,
     now_ms,
     run_row,
+    warehouse_row,
 )
 
 INVALID_TOML = b'[workspace\nhost = "https://dbc.example"\n'
@@ -481,27 +483,40 @@ def test_doctor_reports_a_client_that_cannot_be_built(
 
 
 def _status_client() -> StubClient:
-    """One cluster up, two runs running (one another user's) and one failed."""
+    """One cluster up, two runs running and one failed, two warehouses running.
+
+    One of the runs that run and one of the warehouses are another user's.
+    """
     failed = failed_run(3, end_time_ms=now_ms() - HOUR_MS)
-    return StubClient(runs=[run_row(1), run_row(2, creator=OTHER), failed])
+    return StubClient(
+        runs=[run_row(1), run_row(2, creator=OTHER), failed],
+        warehouses=[warehouse_row("w-1"), warehouse_row("w-2", creator=OTHER)],
+    )
 
 
 @pytest.mark.parametrize(
     ("argv", "client_state", "code", "out", "err"),
     [
-        (["status"], "", 0, "1 running, 1 failed, 0 idle, 1 up\n", ""),
+        (["status"], "", 0, "1 running, 1 failed, 0 idle, 2 up\n", ""),
+        # Warehouses that cannot be listed, or not in time, count as none, and no
+        # more is said.
+        (["status"], "no warehouses", 0, "1 running, 1 failed, 0 idle, 1 up\n", ""),
+        (["status"], "slow warehouses", 0, "1 running, 1 failed, 0 idle, 1 up\n", ""),
         (
             ["status", "--scope", "everyone"],
             "",
             0,
-            "2 running, 1 failed, 0 idle, 1 up\n",
+            "2 running, 1 failed, 0 idle, 3 up\n",
             "",
         ),
         (
             ["status", "--json"],
             "",
             0,
-            {"scope": "mine", "running": 1, "failed": 1, "idle": 0, "clusters_up": 1},
+            {
+                **{"scope": "mine", "running": 1, "failed": 1, "idle": 0},
+                **{"clusters_up": 1, "warehouses_up": 1},
+            },
             "",
         ),
         (["status"], "no credentials", 1, "bricktop ?\n", "bricktop: "),
@@ -546,12 +561,18 @@ def test_status_prints_a_summary_or_a_placeholder(
     if client_state == "raising":
         # The reason comes without what a terminal would obey.
         client.errors["fetch_all_purpose_clusters"] = RuntimeError(f"bo{CLEAR}om")
+    if client_state == "no warehouses":
+        client.errors["fetch_warehouses"] = RuntimeError("not allowed")
+    listed = threading.Event()
+    if client_state == "slow warehouses":
+        client.fetch_warehouses = lambda: listed.wait(10)
+        monkeypatch.setattr("bricktop.status.WAREHOUSES_TIMEOUT_SECONDS", 0.05)
     if client_state == "hanging":
         client.answering.clear()
         monkeypatch.setattr(main_mod, "STATUS_TIMEOUT_SECONDS", 0.05)
     if client_state == "summary raising":
 
-        def broken(*_args):
+        def broken(*_args, **_kwargs):
             raise ValueError("bad row")
 
         monkeypatch.setattr("bricktop.status.summarize", broken)
@@ -565,6 +586,7 @@ def test_status_prints_a_summary_or_a_placeholder(
         assert main_mod.main(argv) == code
     finally:
         client.answering.set()
+        listed.set()
 
     captured = capsys.readouterr()
     if isinstance(out, dict):

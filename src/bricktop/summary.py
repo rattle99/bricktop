@@ -27,12 +27,20 @@ class Summary:
     running: active runs, newest start first. failed: runs that failed inside
     FAILED_WINDOW_MS, newest end first. idle: clusters whose idle level is
     alert, longest idle first. up: alive clusters, longest uptime first.
+    warehouses: running warehouses, by name. A warehouse reports no idle time,
+    so none is ever among those that need attention.
     """
 
     running: list[RunRow]
     failed: list[RunRow]
     idle: list[ClusterRow]
     up: list[ClusterRow]
+    warehouses: list[WarehouseRow]
+
+    @property
+    def compute_up(self) -> int:
+        """How much compute is up: clusters and warehouses alike."""
+        return len(self.up) + len(self.warehouses)
 
 
 def ended_ms(row: RunRow) -> int | None:
@@ -41,7 +49,11 @@ def ended_ms(row: RunRow) -> int | None:
 
 
 def summarize(
-    clusters: Iterable[ClusterRow], runs: Iterable[RunRow], now_ms: int
+    clusters: Iterable[ClusterRow],
+    runs: Iterable[RunRow],
+    now_ms: int,
+    *,
+    warehouses: Iterable[WarehouseRow] = (),
 ) -> Summary:
     """Sort rows that are already filtered by scope into a Summary."""
     clusters, runs = list(clusters), list(runs)
@@ -71,14 +83,20 @@ def summarize(
         key=lambda c: c.uptime_seconds or 0,
         reverse=True,
     )
-    return Summary(running=running, failed=failed, idle=idle, up=up)
+    warehouses_up = sorted(
+        (w for w in warehouses if w.is_alive),
+        key=lambda w: (w.name.casefold(), w.warehouse_id),
+    )
+    return Summary(
+        running=running, failed=failed, idle=idle, up=up, warehouses=warehouses_up
+    )
 
 
 def one_line(summary: Summary) -> str:
     """The summary as one short line, all four counts always present."""
     return (
         f"{len(summary.running)} running, {len(summary.failed)} failed, "
-        f"{len(summary.idle)} idle, {len(summary.up)} up"
+        f"{len(summary.idle)} idle, {summary.compute_up} up"
     )
 
 
@@ -166,6 +184,7 @@ def as_json(
         "failed": len(summary.failed),
         "idle": len(summary.idle),
         "clusters_up": len(summary.up),
+        "warehouses_up": len(summary.warehouses),
         "attention": attention,
         "runs": [_run_entry(r) for r in summary.running],
     }

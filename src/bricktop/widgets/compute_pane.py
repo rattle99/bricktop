@@ -169,8 +169,6 @@ class ComputePane(TablePane[Compute]):
     def row_key(self, row: Compute) -> str:
         if isinstance(row, WarehouseRow):
             return f"{WAREHOUSE_KEY}{row.warehouse_id}"
-        # The id alone: Enter on a cluster of the Now tab moves the cursor to
-        # it, and the events of the panel go by it.
         return row.cluster_id
 
     def sort_key(self, row: Compute) -> tuple[bool, str, str]:

@@ -12,14 +12,14 @@ Recorded from `bricktop --demo`, which runs on sample data.
 
 ## Features
 
-- Now tab: what needs attention (runs that failed in the last 24 hours and idle clusters with auto-stop off), what is running, and the recent activity.
+- Now tab: what needs attention (runs that failed in the last 24 hours and idle clusters with auto-stop off), what is running (runs, clusters and SQL warehouses), and the recent activity.
 - Compute tab: your all-purpose clusters with state, uptime, workers, and idle time, and your SQL warehouses with state, size, running clusters, and auto-stop; the detail panel adds the tags of the selected cluster or warehouse and the five most recent events of a cluster.
 - Runs tab: your runs started in the last 3 days by default, plus anything still active, with state, start time, and duration.
 - Run detail: press `Enter` on a run for its tasks and their states, the error and stack trace of a failed task, its parameters and the last runs of the same job.
 - Activity tab: live merged feed of cluster events, warehouse state changes, and run state transitions.
 - The default view is your own clusters and runs. Press `m` to widen it to tagged work or to everyone's.
 - Work launched by a script, CI or a coding agent can be watched as its own scope. See [Using with coding agents](#using-with-coding-agents).
-- `bricktop status` prints one line of running, failed and idle work for a tmux or shell status bar, or JSON for scripts. See [Status line](#status-line).
+- `bricktop status` prints one line for a tmux or shell status bar, with the running, failed and idle work and the compute that is up, or JSON for scripts. See [Status line](#status-line).
 - Notifications: a toast and the terminal bell when a run of yours fails or a cluster of yours sits idle, and a command of your own if you set one. See [Notifications](#notifications).
 - Interactive refresh control. Press `+` and `-` to tune the polling interval.
 - Reads `~/.databrickscfg` transparently if you already use the Databricks CLI.
@@ -96,7 +96,7 @@ a profile.
 | `f` | Freeze / unfreeze polling |
 | `+` / `-` | Adjust refresh interval (2 to 60s); `=` works as `+` |
 | `r` | Force refresh now / retry a failed setup |
-| `Enter` | Show the detail of the selected run (`Esc` or `q` closes it); on a cluster of the Now tab, go to it on the Compute tab |
+| `Enter` | Show the detail of the selected run (`Esc` or `q` closes it); on a cluster or warehouse of the Now tab, go to it on the Compute tab |
 | `o` | Open the selected cluster, warehouse or run in the browser |
 | `y` | Copy link to the page of the selected cluster, warehouse or run |
 | `w` | Watch the selected run, or stop watching it: you are told once when it ends |
@@ -108,9 +108,9 @@ a profile.
 
 ## Scope
 
-The scope decides whose clusters and runs are shown, on every tab and in the
-stat cards. Press `m` to cycle through the scopes; the header shows the
-current one.
+The scope decides whose clusters, warehouses and runs are shown, on every tab
+and in the stat cards. Press `m` to cycle through the scopes; the header shows
+the current one.
 
 | Scope | Shows |
 |---|---|
@@ -127,8 +127,8 @@ Three keys in the `[ui]` section of `config.toml` control the scope:
 | Key | Meaning |
 |---|---|
 | `scope` | The scope bricktop starts in: `mine`, `tagged` or `everyone`. Saved on quit. |
-| `tag_prefix` | A run or cluster is tagged when its name starts with this text. |
-| `tag_user` | A run or cluster is tagged when this user or service principal created it. |
+| `tag_prefix` | A run, cluster or warehouse is tagged when its name starts with this text. |
+| `tag_user` | A run, cluster or warehouse is tagged when this user or service principal created it. |
 
 ```toml
 [ui]
@@ -196,7 +196,7 @@ and exits:
 - failed: runs in scope that failed in the last 24 hours.
 - idle: running clusters that have auto-stop off and have reported no
   activity for 30 minutes.
-- up: running clusters.
+- up: running clusters and SQL warehouses.
 
 It counts the scope saved in `config.toml` unless `--scope` names another, and
 it looks at runs started in the last 24 hours, or in the
@@ -209,9 +209,9 @@ set -g status-right "#(bricktop status)"
 
 When it cannot answer within 10 seconds, or at all, it prints `bricktop ?`, or
 with `--json` a JSON object with one key, `error`, and exits with a non-zero
-code. `bricktop status --json` prints the counts with the failed runs, idle
-clusters and active runs for scripts. To see it on sample data, run
-`bricktop --demo status`.
+code. `bricktop status --json` prints the counts, with `clusters_up` and
+`warehouses_up` apart, and the failed runs, idle clusters and active runs for
+scripts. To see it on sample data, run `bricktop --demo status`.
 
 ## Notifications
 

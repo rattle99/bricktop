@@ -171,13 +171,12 @@ class BricktopApp(App):
         # The latest scan of the run window. The runs workers share it and can
         # overlap, and it has a lock of its own, so a worker may use it.
         self._window_scan = WindowScan(WINDOW_RESCAN_SECONDS, clock)
-        # The clusters and the runs in scope as last shown. The Now tab and
-        # the stat cards sum up both; the fetch of feed events goes by the
-        # clusters.
+        # The clusters, the warehouses and the runs in scope as last shown. The
+        # Now tab and the stat cards sum up all three; the fetch of feed events
+        # goes by the clusters.
         self._cluster_rows: list[ClusterRow] = []
-        self._run_rows: list[RunRow] = []
-        # The warehouses in scope as last shown, on the Compute tab only.
         self._warehouse_rows: list[WarehouseRow] = []
+        self._run_rows: list[RunRow] = []
         self._cluster_differ: StateDiffer[ClusterRow] = StateDiffer(
             key=lambda r: r.cluster_id, state=lambda r: r.state
         )
@@ -321,8 +320,8 @@ class BricktopApp(App):
         """Start the fetches; rescan_window also scans the run window anew."""
         if self._client is None:
             return
-        # Stat cards and the Now tab always need clusters+runs, so fetch
-        # both every tick regardless of the active tab.
+        # Stat cards and the Now tab always need clusters, warehouses and runs,
+        # so fetch all three every tick regardless of the active tab.
         self._fetch_me()
         self._fetch_clusters()
         self._fetch_warehouses()
@@ -675,6 +674,7 @@ class BricktopApp(App):
         ]
         if events:
             self._apply_feed_events(events)
+        self.query_one(StatCardRow).show_warehouses(self._show_summary())
 
     def _show_compute(self) -> None:
         """Put the clusters and the warehouses in scope on the Compute tab.
@@ -750,13 +750,19 @@ class BricktopApp(App):
 
         The tab waits until the clusters and the runs have each come once:
         a sum of one kind alone would say, for one, that nothing failed
-        before any run has been read.
+        before any run has been read. The warehouses count as none until they
+        come: a user who may not list them would wait for ever.
 
         Returned for the stat cards: the caller pushes those of its own kind
         of rows, so each card gets one point per fetch of its data.
         """
         now_ms = int(time.time() * 1000)
-        summary = summarize(self._cluster_rows, self._run_rows, now_ms)
+        summary = summarize(
+            self._cluster_rows,
+            self._run_rows,
+            now_ms,
+            warehouses=self._warehouse_rows,
+        )
         if self._clusters is not None and self._runs is not None:
             self.query_one(NowPane).update_summary(summary, self._scope.name)
         return summary
@@ -972,19 +978,20 @@ class BricktopApp(App):
         """Enter on a table that has the focus, or a click on its cursor row."""
         panes = (n for n in event.data_table.ancestors if isinstance(n, TablePane))
         pane = next(panes, None)
-        # Not the Compute tab: its panel shows the cluster already.
+        # Not the Compute tab: its panel shows the row already.
         if isinstance(pane, (RunsPane, NowTable)):
             self._enter(pane.selected_row())
 
-    def _enter(self, row: ClusterRow | RunRow | None) -> None:
-        """Open the detail of a run; show a cluster on the Compute tab."""
+    def _enter(self, row: ClusterRow | WarehouseRow | RunRow | None) -> None:
+        """Open the detail of a run; show compute on the Compute tab."""
         # Only from the main screen: a second Enter can be on its way here
         # while the detail screen of the first one comes up.
         if row is None or self.screen is not self.default_screen:
             return
-        if isinstance(row, ClusterRow):
+        if isinstance(row, (ClusterRow, WarehouseRow)):
             self.action_show_tab("tab-compute")
-            self.query_one(ComputePane).move_cursor_to(row.cluster_id)
+            pane = self.query_one(ComputePane)
+            pane.move_cursor_to(pane.row_key(row))
             return
         # An active run is loaded anew: it moves on, and a run that had ended
         # is active again after a repair.

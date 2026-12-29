@@ -12,7 +12,15 @@ from collections.abc import Callable
 
 import pytest
 import pytest_asyncio
-from textual.widgets import DataTable, Input, RichLog, Static, Tab, TabbedContent
+from textual.widgets import (
+    DataTable,
+    Input,
+    RichLog,
+    Sparkline,
+    Static,
+    Tab,
+    TabbedContent,
+)
 
 from bricktop import paths
 from bricktop.app import PANEL_EVENTS_HOLD_SECONDS, BricktopApp
@@ -829,15 +837,19 @@ async def test_now_tab_and_cards_show_what_needs_attention_and_what_runs():
         "c-2", "shared", start_time_ms=now - 9 * HOUR_MS, last_activity_ms=now
     )
     stopped = cluster_row("c-3", "stopped", "TERMINATED")
-    client = StubClient([idle, busy, stopped], [failed, long_ago, running, queued])
+    client = StubClient(
+        [idle, busy, stopped],
+        [failed, long_ago, running, queued],
+        warehouses=[warehouse_row(), warehouse_row("w-2", "other", creator=OTHER)],
+    )
     app = make_app(client)
     async with app.run_test(size=(140, 40)) as pilot:
         attention = app.query_one("#now-attention-table", DataTable)
-        runs_and_clusters = app.query_one("#now-running-table", DataTable)
+        up = app.query_one("#now-running-table", DataTable)
 
         def cards() -> list[tuple[int, bool]]:
             """The value of each card, and whether it is shown as an alert."""
-            ids = ("#card-runs", "#card-failed", "#card-idle", "#card-clusters")
+            ids = ("#card-runs", "#card-failed", "#card-idle", "#card-compute")
             found = [app.query_one(card, StatCard) for card in ids]
             return [(card.value, card.has_class("alert")) for card in found]
 
@@ -854,19 +866,29 @@ async def test_now_tab_and_cards_show_what_needs_attention_and_what_runs():
         await eventually(lambda: app.focused is attention)
         await pilot.press("end")
         assert attention.scroll_x == 0
-        # The newest run first, then the cluster that has been up the longest.
-        assert _shown(runs_and_clusters) == [
+        # The newest run first, then the cluster that has been up the longest,
+        # and the warehouse in scope last.
+        assert _shown(up) == [
             "run rollup",
             "run train",
             "cluster shared",
             "cluster adhoc",
+            "warehouse reporting",
         ]
-        assert "Max concurrent runs" in table_text(runs_and_clusters)
-        assert cards() == [(2, False), (1, True), (1, True), (2, False)]
+        text = table_text(up)
+        assert "Max concurrent runs" in text
+        assert text.split()[-6:] == ["RUNNING", "-", "-", "-", "/", "10m"]
+        assert cards() == [(2, False), (1, True), (1, True), (3, False)]
 
-        client.runs, client.clusters = [running], [busy]
+        client.runs, client.clusters, client.warehouses = [running], [busy], []
         await refresh(pilot)
         assert cards() == [(1, False), (0, False), (0, False), (1, False)]
+        # Warehouses that land after the clusters count at once, and add no
+        # point: the sparkline has one for each of the two refreshes.
+        app._apply_warehouses([warehouse_row()], ME)
+        assert cards()[-1] == (2, False)
+        points = app.query_one("#card-compute Sparkline", Sparkline).data
+        assert sum(map(bool, points)) == 2
 
 
 @pytest.mark.asyncio
@@ -977,12 +999,9 @@ async def test_m_cycles_the_scope_and_every_view_follows_it():
         attention = app.query_one("#now-attention-table", DataTable)
 
         def counts() -> tuple[int, ...]:
-            """Rows of the two tables, then the cluster, run and failed cards.
-
-            The Compute table has the warehouses as well; the cards count none.
-            """
+            """Rows of the two tables, then the compute, run and failed cards."""
             tables = ("#compute-table", "#runs-table")
-            cards = ("#card-clusters", "#card-runs", "#card-failed")
+            cards = ("#card-compute", "#card-runs", "#card-failed")
             return (
                 *(app.query_one(table, DataTable).row_count for table in tables),
                 *(app.query_one(card, StatCard).value for card in cards),
@@ -1017,7 +1036,7 @@ async def test_m_cycles_the_scope_and_every_view_follows_it():
         # No tag setting, so the key goes past tagged.
         await pilot.press("m")
         assert "everyone" in str(scope.visual)
-        assert counts() == (4, 3, 2, 2, 1)
+        assert counts() == (4, 3, 3, 2, 1)
         assert "8" not in run_keys()
         # The failure of the other user is on the Now tab as well.
         assert [row.key.value for row in attention.ordered_rows] == ["run:10"]

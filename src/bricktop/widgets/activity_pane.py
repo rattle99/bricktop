@@ -1,4 +1,4 @@
-"""Activity pane: merged stream of cluster events and run state transitions.
+"""Activity pane: merged stream of cluster events, warehouse and run state changes.
 
 Entity names are colored by a hash so each entity's lines form a visible
 lane in the scrollback.
