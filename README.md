@@ -12,365 +12,364 @@ Recorded from `bricktop --demo`, which runs on sample data.
 
 ## Features
 
-- Now tab: what needs attention (runs that failed in the last 24 hours, runs running far longer than their job usually takes, and idle clusters with auto-stop off), what is running (runs, clusters and SQL warehouses), and the recent activity.
-- Compute tab: your all-purpose clusters with state, uptime, workers, and idle time, and your SQL warehouses with state, size, running clusters, and auto-stop; the detail panel adds the tags of the selected cluster or warehouse and the five most recent events of a cluster.
-- Runs tab: your runs started in the last 3 days by default, plus anything still active, with state, start time, and duration, in yellow for a run far longer than its job usually takes. See [Long runs](#long-runs).
-- Run detail: press `Enter` on a run for its tasks and their states, the error and stack trace of a failed task, its parameters and the last runs of the same job.
-- Activity tab: live merged feed of cluster events, warehouse state changes, and run state transitions.
-- The default view is your own clusters, warehouses and runs. Press `m` to widen it to tagged work or to everyone's.
-- Work launched by a script, CI or a coding agent can be watched as its own scope. See [Using with coding agents](#using-with-coding-agents).
-- `bricktop status` prints one line for a tmux or shell status bar, with the running, failed and idle work and the compute that is up, or JSON for scripts. See [Status line](#status-line).
-- Notifications: a toast and the terminal bell when a run of yours fails or a cluster of yours sits idle, and a command of your own if you set one. See [Notifications](#notifications).
-- Interactive refresh control. Press `+` and `-` to tune the polling interval.
-- Reads `~/.databrickscfg` transparently if you already use the Databricks CLI.
+- See what needs attention: failed runs, [long runs](#long-runs) and idle clusters.
+- See which runs, all-purpose clusters and SQL warehouses are active now.
+- Open a run to see its tasks, its errors and the last runs of its job.
+- Choose whose work you see: your own, tagged work or everyone's. See [Scope](#scope).
+- Get a [notification](#notifications) when a run fails, a cluster is idle or a run that you watch ends.
+- Print one [status line](#status-line) for tmux or a shell, or JSON for a script.
+- See the work of a [coding agent](#use-with-coding-agents) in its own scope.
+- Use the profiles that you already have in `~/.databrickscfg`.
 
 ## Install
+
+bricktop runs on Linux and macOS. It needs Python 3.11 or newer.
 
 ```sh
 pipx install bricktop          # recommended
 uv tool install bricktop       # alternative
+uvx bricktop                   # runs bricktop without an installation
 ```
 
-Or run without installing:
+### Databricks CLI
 
-```sh
-uvx bricktop
-```
-
-Requires Python 3.11 or newer and a Databricks workspace you can sign in to,
-with the Databricks CLI or a Personal Access Token. Linux and macOS only.
-
-## Quick start
-
-To look around first, `bricktop --demo` shows sample data without a workspace.
-
-Sign in with the Databricks CLI, then start bricktop with the profile the
-login was saved under (the CLI asks for its name):
-
-```sh
-databricks auth login --host <workspace url>
-bricktop --profile NAME
-```
-
-A login saved as `DEFAULT` needs no `--profile`.
-
-Or run `bricktop` alone: when it finds no workspace, a dialog asks for the
-workspace URL (e.g. `https://dbc-xxxxxxxx.cloud.databricks.com`). Leave the
-token empty there to use the login you made for that workspace. A Personal
-Access Token is the alternative; to create one, open the Databricks UI and
-go to **User Settings > Developer > Access tokens > Generate new token**.
-What you enter is saved to `~/.config/bricktop/config.toml` with permission
-`600`.
-
-When a sign-in without a token fails, the banner names the command to
-run. See [Credentials](#credentials) for where bricktop looks for a
-workspace.
-
-## Credentials
-
-bricktop takes the workspace from the first of these that names a host:
-
-1. The profile named with `--profile`. When given, nothing else is consulted.
-2. `DATABRICKS_HOST`, with `DATABRICKS_TOKEN` when it is set.
-3. The workspace saved in `config.toml`.
-4. The `DEFAULT` profile of `~/.databrickscfg`.
-
-Profiles are read from `~/.databrickscfg`, or from the file that
-`--databricks-cfg` or `DATABRICKS_CONFIG_FILE` names.
-
-A token is optional. Without one the Databricks SDK signs in the way the
-profile or the environment is set up, for example with a login made by
-`databricks auth login`, which needs the Databricks CLI installed. A profile
-with `auth_type = external-browser` is not supported.
-
-When the credentials do not come from the environment, the `DATABRICKS_*`
-variables are ignored (all but `DATABRICKS_CONFIG_FILE` and
-`DATABRICKS_CLI_PATH`), so a token exported in the shell is never mixed into
-a profile.
-
-## Keys
-
-| Key | Action |
-|---|---|
-| `?` | Help overlay |
-| `f` | Freeze / unfreeze polling |
-| `+` / `-` | Adjust refresh interval (2 to 60s); `=` works as `+` |
-| `r` | Force refresh now / retry a failed setup |
-| `Enter` | Show the detail of the selected run (`Esc` or `q` closes it); on a cluster or warehouse of the Now tab, go to it on the Compute tab |
-| `o` | Open the selected cluster, warehouse or run in the browser |
-| `y` | Copy link to the page of the selected cluster, warehouse or run |
-| `w` | Watch the selected run, or stop watching it: you are told once when it ends |
-| `/` | Filter the Compute or Runs table by text or id; Enter keeps the filter, Esc clears it |
-| `m` | Cycle the scope: mine, tagged, everyone |
-| `t` | Cycle theme; the last one is remembered (see [Theme](#theme)) |
-| `1` `2` `3` `4` | Jump to Now, Compute, Runs, Activity |
-| `q` | Quit |
-
-## Scope
-
-The scope decides whose clusters, warehouses and runs are shown, on every tab
-and in the stat cards. Press `m` to cycle through the scopes; the header shows
-the current one.
-
-| Scope | Shows |
-|---|---|
-| `mine` | What you created. This is the default. |
-| `tagged` | Work that something else launched on your behalf, such as a script, CI or a scheduler. |
-| `everyone` | Everything in the workspace. |
-
-Earlier versions listed everyone's clusters on what was then the Clusters tab;
-the Compute tab follows the scope like the rest, so press `m` to see the other
-clusters again.
-
-Three keys in the `[ui]` section of `config.toml` control the scope:
-
-| Key | Meaning |
-|---|---|
-| `scope` | The scope bricktop starts in: `mine`, `tagged` or `everyone`. Saved on quit. |
-| `tag_prefix` | A run, cluster or warehouse is tagged when its name starts with this text. |
-| `tag_user` | A run, cluster or warehouse is tagged when this user or service principal created it. |
-
-```toml
-[ui]
-scope = "tagged"
-tag_prefix = "ci-"
-tag_user = "ci-bot@example.com"
-```
-
-Setting one of the two tag keys is enough. While both are empty, `m` skips
-`tagged`.
-
-## Using with coding agents
-
-A coding agent can submit runs and start clusters for you while you do
-something else. bricktop can keep that work in view.
-
-When the agent signs in with your login, its runs are created as you, so
-`mine` mixes them with everything else you launched. A run submitted once,
-rather than from a defined job, cannot carry tags, so the name is what tells
-them apart. Tell the agent to start every run name, and the name of any
-cluster it creates, with a fixed prefix. For example, in its instructions:
-
-```
-Start the name of every Databricks run and cluster you create with "agent-".
-```
-
-Then set the same prefix in `config.toml` and restart bricktop (see
-[Scope](#scope)):
-
-```toml
-[ui]
-tag_prefix = "agent-"
-```
-
-When the agent runs as its own service principal, set `tag_user` to that
-principal instead, and no naming rule is needed.
-
-Keep bricktop in a pane beside the agent and press `m` until the header shows
-`scope: tagged`. Below 100 columns the detail panel moves under the table and
-the stat cards shrink; below 24 rows both are hidden. A failed run shows its
-reason and the full message in the detail panel at any width, and the Now tab
-lists each failure with its reason at any width. Press `Enter` on the run to
-see the error and stack trace of the task that failed. On a wide terminal, from
-about 175 columns, the reason is next to the state as well. A queued or
-waiting run shows why it waits in the same places. A cluster's idle time
-shows against its auto-stop, in red when the cluster has auto-stop off and has
-reported no activity for 30 minutes. The idle time is the one the workspace
-reports, and shows as `-` when it reports none since the cluster last started.
-Press `y` to copy the link of the selected run and give it to the agent.
-When one of the agent's runs fails, bricktop tells you with a toast and the
-terminal bell (see [Notifications](#notifications)).
-
-A script or an agent can read a summary without the interface, with
-`bricktop status --json --scope tagged`. Each failed run comes with its id,
-name, reason and link, so it can be followed up without a search.
-
-To try the `tagged` scope on sample data, run `bricktop --demo` and press `m`.
-
-## Status line
-
-`bricktop status` prints one line, such as `2 running, 1 failed, 1 idle, 3 up`,
-and exits:
-
-- running: runs in scope that are active now.
-- failed: runs in scope that failed in the last 24 hours.
-- idle: running clusters that have auto-stop off and have reported no
-  activity for 30 minutes.
-- up: running clusters and SQL warehouses.
-
-It counts the scope saved in `config.toml` unless `--scope` names another, and
-it looks at runs started in the last 24 hours, or in the
-[run window](#run-window) when that is shorter. In tmux:
-
-```
-set -g status-interval 30
-set -g status-right "#(bricktop status)"
-```
-
-When it cannot answer within 10 seconds, or at all, it prints `bricktop ?`, or
-with `--json` a JSON object with one key, `error`, and exits with a non-zero
-code. `bricktop status --json` prints the counts, with `clusters_up` and
-`warehouses_up` apart, and the failed runs, idle clusters and active runs for
-scripts. To see it on sample data, run `bricktop --demo status`.
-
-## Notifications
-
-While it runs, bricktop tells you when something of yours needs you:
-
-- a run that fails,
-- a cluster that has auto-stop off and has reported no activity for 30
-  minutes.
-
-This goes for your own work and for tagged work (see [Scope](#scope)). What
-had already failed or was already idle when bricktop started is not
-announced.
-
-To follow one run, press `w` on it on the Now or Runs tab or in its detail;
-any run that has not ended can be watched, whoever started it. When it
-ends you are told once, with its result. Press `w` again to stop watching.
-Watches last until bricktop quits, and at most 20 runs are watched at once.
-A watched run that bricktop cannot read three times in a row is dropped,
-with a notification.
-
-A notification is a toast in bricktop and the terminal bell, which a
-terminal or tmux can turn into a visual flag or mute.
-
-To pass it on to the desktop as well, set the `notify_command` key in the
-`[ui]` section of `config.toml` to a command of your own. On Linux:
-
-```toml
-[ui]
-notify_command = "notify-send bricktop"
-```
-
-On macOS, if `terminal-notifier` is installed:
-
-```toml
-[ui]
-notify_command = "terminal-notifier -title bricktop -message"
-```
-
-bricktop runs the command once for each notification and passes the
-message, such as `Run failed: nightly-etl: RUN_EXECUTION_ERROR`, as one last
-argument. No shell is involved: the setting is split into arguments once,
-and nothing in the name of a run or cluster is ever executed. bricktop reads
-the key at start. The command is given 10 seconds and runs without the
-`DATABRICKS_*` variables, and a command that fails is reported once.
-
-## Run window
-
-By default the Runs tab lists the runs started in the last 72 hours, plus
-anything still active. The `run_window_hours` key in the `[ui]` section of
-`config.toml` changes how far back it looks, from 1 to 168 hours (one week).
-bricktop reads it at start.
-
-```toml
-[ui]
-run_window_hours = 168
-```
-
-## Long runs
-
-A run that is still going after far longer than its job usually takes is
-listed under Needs attention on the Now tab, and its duration shows in yellow
-on the Runs tab. What a job usually takes is the median duration of its last
-10 successful runs; a run is long once it has run more than twice that, and
-at least 10 minutes more. The detail panel and the run's detail say how long
-its job usually takes.
-
-The `flag_long_runs` key in the `[ui]` section of `config.toml` turns this on
-or off. It is `true` by default; with `false`, bricktop reads no job history
-and flags no run. bricktop reads it at start.
-
-```toml
-[ui]
-flag_long_runs = false
-```
-
-## Theme
-
-Press `t` to cycle through the themes. The one in use is saved on quit, as the
-`theme` key in the `[ui]` section of `config.toml`, and bricktop starts in it
-the next time. It is `textual-dark` by default; the others are `nord`,
-`gruvbox`, `tokyo-night`, `dracula`, `monokai`, `ansi-dark` and `ansi-light`.
-
-```toml
-[ui]
-theme = "nord"
-```
-
-## Files
-
-| Path | Purpose |
-|---|---|
-| `~/.config/bricktop/config.toml` | UI preferences, plus the workspace URL and token only if they were entered in the setup dialog. chmod 600. |
-| `~/.local/state/bricktop/bricktop.log` | Rotating log file (2 MB, 3 backups). |
-| `~/.databrickscfg` | Read transparently if present; never written. |
-
-The first two paths honour `XDG_CONFIG_HOME` and `XDG_STATE_HOME` if set.
-bricktop creates its own directories readable only by you (mode 700) and
-keeps the log and its backups at mode 600.
-
-## Troubleshooting
-
-When something looks wrong, run:
-
-```sh
-bricktop doctor
-```
-
-It prints the resolved paths, the credential source, and runs a
-`current-user me` call to verify connectivity. It takes the same
-`--profile`, `--config`, `--databricks-cfg` and `--transport` options as
-the app, so it checks the same credentials. Errors and their tracebacks
-are logged to `~/.local/state/bricktop/bricktop.log`.
-
-bricktop falls back to the `databricks` CLI automatically when the
-Python SDK gets no response from your workspace (connection, TLS or
-timeout errors), or when the workspace refuses even to identify you, for
-example because an IP access list rejects the SDK's requests. A
-permission error on a single resource does not switch transports. A
-one-time toast notifies you of the switch. To force a specific transport,
-pass `--transport sdk` or `--transport cli`. The fallback is developed
-against Databricks CLI 1.33; older versions may lack flags it uses.
-Without a token, a sign-in that fails at start-up is reported and does
-not switch to the CLI.
-
-The fallback requires the official Databricks CLI on `PATH`:
+To sign in with `databricks auth login`, install the official Databricks CLI:
 
 ```sh
 brew tap databricks/tap && brew install databricks            # macOS
 curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh   # Linux
 ```
 
-See the [Databricks CLI install guide](https://docs.databricks.com/aws/en/dev-tools/cli/install)
-for other methods.
+For other methods, see the [Databricks CLI install guide](https://docs.databricks.com/aws/en/dev-tools/cli/install).
+
+## Quick start
+
+### Try it on sample data
+
+Run `bricktop --demo`. The demo needs no workspace and no login. To see the
+keys, press `?`. To quit, press `q`.
+
+### Connect to your workspace
+
+Use the Databricks CLI:
+
+1. If you do not have the Databricks CLI, [install it](#databricks-cli).
+2. Sign in. Replace `<workspace url>` and `NAME` with your own values. The
+   command saves the login as the profile `NAME`.
+
+   ```sh
+   databricks auth login --host <workspace url> --profile NAME
+   ```
+
+3. Start bricktop with that profile. If the profile is `DEFAULT`, you do not
+   need `--profile`.
+
+   ```sh
+   bricktop --profile NAME
+   ```
+
+Or use the setup dialog:
+
+1. Run `bricktop`. If it finds no workspace, it opens the setup dialog.
+2. Enter the workspace URL, for example `https://dbc-xxxxxxxx.cloud.databricks.com`.
+3. If you have a Databricks CLI login for that workspace, leave the token empty.
+   If not, enter a Personal Access Token. To create one, open the Databricks UI.
+   Then go to **User Settings > Developer > Access tokens > Generate new token**.
+4. Select **Save**. bricktop saves your input in `~/.config/bricktop/config.toml`.
+
+To open the setup dialog again, run `bricktop configure`.
+
+If a sign-in without a token fails, a banner at the top shows a command. Run
+that command in another terminal to sign in. Then press `r` in bricktop. For
+other problems, see [Troubleshooting](#troubleshooting).
+
+## Tabs
+
+| Tab | Shows |
+|---|---|
+| Now | What needs attention, what is running, and the recent activity. |
+| Compute | All-purpose clusters with state, workers, uptime and idle time. SQL warehouses with state, size, running clusters and auto-stop. |
+| Runs | The runs that started in the last 3 days, and all active runs, with state, start time and duration. The [setting](#settings) `run_window_hours` changes the 3 days. |
+| Activity | Cluster events, and the state changes of clusters, SQL warehouses and runs. |
+
+The Now tab shows these items under **Needs attention**:
+
+- A run that failed in the last 24 hours.
+- A [long run](#long-runs): a run that is still running after far longer than its job usually takes.
+- An idle cluster: a running cluster that has auto-stop off and has reported no activity for 30 minutes.
+
+The cards above the tabs show counts. [Status line](#status-line) explains them.
+
+Press `Enter` on a run to open the run detail. It shows the tasks with their
+states, the parameters and the last runs of the same job. For a failed task, it
+shows the error and the stack trace.
+
+The Compute and Runs tabs have a detail panel for the selected row. It includes
+the tags of a cluster or a SQL warehouse, and the five most recent events of a
+cluster. The detail panel and the Now tab show why a run failed or waits.
+
+The Compute tab shows the idle time and the auto-stop of a cluster, for example
+`42m / off`. The text is red for an idle cluster. The idle time is `-` if the
+workspace has reported no activity since the cluster started.
+
+The layout changes with the size of the terminal:
+
+- About 175 columns or more: the Compute and Runs tabs also show the reason next to the state.
+- Fewer than 100 columns: the detail panel moves below the table, and the cards become smaller.
+- Fewer than 24 rows: bricktop hides the detail panel, the cards and the recent activity.
+
+## Keys
+
+| Key | Action |
+|---|---|
+| `?` | Show the help, or close it |
+| `1` `2` `3` `4` | Go to the Now, Compute, Runs or Activity tab |
+| `Enter` | Open the run detail (`Esc` or `q` closes it). For a cluster or a SQL warehouse on the Now tab, go to it on the Compute tab |
+| `/` | Filter the Compute or Runs tab by text or id. `Enter` keeps the filter, and `Esc` clears it |
+| `m` | Change the [scope](#scope): `mine`, `tagged`, `everyone` |
+| `w` | [Watch](#watch-a-run) the selected run, or stop the watch |
+| `o` | Open the page of the selected cluster, SQL warehouse or run in the browser |
+| `y` | Copy the link to that page |
+| `r` | Refresh now, or try a failed setup again |
+| `f` | Freeze the refresh, or start it again |
+| `+` / `-` | Make the refresh interval longer or shorter, from 2 to 60 seconds. `=` works as `+` |
+| `t` | Change the theme. bricktop saves the theme on quit |
+| `q` | Quit |
+
+## Scope
+
+The scope sets whose work (clusters, SQL warehouses and runs) you see on all tabs
+and in the cards. Press `m` to change it. The header shows the current scope.
+
+| Scope | Shows |
+|---|---|
+| `mine` | The work that you created. This is the default. |
+| `tagged` | The work that a script, CI or a scheduler started for you. |
+| `everyone` | All work in the workspace. |
+
+To use `tagged`, set `tag_prefix`, `tag_user` or both in the
+[settings](#settings). If both are empty, `m` skips `tagged`. To see `tagged` on
+sample data, run `bricktop --demo`. Then press `m`.
+
+## Settings
+
+The settings are in the `[ui]` section of `~/.config/bricktop/config.toml`.
+bricktop reads this file at start and writes to it on quit. To change a setting:
+
+1. Quit bricktop first, or it can write the old value back.
+2. Open the file. If it does not exist, create it.
+3. Change the setting in the `[ui]` section.
+4. Start bricktop.
+
+| Setting | What it does | Default |
+|---|---|---|
+| `refresh_seconds` | Sets the refresh interval, from 2 to 60 seconds. Saved on quit. | `10` |
+| `scope` | Sets the scope at start: `mine`, `tagged` or `everyone`. Saved on quit. | `"mine"` |
+| `theme` | Sets the theme at start: `textual-dark`, `nord`, `gruvbox`, `tokyo-night`, `dracula`, `monokai`, `ansi-dark` or `ansi-light`. Saved on quit. | `"textual-dark"` |
+| `tag_prefix` | `tagged` includes the work whose name starts with this text. | `""` |
+| `tag_user` | `tagged` includes the work that this user or service principal created. | `""` |
+| `run_window_hours` | Sets how far back the Runs tab looks, from 1 to 168 hours (one week). | `72` |
+| `flag_long_runs` | If `true`, bricktop shows which runs are [long runs](#long-runs). | `true` |
+| `notify_command` | Sets your own [command](#notification-command) for each notification. | `""` |
+| `prod_host_patterns` | Sets a list of texts. If the workspace URL contains one of them, in upper or lower case, the header shows `PROD` in red. If not, it shows `non-prod`. | `[]` |
+
+This is an example:
+
+```toml
+[ui]
+refresh_seconds = 5
+theme = "nord"
+tag_prefix = "ci-"
+tag_user = "ci-bot@example.com"
+run_window_hours = 168
+prod_host_patterns = ["prod"]
+```
+
+### Long runs
+
+A run that is still running becomes a long run when its duration is more than
+two times the usual duration of its job. The difference must also be at least 10
+minutes. The usual duration is the median duration of the last 10 successful
+runs of the job. The detail panel and the run detail show it.
+
+The Now tab shows a long run under **Needs attention**. The Runs tab shows its
+duration in yellow. If `flag_long_runs` is `false`, bricktop does not look for
+long runs and does not show the usual duration.
+
+## Status line
+
+`bricktop status` prints one line, such as `2 running, 1 failed, 1 idle, 3 up`,
+and exits:
+
+- `running`: the runs that are active now.
+- `failed`: the runs that failed in the last 24 hours.
+- `idle`: the [idle clusters](#tabs).
+- `up`: the running clusters and SQL warehouses.
+
+The command counts the work in the saved scope. To count a different scope, add
+`--scope`. The command reads the runs that started in the last 24 hours, or in
+`run_window_hours` if that is shorter.
+
+To show the line in tmux, add these lines to your tmux configuration:
+
+```
+set -g status-interval 30
+set -g status-right "#(bricktop status)"
+```
+
+`bricktop status --json` prints a JSON object for scripts. It includes these fields:
+
+- `running`, `failed`, `idle`, `clusters_up` and `warehouses_up`: the counts.
+- `attention`: the failed runs and the idle clusters. Each entry includes `id`, `name`, `reason` and `url`.
+- `runs`: the active runs.
+
+If the command fails or gets no answer in 10 seconds, it prints `bricktop ?`.
+With `--json`, it prints a JSON object with one field, `error`. In these cases
+the exit code is not zero. To see the line on sample data, run
+`bricktop --demo status`.
+
+## Notifications
+
+A notification is a short message on the screen, together with the terminal
+bell. Your terminal or tmux can show the bell as a visual signal, or mute it.
+bricktop sends a notification in these cases:
+
+- A run fails.
+- A cluster becomes an [idle cluster](#tabs).
+- A run that you watch ends.
+
+The first two cases apply to your own work and to tagged work (see
+[Scope](#scope)). They do not include what failed or was idle before bricktop
+started.
+
+### Watch a run
+
+Select a run on the Now or Runs tab, or open the run detail. Then press `w`.
+When the run ends, bricktop tells you its result once. To stop the watch, press
+`w` again.
+
+You can watch any run that has not ended, whoever started it. You can watch 20
+runs at the same time. The watches end when you quit bricktop. If bricktop cannot
+read a run three times in a row, it stops the watch and tells you.
+
+### Notification command
+
+To send each notification to a command of your own, for example to the desktop,
+set `notify_command`:
+
+```toml
+[ui]
+notify_command = "notify-send bricktop"                            # Linux
+# notify_command = "terminal-notifier -title bricktop -message"    # macOS, with terminal-notifier
+```
+
+- bricktop runs the command once for each notification. The last argument is the message, for example `Run failed: nightly-etl: RUN_EXECUTION_ERROR`.
+- bricktop uses no shell. It never executes text from the name of a run or a cluster.
+- The command must end in 10 seconds. It does not get the `DATABRICKS_*` variables.
+- If the command fails, bricktop tells you once.
+
+## Use with coding agents
+
+A coding agent can submit runs and start clusters for you. bricktop can show
+that work in the scope `tagged`.
+
+If the agent signs in with your login, you are the creator of its runs. Thus,
+`mine` shows them together with your other runs. A run that is submitted once,
+without a job, cannot have tags. Use the name to identify the work of the agent:
+
+1. Add this line to the instructions of the agent:
+   `Start the name of every Databricks run and cluster you create with "agent-".`
+2. Quit bricktop.
+3. Set `tag_prefix = "agent-"` in the [settings](#settings).
+4. Start bricktop in a terminal pane next to the agent.
+5. Press `m` until the header shows `scope: tagged`.
+
+If the agent signs in as its own service principal, set `tag_user` to that
+principal. Then the names do not need a prefix.
+
+Then follow the work of the agent:
+
+- When a run fails, bricktop sends you a [notification](#notifications).
+- To see the error and the stack trace, press `Enter` on the run.
+- To copy the link to the run for the agent, press `y`.
+- To get a [summary](#status-line) for the agent or a script, run `bricktop status --json --scope tagged`.
+
+## Credentials
+
+bricktop uses the first of these sources that has a workspace URL:
+
+1. The profile in `--profile`. With this option, bricktop does not look at the other sources.
+2. `DATABRICKS_HOST`, with `DATABRICKS_TOKEN` if it is set.
+3. The workspace in `config.toml`, which the setup dialog saves.
+4. The profile `DEFAULT`.
+
+The profiles are in `~/.databrickscfg`. To use a different file, set
+`--databricks-cfg` or `DATABRICKS_CONFIG_FILE`. The profile must have a `host`.
+
+The token is optional. Without a token, the Databricks SDK uses the sign-in
+method of the profile or the environment. One method is a login from
+`databricks auth login`, which needs the [Databricks CLI](#databricks-cli). If a
+profile has `auth_type = external-browser`, use `databricks auth login` instead.
+
+If the credentials do not come from the environment, bricktop ignores all
+`DATABRICKS_*` variables except `DATABRICKS_CONFIG_FILE` and
+`DATABRICKS_CLI_PATH`. Thus, it never uses a token from your shell with a profile.
+
+## Files
+
+| Path | Purpose |
+|---|---|
+| `~/.config/bricktop/config.toml` | The [settings](#settings). It also has the workspace URL and the token if you entered them in the setup dialog. bricktop saves it with mode 600. |
+| `~/.local/state/bricktop/bricktop.log` | The log. bricktop starts a new file at 2 MB and keeps 3 old files, all with mode 600. |
+| `~/.databrickscfg` | The profiles of the Databricks CLI. bricktop reads this file and never writes to it. |
+
+If `XDG_CONFIG_HOME` or `XDG_STATE_HOME` is set, bricktop uses it for the first
+two paths. Only you can read the directories of bricktop (mode 700).
+
+## Troubleshooting
+
+1. If you start bricktop with `--profile`, `--config`, `--databricks-cfg` or `--transport`, run `bricktop doctor` with the same options. If not, run `bricktop doctor` alone.
+2. Read the output. It shows the paths, the source of the credentials and the result of a connection test.
+3. Read the errors and their tracebacks in `~/.local/state/bricktop/bricktop.log`.
+
+bricktop uses the Databricks SDK for Python. It switches to the `databricks` CLI
+in these two cases:
+
+- The SDK gets no response from the workspace (a connection, TLS or timeout error).
+- The workspace refuses to identify you, for example because an IP access list rejects the SDK.
+
+A short message on the screen tells you about the switch. A permission error on
+one resource does not cause a switch. A sign-in without a token that fails at
+start does not cause a switch.
+
+To use only one of the two, add `--transport sdk` or `--transport cli`. For the
+switch and for `--transport cli`, the [Databricks CLI](#databricks-cli) must be
+on `PATH`. Use version 1.33 or newer.
 
 ## CLI reference
 
 ```
-bricktop                                # launches TUI (auto-fallback by default)
-bricktop configure                      # opens the config modal in a one-shot run
-bricktop doctor                         # prints resolved paths and connectivity
-bricktop doctor --profile staging       # options also work after the subcommand
-bricktop status                         # one line for a status bar, then exits
-bricktop status --json                  # the same summary as JSON for scripts
-bricktop status --scope tagged          # counts this scope, not the saved one
-bricktop --debug                        # enables debug logging
-bricktop --reset-config                 # deletes config.toml before launching
-bricktop --demo                         # sample data, no workspace or credentials
-bricktop --config /path/to/cfg.toml     # alternate bricktop config file
-bricktop --databricks-cfg /path/to/cfg  # alternate ~/.databrickscfg path
-bricktop --profile staging              # use this profile of the databricks cfg
-bricktop --transport sdk                # force the Python SDK transport
-bricktop --transport cli                # force the databricks CLI transport
-bricktop --version                      # prints the version and exits
-bricktop --help                         # lists the options; also after a subcommand
-```
+# Commands
+bricktop                                # starts bricktop
+bricktop configure                      # opens the setup dialog, saves and exits
+bricktop doctor                         # prints the paths and tests the connection
+bricktop doctor --profile staging       # such options also work after the command
+bricktop status                         # prints one line for a status bar and exits
+bricktop status --json                  # prints the same summary as JSON
+bricktop status --scope tagged          # counts this scope, not the saved scope
 
-An explicit `--profile` wins over `DATABRICKS_HOST` and `DATABRICKS_TOKEN`, and
-over credentials saved in `config.toml`. The profile needs a host; a token is
-optional (see [Credentials](#credentials)).
+# Options
+bricktop --demo                         # sample data, no workspace or credentials
+bricktop --profile staging              # uses this profile of the databricks cfg
+bricktop --config /path/to/cfg.toml     # different config.toml
+bricktop --databricks-cfg /path/to/cfg  # different ~/.databrickscfg
+bricktop --transport sdk                # uses only the Databricks SDK for Python
+bricktop --transport cli                # uses only the databricks CLI
+bricktop --reset-config                 # deletes config.toml before the start
+bricktop --debug                        # writes more to the log
+bricktop --version                      # prints the version and exits
+bricktop --help                         # lists the options; also after a command
+```
 
 ## Development
 
@@ -382,7 +381,7 @@ uv run pytest
 uv run bricktop
 ```
 
-Re-record the animation at the top with `vhs assets/demo.tape` (needs vhs).
+To record the animation at the top again, run `vhs assets/demo.tape` (needs vhs).
 
 ## License
 
