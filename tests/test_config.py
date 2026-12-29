@@ -33,6 +33,7 @@ def test_save_round_trips_keeps_other_sections_and_reset_removes_the_file(tmp_pa
             run_window_hours=24,
             notify_command='notify-send "bricktop says"',
             flag_long_runs=False,
+            theme="nord",
         ),
     )
     prev = os.umask(0o022)
@@ -78,10 +79,12 @@ def test_save_round_trips_keeps_other_sections_and_reset_removes_the_file(tmp_pa
         ('prod_host_patterns = ["", "prod"]', {"prod_host_patterns": ["prod"]}),
         # Not a string, so no command.
         ('notify_command = ["notify-send"]', {"notify_command": ""}),
-        ("", {"flag_long_runs": True}),
+        ("", {"flag_long_runs": True, "theme": "textual-dark"}),
         ("flag_long_runs = false", {"flag_long_runs": False}),
         # Not a bool, so the default.
         ('flag_long_runs = "no"', {"flag_long_runs": True}),
+        ('theme = "nord"', {"theme": "nord"}),
+        ("theme = 1", {"theme": "textual-dark"}),
     ],
 )
 def test_load_takes_a_value_that_cannot_be_used_as_the_nearest_that_can(
@@ -152,7 +155,7 @@ def test_toml_writer_round_trips_through_tomllib():
         (
             '[workspace]\nhost = "https://dbc-a.example"\ntoken = "token-a"\n\n'
             '[ui]\nrefresh_seconds = 10\nprod_host_patterns = ["prod"]\n'
-            'theme = "nord"\n\n'
+            'layout = "wide"\n\n'
             '[plugins]\nenabled = true\n\n[plugins.colors]\naccent = "red"\n',
             cfg.UiCfg(refresh_seconds=12, prod_host_patterns=["prod"]),
             {
@@ -160,7 +163,7 @@ def test_toml_writer_round_trips_through_tomllib():
                 "ui": {
                     "refresh_seconds": 12,
                     "prod_host_patterns": ["prod"],
-                    "theme": "nord",
+                    "layout": "wide",
                 },
                 "plugins": {"enabled": True, "colors": {"accent": "red"}},
             },

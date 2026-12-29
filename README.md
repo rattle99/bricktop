@@ -102,7 +102,7 @@ a profile.
 | `w` | Watch the selected run, or stop watching it: you are told once when it ends |
 | `/` | Filter the Compute or Runs table by text or id; Enter keeps the filter, Esc clears it |
 | `m` | Cycle the scope: mine, tagged, everyone |
-| `t` | Cycle theme |
+| `t` | Cycle theme; the last one is remembered (see [Theme](#theme)) |
 | `1` `2` `3` `4` | Jump to Now, Compute, Runs, Activity |
 | `q` | Quit |
 
@@ -285,6 +285,18 @@ and flags no run. bricktop reads it at start.
 ```toml
 [ui]
 flag_long_runs = false
+```
+
+## Theme
+
+Press `t` to cycle through the themes. The one in use is saved on quit, as the
+`theme` key in the `[ui]` section of `config.toml`, and bricktop starts in it
+the next time. It is `textual-dark` by default; the others are `nord`,
+`gruvbox`, `tokyo-night`, `dracula`, `monokai`, `ansi-dark` and `ansi-light`.
+
+```toml
+[ui]
+theme = "nord"
 ```
 
 ## Files

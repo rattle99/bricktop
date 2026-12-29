@@ -123,12 +123,22 @@ async def test_quit_saves_ui_only_and_never_credentials(tmp_path):
     app = make_app(config_path=path, refresh_seconds=10)
     async with app.run_test(size=(140, 40)) as pilot:
         await settled(app)
-        await pilot.press("plus", "m", "q")
+        await pilot.press("plus", "m", "t", "q")
 
     text = path.read_text(encoding="utf-8")
-    assert tomllib.loads(text) == {"ui": {"refresh_seconds": 11, "scope": "everyone"}}
+    assert tomllib.loads(text) == {
+        "ui": {"refresh_seconds": 11, "scope": "everyone", "theme": "nord"}
+    }
     assert HOST not in text and TOKEN not in text
     assert not paths.CONFIG_FILE.exists()
+
+
+@pytest.mark.parametrize(
+    ("saved", "shown"), [("gruvbox", "gruvbox"), ("no-such-theme", "textual-dark")]
+)
+def test_app_starts_in_the_saved_theme_or_else_the_default(saved, shown):
+    # Before it runs, so there is no paint in another theme.
+    assert make_app(theme=saved).theme == shown
 
 
 @pytest.mark.asyncio

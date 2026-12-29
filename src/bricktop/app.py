@@ -210,6 +210,8 @@ class BricktopApp(App):
             cfg.MIN_REFRESH_SECONDS,
             min(cfg.MAX_REFRESH_SECONDS, config.ui.refresh_seconds),
         )
+        # Set here rather than on mount, so that the first paint is in it.
+        self.theme = ui.theme if ui.theme in THEMES else cfg.DEFAULT_THEME
 
     # composition
 
@@ -1162,6 +1164,7 @@ class BricktopApp(App):
         try:
             self._config.ui.refresh_seconds = int(self.refresh_seconds)
             self._config.ui.scope = self._scope.name
+            self._config.ui.theme = self.theme
             cfg.save_ui(self._config.ui, self._config_path)
         except Exception:  # noqa: BLE001
             log.exception("persisting ui state failed")

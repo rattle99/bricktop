@@ -44,6 +44,8 @@ DEFAULT_RUN_WINDOW_HOURS = 72
 MIN_RUN_WINDOW_HOURS = 1
 MAX_RUN_WINDOW_HOURS = 168
 
+DEFAULT_THEME = "textual-dark"
+
 
 @dataclass
 class WorkspaceCfg:
@@ -65,6 +67,8 @@ class UiCfg:
     notify_command: str = ""
     # Whether a run far longer than its job usually takes is flagged.
     flag_long_runs: bool = True
+    # The theme the app starts in; the app falls back for one it does not have.
+    theme: str = DEFAULT_THEME
 
     @property
     def run_window_ms(self) -> int:
@@ -200,6 +204,7 @@ def load(path: Path | None = None) -> Config | None:
         scope = "mine"
     notify_command = ui.get("notify_command")
     flag_long_runs = ui.get("flag_long_runs")
+    theme = ui.get("theme")
     return Config(
         workspace=WorkspaceCfg(
             host=str(ws.get("host", "")),
@@ -214,6 +219,7 @@ def load(path: Path | None = None) -> Config | None:
             run_window_hours=_run_window_hours(ui.get("run_window_hours")),
             notify_command=notify_command if isinstance(notify_command, str) else "",
             flag_long_runs=flag_long_runs if isinstance(flag_long_runs, bool) else True,
+            theme=theme if isinstance(theme, str) else DEFAULT_THEME,
         ),
     )
 
