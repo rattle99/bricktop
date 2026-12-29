@@ -925,7 +925,9 @@ async def test_now_tab_and_cards_show_what_needs_attention_and_what_runs():
 async def test_job_history_is_read_only_with_the_option_and_fails_quietly(
     flag, reads, caplog
 ):
-    client = StubClient()
+    # A submitted run has a job id, but no job to read the history of.
+    submitted = run_row(2, job_id=43, run_type="SUBMIT_RUN")
+    client = StubClient(runs=[submitted, *sample_runs()])
     client.errors["fetch_job_runs"] = RuntimeError("no [/] history")
     clock = FakeClock(1000.0)
     app = make_app(client, clock=clock, flag_long_runs=flag)
@@ -939,7 +941,8 @@ async def test_job_history_is_read_only_with_the_option_and_fails_quietly(
         await settled(app)
         assert client.calls.count("fetch_job_runs") == 2 * reads
     logged = [r for r in caplog.records if "no [/] history" in r.getMessage()]
-    assert [r.levelname for r in logged] == ["WARNING"] * 2 * reads
+    told = [(r.levelname, r.args[0]) for r in logged]
+    assert told == [("WARNING", 42)] * 2 * reads
 
 
 @pytest.mark.asyncio

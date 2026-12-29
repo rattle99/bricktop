@@ -25,7 +25,7 @@ class Summary:
     """The rows of one scope sorted into what is running, failed, long, idle and up.
 
     running: active runs, newest start first. failed: runs that failed inside
-    FAILED_WINDOW_MS, newest end first. long: active runs far longer than
+    FAILED_WINDOW_MS, newest end first. long: runs running far longer than
     their job usually takes (RunRow.is_long), the most seconds over first;
     they are in running too. Only a run that carries the usual duration of its
     job can be long. idle: clusters whose idle level is alert, longest idle

@@ -117,6 +117,7 @@ def run_row(
         "run_page_url": f"{HOST}/#job/42/run/{run_id}",
         "creator": ME,
         "raw": None,
+        "run_type": "JOB_RUN",
         **fields,
     }
     return RunRow(

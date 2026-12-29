@@ -82,6 +82,11 @@ def test_usual_duration_is_the_median_of_the_latest_successful_runs(runs, usual)
             },
             False,
         ),
+        # Waiting or ending, not running.
+        *(
+            (3 * HOUR, {"usual_seconds": 1200, "lifecycle_state": state}, False)
+            for state in ("QUEUED", "PENDING", "TERMINATING")
+        ),
         # Nothing usual to go by, or no start to count from.
         (3 * HOUR, {}, False),
         (None, {"usual_seconds": 1200}, False),
@@ -100,10 +105,11 @@ def test_run_is_long_when_far_past_what_its_job_usually_takes(ran, fields, long)
     ("row", "usual"),
     [
         (run_row(job_id=1), 60),
-        # Over, of no job, or of a job of which nothing is held: what the row
-        # carried goes.
+        # Over, of no job, submitted under a job id, or of a job of which
+        # nothing is held: what the row carried goes.
         (ended_run(run_row(job_id=1, usual_seconds=1200), OK), None),
         (run_row(job_id=None, usual_seconds=1200), None),
+        (run_row(job_id=1, run_type="SUBMIT_RUN", usual_seconds=1200), None),
         (run_row(job_id=2, usual_seconds=1200), None),
     ],
 )

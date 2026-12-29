@@ -763,7 +763,7 @@ class BricktopApp(App):
         """Start reading the histories due of the jobs of the active runs on show."""
         # Newest run first: the runs on show come in that order.
         active = (r for r in self._run_rows if r.is_active)
-        job_ids = (r.job_id for r in active if r.job_id is not None)
+        job_ids = (r.job_id for r in active if r.has_history)
         reads = self._usual.begin_due(job_ids)
         if reads:
             self._fetch_job_runs(reads)

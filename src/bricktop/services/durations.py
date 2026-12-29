@@ -123,11 +123,11 @@ class UsualDurations:
     def with_usual(self, row: RunRow) -> RunRow:
         """row with the usual seconds held for its job, however old, when active.
 
-        A run that is not active, or of no job, has none: RunRow.is_long
-        relies on that.
+        A run that is not active, or has no job history, has none:
+        RunRow.is_long relies on that.
         """
         usual = None
-        if row.is_active and row.job_id is not None:
+        if row.is_active and row.has_history:
             with self._lock:
                 held = self._held.get(row.job_id)
             usual = None if held is None else held[2]

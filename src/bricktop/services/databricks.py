@@ -62,7 +62,7 @@ WAITING_LIFECYCLE_STATES = frozenset(
     {"QUEUED", "BLOCKED", "WAITING_FOR_RETRY", "PENDING"}
 )
 
-# An active run is long once it has run more than this many times what its
+# A run is long once it has been running for more than this many times what its
 # job usually takes, and at least LONG_RUN_MIN_EXTRA_SECONDS more than that.
 LONG_RUN_FACTOR = 2
 # So that a job that usually takes a minute is not flagged at three.
@@ -300,6 +300,8 @@ class RunRow(RunLike):
     queue_reason: str = ""
     termination_code: str = ""
     termination_message: str = ""
+    # How it was made, like JOB_RUN or SUBMIT_RUN; empty when that is not known.
+    run_type: str = ""
     # How long the runs of its job usually take; None when that is not known.
     usual_seconds: int | None = None
 
@@ -308,11 +310,22 @@ class RunRow(RunLike):
         return self.lifecycle_state in _ACTIVE_LIFECYCLE_VALUES
 
     @property
+    def has_history(self) -> bool:
+        """Whether the run is of a job whose runs can be listed.
+
+        A submitted run carries a job id too, but the workspace has no such job.
+        """
+        return self.run_type == "JOB_RUN" and self.job_id is not None
+
+    @property
     def is_long(self) -> bool:
-        """Whether the run is active and far longer than its job usually takes."""
+        """Whether the run is running far longer than its job usually takes.
+
+        Not while it waits or terminates: it has a reason of its own to show.
+        """
         duration = self.duration_seconds
         usual = self.usual_seconds
-        if not self.is_active or usual is None or duration is None:
+        if self.lifecycle_state != "RUNNING" or usual is None or duration is None:
             return False
         return (
             duration > LONG_RUN_FACTOR * usual
@@ -483,6 +496,7 @@ def to_run_row(r: BaseRun | Run) -> RunRow:
         queue_reason=_queue_reason(r),
         termination_code=enum_str(termination.code) if termination else "",
         termination_message=(termination.message or "") if termination else "",
+        run_type=enum_str(r.run_type),
     )
     return printable_row(row)
 

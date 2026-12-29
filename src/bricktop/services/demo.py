@@ -361,6 +361,7 @@ def _run_row(run_id: int, began: float, run: _Run, now: float) -> RunRow:
         state_message=message,
         queue_reason=QUEUE_REASON if state == "QUEUED" else "",
         termination_code=code,
+        run_type="JOB_RUN",
     )
 
 

@@ -47,7 +47,7 @@ def _ran(ms: int, **fields: Any) -> RunRow:
             (0, 0, 0, 0, 0),
         ),
         ([], [], [run_row(lifecycle_state="RUNNING")], (1, 0, 0, 0, 0)),
-        # Long: more than twice what is usual and ten minutes more, while active.
+        # Long: more than twice what is usual and ten minutes more, while running.
         ([], [], [_ran(2 * HOUR_MS, usual_seconds=1200)], (1, 0, 1, 0, 0)),
         ([], [], [_ran(HOUR_MS // 2, usual_seconds=1200)], (1, 0, 0, 0, 0)),
         (
@@ -55,6 +55,20 @@ def _ran(ms: int, **fields: Any) -> RunRow:
             [],
             [ended_run(_ran(HOUR_MS, usual_seconds=60), "SUCCESS")],
             (0, 0, 0, 0, 0),
+        ),
+        # Failing, it counts as failed alone.
+        (
+            [],
+            [],
+            [
+                _ran(
+                    2 * HOUR_MS,
+                    usual_seconds=1200,
+                    lifecycle_state="TERMINATING",
+                    result_state="FAILED",
+                )
+            ],
+            (1, 1, 0, 0, 0),
         ),
         # Idle levels: alert counts, warn and none do not, nor does a cluster
         # idle past its auto-stop.

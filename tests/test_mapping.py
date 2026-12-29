@@ -59,6 +59,7 @@ RUN = {
     "trigger": "PERIODIC",
     "run_page_url": "https://dbc.example/#job/42/run/884213",
     "creator_user_name": ME,
+    "run_type": "JOB_RUN",
 }
 
 EVENT = {
@@ -207,6 +208,7 @@ def test_run_row_is_the_same_on_both_transports(monkeypatch, wrapped):
         "queue_reason": "",
         "termination_code": "",
         "termination_message": "",
+        "run_type": "JOB_RUN",
         "usual_seconds": None,
     }
 
