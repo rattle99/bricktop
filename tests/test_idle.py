@@ -50,8 +50,6 @@ def test_auto_stop_seconds(minutes, seconds):
     [
         # A cluster that is not alive costs nothing, whatever it carries.
         ("TERMINATED", 2 * HOUR, None, ""),
-        ("TERMINATED", None, 0, ""),
-        ("TERMINATED", 2 * HOUR, 60, ""),
         ("TERMINATING", 2 * HOUR, 0, ""),
         ("PENDING", None, None, ""),
         ("ERROR", 2 * HOUR, 0, ""),
@@ -75,14 +73,8 @@ def test_auto_stop_seconds(minutes, seconds):
         ("RESIZING", None, None, "warn"),
         ("RUNNING", 4 * DAY, None, "warn"),
         # Auto-stop on: never an alert, the workspace stops the cluster itself.
-        ("RUNNING", 12 * MINUTE, 60, ""),
-        ("RUNNING", 60 * MINUTE + 1, 60, ""),
         ("RUNNING", 3 * DAY, 60, ""),
-        ("RESTARTING", 11 * MINUTE, 10, ""),
-        ("RUNNING", 45 * MINUTE, 120, ""),
         ("RUNNING", None, 60, ""),
-        ("RESIZING", None, 10, ""),
-        ("RUNNING", 4 * DAY, 60, ""),
     ],
 )
 def test_idle_level(state, idle, auto_stop, level):

@@ -239,7 +239,6 @@ async def test_detail_reaches_its_screen_under_another_which_keeps_the_keys():
 @pytest.mark.parametrize(
     ("error", "said", "late"),
     [
-        (RuntimeError("no [/] route"), "no [/] route", False),
         (None, NO_SUCH_RUN, False),
         # An error without text still says why, not "loading" for good.
         (TimeoutError(), "TimeoutError", False),

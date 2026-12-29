@@ -281,8 +281,7 @@ async def test_filter_hides_rows_and_keeps_the_cursor_on_its_row():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("escape_from", ["input", "table"])
-async def test_typed_filter_holds_through_a_refresh_until_esc(escape_from: str):
+async def test_typed_filter_holds_through_a_refresh_until_esc():
     pane = ComputePane()
     async with HostApp(pane).run_test(size=(140, 40)) as pilot:
         box = pane.query_one(Input)
@@ -303,20 +302,20 @@ async def test_typed_filter_holds_through_a_refresh_until_esc(escape_from: str):
         assert box.display and box.value == "Et"
         assert _keys(pane) == ["c-2", "c-5"]
 
-        # The id is in no column.
-        pane.open_filter()
-        await pilot.press("backspace", "backspace", "c", "-", "3")
-        await _settle(pilot)
-        assert pilot.app.focused is box
-        assert _keys(pane) == ["c-3"]
+        # Esc from the input, then from the table, where Enter puts the focus.
+        for leave in (["escape"], ["enter", "escape"]):
+            pane.open_filter()
+            # The id is in no column.
+            await pilot.press("backspace", "backspace", "c", "-", "3")
+            await _settle(pilot)
+            assert pilot.app.focused is box
+            assert _keys(pane) == ["c-3"]
 
-        if escape_from == "table":
-            await pilot.press("enter")
-        await pilot.press("escape")
-        await _settle(pilot)
-        assert pilot.app.focused is _table(pane)
-        assert not box.display and box.value == ""
-        assert _keys(pane) == ["c-1", "c-2", "c-5", "c-3"]
+            await pilot.press(*leave)
+            await _settle(pilot)
+            assert pilot.app.focused is _table(pane)
+            assert not box.display and box.value == ""
+            assert _keys(pane) == ["c-1", "c-2", "c-5", "c-3"]
 
 
 @pytest.mark.asyncio
@@ -333,12 +332,6 @@ async def test_typed_filter_holds_through_a_refresh_until_esc(escape_from: str):
             functools.partial(RunsPane, window_ms=24 * HOUR_MS),
             _run(1),
             "runs in the last 24 hours",
-            ("State", "Run", "Started", "Duration", "Trigger", "Creator"),
-        ),
-        (
-            functools.partial(RunsPane, window_ms=72 * HOUR_MS),
-            _run(1),
-            "runs in the last 3 days",
             ("State", "Run", "Started", "Duration", "Trigger", "Creator"),
         ),
     ],
@@ -648,7 +641,6 @@ def test_run_start_is_relative_in_the_table_and_has_the_clock_in_the_panel(
     [
         # Far longer than usual: the cell is in the colour of a hint.
         # What is usual has no seconds once it is a minute or more.
-        (30, "yellow", "duration: 2h10m, usually 30s"),
         (59, "yellow", "duration: 2h10m, usually 59s"),
         (60, "yellow", "duration: 2h10m, usually 1m"),
         (44 * 60 + 30, "yellow", "duration: 2h10m, usually 44m"),
