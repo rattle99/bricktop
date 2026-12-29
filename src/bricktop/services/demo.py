@@ -150,9 +150,17 @@ def _ran(setup: int, end: int | None = None, outcome: str = "SUCCESS") -> Steps:
 
 
 HISTORY = (
+    # The rebuild of each day before took about 45 minutes, so the one that
+    # has run for six hours now is far longer than usual.
+    _Run(-150 * HOUR, "customer-360-rebuild", _ran(180, 41 * MINUTE)),
+    _Run(-126 * HOUR, "customer-360-rebuild", _ran(170, 46 * MINUTE)),
+    _Run(-102 * HOUR, "customer-360-rebuild", _ran(185, 43 * MINUTE)),
+    _Run(-78 * HOUR, "customer-360-rebuild", _ran(175, 48 * MINUTE)),
+    _Run(-54 * HOUR, "customer-360-rebuild", _ran(180, 42 * MINUTE)),
     _Run(-47 * HOUR, "nightly-orders-etl", _ran(90, 38 * MINUTE)),
     _Run(-40 * HOUR, "clickstream-ingest", _ran(150)),
     _Run(-31 * HOUR, "inventory-snapshot", _ran(60, 2 * HOUR, "TIMEDOUT")),
+    _Run(-30 * HOUR, "customer-360-rebuild", _ran(190, 45 * MINUTE)),
     _Run(-23 * HOUR, "nightly-orders-etl", _ran(85, 12 * MINUTE, "FAILED")),
     _Run(-20 * HOUR, "churn-model-train", _ran(240, 72 * MINUTE)),
     _Run(-9 * HOUR, "marketing-attribution", _ran(70, 25 * MINUTE)),

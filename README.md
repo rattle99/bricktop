@@ -12,12 +12,12 @@ Recorded from `bricktop --demo`, which runs on sample data.
 
 ## Features
 
-- Now tab: what needs attention (runs that failed in the last 24 hours and idle clusters with auto-stop off), what is running (runs, clusters and SQL warehouses), and the recent activity.
+- Now tab: what needs attention (runs that failed in the last 24 hours, runs running far longer than their job usually takes, and idle clusters with auto-stop off), what is running (runs, clusters and SQL warehouses), and the recent activity.
 - Compute tab: your all-purpose clusters with state, uptime, workers, and idle time, and your SQL warehouses with state, size, running clusters, and auto-stop; the detail panel adds the tags of the selected cluster or warehouse and the five most recent events of a cluster.
-- Runs tab: your runs started in the last 3 days by default, plus anything still active, with state, start time, and duration.
+- Runs tab: your runs started in the last 3 days by default, plus anything still active, with state, start time, and duration, in yellow for a run far longer than its job usually takes. See [Long runs](#long-runs).
 - Run detail: press `Enter` on a run for its tasks and their states, the error and stack trace of a failed task, its parameters and the last runs of the same job.
 - Activity tab: live merged feed of cluster events, warehouse state changes, and run state transitions.
-- The default view is your own clusters and runs. Press `m` to widen it to tagged work or to everyone's.
+- The default view is your own clusters, warehouses and runs. Press `m` to widen it to tagged work or to everyone's.
 - Work launched by a script, CI or a coding agent can be watched as its own scope. See [Using with coding agents](#using-with-coding-agents).
 - `bricktop status` prints one line for a tmux or shell status bar, with the running, failed and idle work and the compute that is up, or JSON for scripts. See [Status line](#status-line).
 - Notifications: a toast and the terminal bell when a run of yours fails or a cluster of yours sits idle, and a command of your own if you set one. See [Notifications](#notifications).
@@ -267,6 +267,24 @@ bricktop reads it at start.
 ```toml
 [ui]
 run_window_hours = 168
+```
+
+## Long runs
+
+A run that is still going after far longer than its job usually takes is
+listed under Needs attention on the Now tab, and its duration shows in yellow
+on the Runs tab. What a job usually takes is the median duration of its last
+10 successful runs; a run is long once it has run more than twice that, and
+at least 10 minutes more. The detail panel and the run's detail say how long
+its job usually takes.
+
+The `flag_long_runs` key in the `[ui]` section of `config.toml` turns this on
+or off. It is `true` by default; with `false`, bricktop reads no job history
+and flags no run. bricktop reads it at start.
+
+```toml
+[ui]
+flag_long_runs = false
 ```
 
 ## Files

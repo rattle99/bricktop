@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import time
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from bricktop.scope import SCOPES, Scope
 from bricktop.services.databricks import ClusterRow, RunRow
 from bricktop.services.demo import ANALYST, ME, TAG_PREFIX, TAG_USER, DemoClient
+from bricktop.services.durations import HISTORY_READ_RUNS, usual_seconds
 from bricktop.summary import summarize
 from tests.helpers import DAY_MS, HOUR_MS, FakeClock
 
@@ -143,6 +145,24 @@ def test_job_runs_are_the_completed_runs_of_that_job_newest_first():
     starts = [r.start_time_ms for r in runs]
     assert starts == sorted(starts, reverse=True) and len(set(starts)) == 4
     assert client.fetch_job_runs(job_id, 2) == runs[:2]
+
+
+def test_only_the_rebuild_that_has_run_for_hours_is_long(monkeypatch):
+    # Some rounds in, so that the jobs of the script have runs to go by.
+    seconds = 5 * 120 + 15
+    client = _client_at(seconds)
+    monkeypatch.setattr(time, "time", lambda: T0 + seconds)
+
+    # Each active run with what its job usually takes, as the app shows it.
+    runs = []
+    for run in client.fetch_active_runs().rows:
+        history = client.fetch_job_runs(run.job_id, HISTORY_READ_RUNS)
+        runs.append(dataclasses.replace(run, usual_seconds=usual_seconds(history)))
+    long = summarize([], runs, int((T0 + seconds) * 1000)).long
+
+    # Other jobs have a usual duration too, and no run of theirs is far over it.
+    assert sum(r.usual_seconds is not None for r in runs) > 1
+    assert [r.run_name for r in long] == ["customer-360-rebuild"]
 
 
 def test_each_scope_shows_runs_and_clusters_of_its_own(monkeypatch):

@@ -148,6 +148,16 @@ async def test_demo_shows_sample_data_and_opens_and_saves_nothing(
         tables = ("#now-attention-table", "#now-running-table")
         for table in (*tables, "#compute-table", "#runs-table"):
             assert app.query_one(table, DataTable).row_count, table
+        # The failed run on top, where the recording presses Enter, then the
+        # run that has run long.
+        attention = app.query_one(tables[0], DataTable)
+        rows = attention.ordered_rows
+        names = [attention.get_cell(row.key, "Name").plain for row in rows]
+        assert names == [
+            "nightly-orders-etl",
+            "customer-360-rebuild",
+            "analytics-adhoc",
+        ]
         assert app.last_error == ""
         left = str(app.query_one("#header-left", Static).visual)
         assert "DEMO" in left and "prod" not in left.lower()
@@ -831,6 +841,12 @@ async def test_now_tab_and_cards_show_what_needs_attention_and_what_runs():
         start_time_ms=now - 5 * MINUTE_MS,
         queue_reason="Max concurrent runs",
     )
+    # Its job usually takes 40 minutes, so after 2h10m it runs long.
+    rebuild = run_row(
+        5, run_name="rebuild", job_id=77, start_time_ms=now - 130 * MINUTE_MS
+    )
+    usual = run_row(6, job_id=77, start_time_ms=now - DAY_MS)
+    usual = ended_run(usual, "SUCCESS", end_time_ms=now - DAY_MS + 40 * MINUTE_MS)
     # With auto-stop off, as the helper leaves it.
     idle = idle_cluster(192 * MINUTE_MS, "c-1", name="adhoc")
     busy = cluster_row(
@@ -839,9 +855,10 @@ async def test_now_tab_and_cards_show_what_needs_attention_and_what_runs():
     stopped = cluster_row("c-3", "stopped", "TERMINATED")
     client = StubClient(
         [idle, busy, stopped],
-        [failed, long_ago, running, queued],
+        [failed, long_ago, running, queued, rebuild],
         warehouses=[warehouse_row(), warehouse_row("w-2", "other", creator=OTHER)],
     )
+    client.job_runs[77] = [usual] * 5
     app = make_app(client)
     async with app.run_test(size=(140, 40)) as pilot:
         attention = app.query_one("#now-attention-table", DataTable)
@@ -853,13 +870,20 @@ async def test_now_tab_and_cards_show_what_needs_attention_and_what_runs():
             found = [app.query_one(card, StatCard) for card in ids]
             return [(card.value, card.has_class("alert")) for card in found]
 
+        # Once the history of its job has been read as well.
         await settled(app)
         await pilot.pause()
-        assert _shown(attention) == ["run load", "cluster adhoc"]
+        assert _shown(attention) == ["run load", "run rebuild", "cluster adhoc"]
         text = table_text(attention)
         assert "RUN_EXECUTION_ERROR - ValueError: bad input" in text
         (adhoc,) = [line for line in text.splitlines() if "adhoc" in line]
         assert "3h ago" in adhoc and "idle 3h12m, auto-stop off" in adhoc
+        (long,) = [line for line in text.splitlines() if "rebuild" in line]
+        assert "2h ago" in long and "running 2h10m, usually 40m00s" in long
+        # A warning, in the colour of a hint there and on the Runs tab.
+        assert attention.get_cell("run:5", "Why").style == "yellow"
+        runs = app.query_one("#runs-table", DataTable)
+        assert runs.get_cell("5", "Duration").style == "yellow"
         # The reason is cut off at the edge of the pane: nothing scrolls sideways.
         assert attention.virtual_size.width > attention.size.width
         assert not attention.show_horizontal_scrollbar
@@ -871,6 +895,7 @@ async def test_now_tab_and_cards_show_what_needs_attention_and_what_runs():
         assert _shown(up) == [
             "run rollup",
             "run train",
+            "run rebuild",
             "cluster shared",
             "cluster adhoc",
             "warehouse reporting",
@@ -878,17 +903,48 @@ async def test_now_tab_and_cards_show_what_needs_attention_and_what_runs():
         text = table_text(up)
         assert "Max concurrent runs" in text
         assert text.split()[-6:] == ["RUNNING", "-", "-", "-", "/", "10m"]
-        assert cards() == [(2, False), (1, True), (1, True), (3, False)]
+        assert cards() == [(3, False), (1, True), (1, True), (3, False)]
 
         client.runs, client.clusters, client.warehouses = [running], [busy], []
         await refresh(pilot)
         assert cards() == [(1, False), (0, False), (0, False), (1, False)]
         # Warehouses that land after the clusters count at once, and add no
-        # point: the sparkline has one for each of the two refreshes.
+        # point: the sparkline has one for each of the two refreshes. Nor does
+        # the read of a history add one to the cards of the runs.
         app._apply_warehouses([warehouse_row()], ME)
         assert cards()[-1] == (2, False)
-        points = app.query_one("#card-compute Sparkline", Sparkline).data
-        assert sum(map(bool, points)) == 2
+        for card in ("#card-compute", "#card-runs"):
+            points = app.query_one(f"{card} Sparkline", Sparkline).data
+            assert sum(map(bool, points)) == 2, card
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("flag", "reads"), [(True, 1), (False, 0)])
+async def test_job_history_is_read_only_with_the_option_and_fails_quietly(
+    flag, reads, caplog
+):
+    client = StubClient()
+    client.errors["fetch_job_runs"] = RuntimeError("no [/] history")
+    app = make_app(client, flag_long_runs=flag)
+    async with app.run_test(size=(140, 40), notifications=True):
+        await settled(app)
+        assert client.calls.count("fetch_job_runs") == reads
+        assert (app.last_error, app._errors, toasts(app)) == ("", {}, [])
+    logged = [r for r in caplog.records if "no [/] history" in r.getMessage()]
+    assert [r.levelname for r in logged] == ["WARNING"] * reads
+
+
+@pytest.mark.asyncio
+async def test_a_batch_of_history_reads_started_before_another_is_read_too():
+    client = StubClient(runs=[run_row(job, job_id=job) for job in range(1, 12)])
+    app = make_app(client)
+    async with app.run_test(size=(140, 40)):
+        # Five a refresh: the first five, then two batches before either starts.
+        await settled(app)
+        app._read_histories()
+        app._read_histories()
+        await settled(app)
+        assert client.calls.count("fetch_job_runs") == 11
 
 
 @pytest.mark.asyncio

@@ -204,6 +204,14 @@ def name_cell(row: RunRow, watched: Collection[int]) -> Text:
     return cell(f"{mark}{row.run_name or UNNAMED}")
 
 
+def fmt_run_duration(row: RunRow) -> str:
+    """How long the run has taken, then what its job usually takes when known."""
+    took = fmt_duration(row.duration_seconds)
+    if row.usual_seconds is None:
+        return took
+    return f"{took}, usually {fmt_duration(row.usual_seconds)}"
+
+
 def why(row: RunRow) -> str:
     """Why the run failed or is waiting, in full; empty for any other run."""
     if row.is_failed:

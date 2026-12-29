@@ -17,6 +17,7 @@ from textual.widgets import DataTable, Input, Static, TabbedContent, TabPane
 from textual.widgets.data_table import ColumnKey
 
 import bricktop.app
+from bricktop.screens.run_detail import _header
 from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
 from bricktop.widgets.compute_pane import ComputePane
 from bricktop.widgets.formatting import cell
@@ -639,6 +640,31 @@ def test_run_start_is_relative_in_the_table_and_has_the_clock_in_the_panel(
     ]:
         assert pane.cells(row)[2] == shown
         assert f"started: {shown}{clock}" in map(str, panel(pane, row))
+
+
+@pytest.mark.usefixtures("clock_stands_still")
+@pytest.mark.parametrize(
+    ("usual", "style", "told"),
+    [
+        # Far longer than usual: the cell is in the colour of a hint.
+        (40 * 60, "yellow", "duration: 2h10m, usually 40m00s"),
+        # Not by far: what is usual is told all the same.
+        (70 * 60, "", "duration: 2h10m, usually 1h10m"),
+        (None, "", "duration: 2h10m"),
+    ],
+)
+def test_duration_of_a_long_run_is_coloured_and_what_is_usual_is_told(
+    usual, style, told
+):
+    row = run_row(start_time_ms=FIXED_MS - 130 * MINUTE_MS, usual_seconds=usual)
+    pane = RunsPane()
+
+    made = pane.cells(row)[pane.COLUMNS.index("Duration")]
+
+    assert (str(made), getattr(made, "style", "")) == ("2h10m", style)
+    assert told in map(str, panel(pane, row))
+    # The header of the detail of the run says the same.
+    assert told in str(_header(row, watching=False))
 
 
 @pytest.mark.asyncio

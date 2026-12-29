@@ -94,18 +94,23 @@ def test_due_leaves_out_jobs_read_or_being_read_and_takes_five_in_order():
 
 
 @pytest.mark.parametrize(
-    ("runs", "hold", "usual"),
+    ("earlier", "runs", "hold", "usual"),
     [
-        (SUCCEEDED, 30 * 60, 60),
+        (None, SUCCEEDED, 30 * 60, 60),
         # Too few successful runs is an answer as well.
-        ([], 30 * 60, None),
-        # A failure is held briefly, as unknown, so it is tried again soon.
-        (None, 5 * 60, None),
+        (None, [], 30 * 60, None),
+        # A failure is held briefly, so it is tried again soon: as unknown,
+        # unless an earlier read found what is usual, however long ago.
+        (None, None, 5 * 60, None),
+        (SUCCEEDED, None, 5 * 60, 60),
     ],
 )
-def test_each_read_is_held_for_its_hold(runs, hold, usual):
+def test_each_read_is_held_for_its_hold(earlier, runs, hold, usual):
     clock = FakeClock(1000.0)
     held = UsualDurations(clock)
+    if earlier is not None:
+        held.end(1, earlier, held.begin(1))
+        clock.now += HOUR
     assert held.end(1, runs, held.begin(1))
 
     clock.now += hold
@@ -134,7 +139,7 @@ def test_jobs_held_are_bounded():
     # At most 500, the oldest going first.
     assert held.usual(0) is None and held.usual(1) == 60
 
-    # Those past their hold go as another comes.
-    clock.now += 30 * 60
-    held.end(501, SUCCEEDED, held.begin(501))
-    assert held.usual(499) is None and held.usual(500) == 60
+    # Past its hold, a job waiting to be read again keeps what it knows.
+    clock.now += HOUR
+    held.end(500, SUCCEEDED, held.begin(500))
+    assert held.usual(1) == 60

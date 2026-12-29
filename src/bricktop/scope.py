@@ -1,4 +1,4 @@
-"""Scope: whose clusters and runs are shown.
+"""Scope: whose clusters, warehouses and runs are shown.
 
 Imports nothing from the widgets or Textual, so non-UI code can use it.
 """

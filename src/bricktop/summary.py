@@ -1,4 +1,4 @@
-"""What needs attention in a workspace: running, failed and idle work.
+"""What needs attention in a workspace: running, failed, long and idle work.
 
 One pure function decides what counts as each, for the status command and the
 interface alike. Imports nothing from the widgets or Textual, so code outside
@@ -22,17 +22,21 @@ FAILED_WINDOW_MS = 24 * 60 * 60 * 1000
 
 @dataclass(frozen=True)
 class Summary:
-    """The rows of one scope sorted into what is running, failed, idle and up.
+    """The rows of one scope sorted into what is running, failed, long, idle and up.
 
     running: active runs, newest start first. failed: runs that failed inside
-    FAILED_WINDOW_MS, newest end first. idle: clusters whose idle level is
-    alert, longest idle first. up: alive clusters, longest uptime first.
-    warehouses: running warehouses, by name. A warehouse reports no idle time,
-    so none is ever among those that need attention.
+    FAILED_WINDOW_MS, newest end first. long: active runs far longer than
+    their job usually takes (RunRow.is_long), the most seconds over first;
+    they are in running too. Only a run that carries the usual duration of its
+    job can be long. idle: clusters whose idle level is alert, longest idle
+    first. up: alive clusters, longest uptime first. warehouses: running
+    warehouses, by name. A warehouse reports no idle time, so none is ever
+    among those that need attention.
     """
 
     running: list[RunRow]
     failed: list[RunRow]
+    long: list[RunRow]
     idle: list[ClusterRow]
     up: list[ClusterRow]
     warehouses: list[WarehouseRow]
@@ -73,6 +77,11 @@ def summarize(
         key=lambda r: (ended_ms(r) or 0, r.run_id),
         reverse=True,
     )
+    long = sorted(
+        (r for r in running if r.is_long),
+        key=lambda r: ((r.duration_seconds or 0) - (r.usual_seconds or 0), r.run_id),
+        reverse=True,
+    )
     idle = sorted(
         (c for c in clusters if c.idle_level == "alert"),
         key=lambda c: c.idle_seconds or 0,
@@ -88,7 +97,12 @@ def summarize(
         key=lambda w: (w.name.casefold(), w.warehouse_id),
     )
     return Summary(
-        running=running, failed=failed, idle=idle, up=up, warehouses=warehouses_up
+        running=running,
+        failed=failed,
+        long=long,
+        idle=idle,
+        up=up,
+        warehouses=warehouses_up,
     )
 
 

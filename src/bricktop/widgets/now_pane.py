@@ -30,6 +30,7 @@ from bricktop.widgets.formatting import (
     cell,
     fmt_ago,
     fmt_duration,
+    fmt_run_duration,
     idle_cell,
     join_texts,
     name_cell,
@@ -102,7 +103,7 @@ class NowTable(TablePane[Row]):
 
 
 class AttentionPane(NowTable):
-    """The runs that failed and the clusters that are flagged as idle."""
+    """The runs that failed or run long, and the clusters flagged as idle."""
 
     BORDER_TITLE = "Needs attention"
     COLUMNS = ("What", "Name", "State", "Since", "Why")
@@ -110,6 +111,10 @@ class AttentionPane(NowTable):
     none_text = "Nothing needs attention"
 
     def run_cells(self, row: RunRow) -> tuple:
+        if row.is_long:
+            # A warning, not a failure: in the colour of a hint.
+            running = f"running {fmt_run_duration(row)}"
+            return (fmt_ago(row.start_time_ms), cell(running, IDLE_STYLE["warn"]))
         return (fmt_ago(ended_ms(row)), cell(why(row)))
 
     def cluster_cells(self, row: ClusterRow) -> tuple:
@@ -168,7 +173,7 @@ class NowPane(Vertical):
 
     def update_summary(self, summary: Summary, scope: str) -> None:
         """Show in both tables what the rows of scope come to."""
-        attention: list[Row] = [*summary.failed, *summary.idle]
+        attention: list[Row] = [*summary.failed, *summary.long, *summary.idle]
         self.query_one(AttentionPane).update_rows(attention, scope)
         running: list[Row] = [*summary.running, *summary.up, *summary.warehouses]
         self.query_one(RunningPane).update_rows(running, scope)

@@ -24,6 +24,7 @@ from bricktop.widgets.formatting import (
     RESULT_STYLE,
     cell,
     fmt_duration,
+    fmt_run_duration,
     fmt_started,
     state_text,
     why,
@@ -52,7 +53,7 @@ def _header(run: RunRow, watching: bool) -> Text:
         *([f"why: {reason}"] if reason else []),
         (
             f"started: {fmt_started(run.start_time_ms)}   "
-            f"duration: {fmt_duration(run.duration_seconds)}   "
+            f"duration: {fmt_run_duration(run)}   "
             f"trigger: {run.trigger or '-'}   creator: {run.creator or '-'}"
         ),
         f"run_id: {run.run_id}   job_id: {run.job_id or '-'}"

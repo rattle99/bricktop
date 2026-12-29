@@ -44,6 +44,7 @@ from bricktop.services.databricks import (
     RunRow,
     WarehouseRow,
 )
+from bricktop.services.durations import HISTORY_READ_RUNS, UsualDurations
 from bricktop.services.events import HeldEvents
 from bricktop.services.protocol import Client
 from bricktop.services.run_detail import KeptDetails, RunDetail
@@ -188,6 +189,12 @@ class BricktopApp(App):
         )
         # The details of runs that had ended when they were loaded.
         self._details = KeptDetails()
+        # Whether runs far longer than their job usually takes are flagged;
+        # without it no history is read.
+        self._flag_long_runs = ui.flag_long_runs
+        # How long the runs of each job read usually take. It has a lock of its
+        # own, so the worker that reads the histories may end its reads in it.
+        self._usual = UsualDurations(clock)
         # The events of the Compute panel: those held for each cluster, and
         # the read under way.
         self._panel_events = HeldEvents(PANEL_EVENTS_HOLD_SECONDS, clock)
@@ -500,6 +507,28 @@ class BricktopApp(App):
             log.warning("lookup of watched run %s failed: %s", run_id, reason)
         self.call_from_thread(self._apply_runs, result, rows, scope, lookups)
 
+    # Not exclusive: due() never hands out a job being read, so batches never
+    # overlap, and a batch cancelled before its thread starts would leave its
+    # jobs marked as being read for good.
+    @work(thread=True, group="job-runs")
+    def _fetch_job_runs(self, reads: list[tuple[int, float]]) -> None:
+        """Read the history of each job in reads, paired with when its read began.
+
+        Each read is ended in the usual durations, one that raised as failed;
+        then the runs on show are shown again with what is usual now.
+        """
+        assert self._client is not None
+        for job_id, began in reads:
+            runs: list[RunRow] | None = None
+            try:
+                runs = self._client.fetch_job_runs(job_id, HISTORY_READ_RUNS)
+            except Exception as exc:  # noqa: BLE001
+                # No banner and no toast: the runs show without the flag.
+                reason = short_error(exc)
+                log.warning("history read of job %s failed: %s", job_id, reason)
+            self._usual.end(job_id, runs, began)
+        self.call_from_thread(self._apply_job_runs)
+
     @work(exclusive=True, thread=True, group="feed-events")
     def _fetch_feed_events(self, running: list[tuple[str, str]]) -> None:
         """Fetch the events of each (cluster id, feed label) pair in running."""
@@ -707,6 +736,8 @@ class BricktopApp(App):
         self._runs = result
         self.query_one(RunsPane).show_truncated(result.truncated)
         self._show_runs(rows)
+        if self._flag_long_runs:
+            self._read_histories()
         ours = self._notice_scopes()
         # The whole fetch, since the scope on screen may leave out a run of
         # those two, and the settled rows over it: only they have a long run
@@ -728,8 +759,40 @@ class BricktopApp(App):
             self._show_watched()
         self._announce(notices)
 
-    def _show_runs(self, rows: list[RunRow]) -> None:
-        """Put rows, the runs in scope, on every view of them."""
+    def _read_histories(self) -> None:
+        """Start reading the histories due of the jobs of the active runs on show."""
+        # Newest run first: the runs on show come in that order.
+        active = (r for r in self._run_rows if r.is_active)
+        due = self._usual.due(r.job_id for r in active if r.job_id is not None)
+        if due:
+            self._fetch_job_runs([(job, self._usual.begin(job)) for job in due])
+
+    def _apply_job_runs(self) -> None:
+        """Show the runs on show again, with the usual durations just read."""
+        self._show_runs(self._run_rows, fetched=False)
+
+    def _with_usual(self, row: RunRow) -> RunRow:
+        """row with the usual duration held for its job when it is active.
+
+        A run that is not active, or of no job, has none: RunRow.is_long
+        relies on that.
+        """
+        usual = None
+        if row.is_active and row.job_id is not None:
+            usual = self._usual.usual(row.job_id)
+        if usual == row.usual_seconds:
+            return row
+        return dataclasses.replace(row, usual_seconds=usual)
+
+    def _show_runs(self, rows: list[RunRow], fetched: bool = True) -> None:
+        """Put rows, the runs in scope, on every view of them.
+
+        Every path that shows runs comes here, so each active run carries the
+        usual duration of its job alike. fetched says that rows come from a
+        fetch, which adds a point to the cards of the runs; showing the runs
+        again with what is usual adds none.
+        """
+        rows = [self._with_usual(r) for r in rows]
         self._run_rows = rows
         self.query_one(RunsPane).update_rows(rows, self._scope.name)
 
@@ -743,7 +806,9 @@ class BricktopApp(App):
         ]
         if events:
             self._apply_feed_events(events)
-        self.query_one(StatCardRow).push_runs(self._show_summary())
+        summary = self._show_summary()
+        if fetched:
+            self.query_one(StatCardRow).push_runs(summary)
 
     def _show_summary(self) -> Summary:
         """Sum up the rows in scope as of now and show that on the Now tab.
@@ -873,6 +938,8 @@ class BricktopApp(App):
         if detail is None:
             screen.show_failure(reason)
             return
+        # The header says what is usual, as the row the screen was opened on.
+        detail = dataclasses.replace(detail, run=self._with_usual(detail.run))
         self._details.keep(run_id, detail)
         screen.show_detail(detail)
 
