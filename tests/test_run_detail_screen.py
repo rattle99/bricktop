@@ -182,10 +182,16 @@ async def test_active_run_is_loaded_with_every_refresh_while_its_screen_is_open(
     run = run_row(RUN_ID, start_time_ms=now_ms() - HOUR_MS)
     client = StubClient(runs=[run])
     client.details[RUN_ID] = RunDetail(run, [_task("load")], [], [])
+    usual = run_row(6, "TERMINATED", "SUCCESS", start_time_ms=0, end_time_ms=HOUR_MS)
+    client.job_runs[run.job_id] = [usual] * 5
     app = make_app(client)
     async with app.run_test(size=(140, 40)) as pilot:
-        await open_detail(pilot)
+        screen = await open_detail(pilot)
         await settled(app)
+        # The detail loaded for the row says what is usual, as the row did.
+        assert _task_count(screen) == 1
+        header = screen.query_one("#run-detail-header", Static)
+        assert "usually 1h00m" in str(header.visual)
         client.runs = [run, run_row(8)]
         app._tick()
         await settled(app)

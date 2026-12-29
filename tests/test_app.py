@@ -28,6 +28,7 @@ from bricktop.screens.config import _PromptApp
 from bricktop.screens.help import HELP_BODY
 from bricktop.services.databricks import ClusterEventRow
 from bricktop.services.demo import DEMO_HOST, TAG_PREFIX, TAG_USER, DemoClient
+from bricktop.services.durations import FAILED_HOLD_SECONDS
 from bricktop.services.runs import WINDOW_RESCAN_SECONDS, RunsResult
 from bricktop.widgets.compute_pane import ComputePane
 from bricktop.widgets.header_bar import HeaderBar, host_forms
@@ -879,9 +880,10 @@ async def test_now_tab_and_cards_show_what_needs_attention_and_what_runs():
         (adhoc,) = [line for line in text.splitlines() if "adhoc" in line]
         assert "3h ago" in adhoc and "idle 3h12m, auto-stop off" in adhoc
         (long,) = [line for line in text.splitlines() if "rebuild" in line]
-        assert "2h ago" in long and "running 2h10m, usually 40m00s" in long
+        assert "2h ago" in long
         # A warning, in the colour of a hint there and on the Runs tab.
-        assert attention.get_cell("run:5", "Why").style == "yellow"
+        why = attention.get_cell("run:5", "Why")
+        assert (str(why), why.style) == ("running 2h10m, usually 40m", "yellow")
         runs = app.query_one("#runs-table", DataTable)
         assert runs.get_cell("5", "Duration").style == "yellow"
         # The reason is cut off at the edge of the pane: nothing scrolls sideways.
@@ -925,13 +927,19 @@ async def test_job_history_is_read_only_with_the_option_and_fails_quietly(
 ):
     client = StubClient()
     client.errors["fetch_job_runs"] = RuntimeError("no [/] history")
-    app = make_app(client, flag_long_runs=flag)
+    clock = FakeClock(1000.0)
+    app = make_app(client, clock=clock, flag_long_runs=flag)
     async with app.run_test(size=(140, 40), notifications=True):
         await settled(app)
         assert client.calls.count("fetch_job_runs") == reads
         assert (app.last_error, app._errors, toasts(app)) == ("", {}, [])
+        # The read that failed is over, so the job is read again after its hold.
+        clock.now += FAILED_HOLD_SECONDS + 1
+        app._tick()
+        await settled(app)
+        assert client.calls.count("fetch_job_runs") == 2 * reads
     logged = [r for r in caplog.records if "no [/] history" in r.getMessage()]
-    assert [r.levelname for r in logged] == ["WARNING"] * reads
+    assert [r.levelname for r in logged] == ["WARNING"] * 2 * reads
 
 
 @pytest.mark.asyncio

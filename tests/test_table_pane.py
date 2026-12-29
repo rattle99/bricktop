@@ -647,9 +647,13 @@ def test_run_start_is_relative_in_the_table_and_has_the_clock_in_the_panel(
     ("usual", "style", "told"),
     [
         # Far longer than usual: the cell is in the colour of a hint.
-        (40 * 60, "yellow", "duration: 2h10m, usually 40m00s"),
+        # What is usual has no seconds once it is a minute or more.
+        (30, "yellow", "duration: 2h10m, usually 30s"),
+        (59, "yellow", "duration: 2h10m, usually 59s"),
+        (60, "yellow", "duration: 2h10m, usually 1m"),
+        (44 * 60 + 30, "yellow", "duration: 2h10m, usually 44m"),
         # Not by far: what is usual is told all the same.
-        (70 * 60, "", "duration: 2h10m, usually 1h10m"),
+        (65 * 60, "", "duration: 2h10m, usually 1h05m"),
         (None, "", "duration: 2h10m"),
     ],
 )
@@ -664,7 +668,7 @@ def test_duration_of_a_long_run_is_coloured_and_what_is_usual_is_told(
     assert (str(made), getattr(made, "style", "")) == ("2h10m", style)
     assert told in map(str, panel(pane, row))
     # The header of the detail of the run says the same.
-    assert told in str(_header(row, watching=False))
+    assert told in str(_header(row, watching=False)).split("   ")
 
 
 @pytest.mark.asyncio

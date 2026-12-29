@@ -207,9 +207,13 @@ def name_cell(row: RunRow, watched: Collection[int]) -> Text:
 def fmt_run_duration(row: RunRow) -> str:
     """How long the run has taken, then what its job usually takes when known."""
     took = fmt_duration(row.duration_seconds)
-    if row.usual_seconds is None:
+    usual = row.usual_seconds
+    if usual is None:
         return took
-    return f"{took}, usually {fmt_duration(row.usual_seconds)}"
+    # The seconds of a median are noise: whole minutes, as an idle time has
+    # them, unless that would say 0m.
+    shown = fmt_duration(usual) if usual < 60 else fmt_idle(usual)
+    return f"{took}, usually {shown}"
 
 
 def why(row: RunRow) -> str:
