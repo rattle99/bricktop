@@ -124,20 +124,20 @@ TabPane {
     padding: 0;
 }
 
-/* Clusters / Runs panes */
+/* Compute / Runs panes */
 
-.clusters-pane,
+.compute-pane,
 .runs-pane {
     height: 1fr;
 }
 
-#clusters-table-wrap,
+#compute-table-wrap,
 #runs-table-wrap {
     width: 7fr;
     height: 1fr;
 }
 
-#clusters-detail,
+#compute-detail,
 #runs-detail {
     width: 3fr;
     height: 1fr;
@@ -250,17 +250,17 @@ Screen.narrow .stat-card Sparkline {
     display: none;
 }
 
-Screen.narrow .clusters-pane,
+Screen.narrow .compute-pane,
 Screen.narrow .runs-pane {
     layout: vertical;
 }
 
-Screen.narrow #clusters-table-wrap,
+Screen.narrow #compute-table-wrap,
 Screen.narrow #runs-table-wrap {
     width: 1fr;
 }
 
-Screen.narrow #clusters-detail,
+Screen.narrow #compute-detail,
 Screen.narrow #runs-detail {
     width: 1fr;
     height: 40%;
@@ -269,7 +269,7 @@ Screen.narrow #runs-detail {
 }
 
 Screen.short #stat-row,
-Screen.short #clusters-detail,
+Screen.short #compute-detail,
 Screen.short #runs-detail,
 Screen.short #now-activity-pane {
     display: none;

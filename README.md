@@ -6,20 +6,20 @@
 
 A Textual TUI system monitor for Databricks. Think `btop` or `k9s`, but for your Databricks workspace.
 
-![bricktop over sample data: the Now tab with a failed run and an idle cluster, the tasks and stack trace of that run, a cluster with its tags and recent events, the runs as the scope widens to everyone, a watched run and the toast when a run fails](https://raw.githubusercontent.com/rattle99/bricktop/master/assets/demo.gif)
+![bricktop over sample data: the Now tab with a failed run, a run that is running long and an idle cluster, the tasks and stack trace of the failed run, the Compute tab with a SQL warehouse and a cluster with its tags and recent events, the runs as the scope widens to everyone, a watched run and the toast when a run fails](https://raw.githubusercontent.com/rattle99/bricktop/master/assets/demo.gif)
 
 Recorded from `bricktop --demo`, which runs on sample data.
 
 ## Features
 
-- Now tab: what needs attention (runs that failed in the last 24 hours and idle clusters with auto-stop off), what is running, and the recent activity.
-- Clusters tab: your all-purpose clusters with state, uptime, workers, and idle time; the detail panel adds the tags of the selected cluster and its five most recent events.
-- Runs tab: your runs started in the last 3 days by default, plus anything still active, with state, start time, and duration.
+- Now tab: what needs attention (runs that failed in the last 24 hours, runs running far longer than their job usually takes, and idle clusters with auto-stop off), what is running (runs, clusters and SQL warehouses), and the recent activity.
+- Compute tab: your all-purpose clusters with state, uptime, workers, and idle time, and your SQL warehouses with state, size, running clusters, and auto-stop; the detail panel adds the tags of the selected cluster or warehouse and the five most recent events of a cluster.
+- Runs tab: your runs started in the last 3 days by default, plus anything still active, with state, start time, and duration, in yellow for a run far longer than its job usually takes. See [Long runs](#long-runs).
 - Run detail: press `Enter` on a run for its tasks and their states, the error and stack trace of a failed task, its parameters and the last runs of the same job.
-- Activity tab: live merged feed of cluster events and run state transitions.
-- The default view is your own clusters and runs. Press `m` to widen it to tagged work or to everyone's.
+- Activity tab: live merged feed of cluster events, warehouse state changes, and run state transitions.
+- The default view is your own clusters, warehouses and runs. Press `m` to widen it to tagged work or to everyone's.
 - Work launched by a script, CI or a coding agent can be watched as its own scope. See [Using with coding agents](#using-with-coding-agents).
-- `bricktop status` prints one line of running, failed and idle work for a tmux or shell status bar, or JSON for scripts. See [Status line](#status-line).
+- `bricktop status` prints one line for a tmux or shell status bar, with the running, failed and idle work and the compute that is up, or JSON for scripts. See [Status line](#status-line).
 - Notifications: a toast and the terminal bell when a run of yours fails or a cluster of yours sits idle, and a command of your own if you set one. See [Notifications](#notifications).
 - Interactive refresh control. Press `+` and `-` to tune the polling interval.
 - Reads `~/.databrickscfg` transparently if you already use the Databricks CLI.
@@ -96,21 +96,21 @@ a profile.
 | `f` | Freeze / unfreeze polling |
 | `+` / `-` | Adjust refresh interval (2 to 60s); `=` works as `+` |
 | `r` | Force refresh now / retry a failed setup |
-| `Enter` | Show the detail of the selected run (`Esc` or `q` closes it); on a cluster of the Now tab, go to it on the Clusters tab |
-| `o` | Open the selected cluster or run in the browser |
-| `y` | Copy link to the page of the selected cluster or run |
+| `Enter` | Show the detail of the selected run (`Esc` or `q` closes it); on a cluster or warehouse of the Now tab, go to it on the Compute tab |
+| `o` | Open the selected cluster, warehouse or run in the browser |
+| `y` | Copy link to the page of the selected cluster, warehouse or run |
 | `w` | Watch the selected run, or stop watching it: you are told once when it ends |
-| `/` | Filter the Clusters or Runs table by text or id; Enter keeps the filter, Esc clears it |
+| `/` | Filter the Compute or Runs table by text or id; Enter keeps the filter, Esc clears it |
 | `m` | Cycle the scope: mine, tagged, everyone |
 | `t` | Cycle theme |
-| `1` `2` `3` `4` | Jump to Now, Clusters, Runs, Activity |
+| `1` `2` `3` `4` | Jump to Now, Compute, Runs, Activity |
 | `q` | Quit |
 
 ## Scope
 
-The scope decides whose clusters and runs are shown, on every tab and in the
-stat cards. Press `m` to cycle through the scopes; the header shows the
-current one.
+The scope decides whose clusters, warehouses and runs are shown, on every tab
+and in the stat cards. Press `m` to cycle through the scopes; the header shows
+the current one.
 
 | Scope | Shows |
 |---|---|
@@ -118,16 +118,17 @@ current one.
 | `tagged` | Work that something else launched on your behalf, such as a script, CI or a scheduler. |
 | `everyone` | Everything in the workspace. |
 
-Earlier versions listed everyone's clusters on the Clusters tab. That tab now
-follows the scope like the rest, so press `m` to see the other clusters again.
+Earlier versions listed everyone's clusters on what was then the Clusters tab;
+the Compute tab follows the scope like the rest, so press `m` to see the other
+clusters again.
 
 Three keys in the `[ui]` section of `config.toml` control the scope:
 
 | Key | Meaning |
 |---|---|
 | `scope` | The scope bricktop starts in: `mine`, `tagged` or `everyone`. Saved on quit. |
-| `tag_prefix` | A run or cluster is tagged when its name starts with this text. |
-| `tag_user` | A run or cluster is tagged when this user or service principal created it. |
+| `tag_prefix` | A run, cluster or warehouse is tagged when its name starts with this text. |
+| `tag_user` | A run, cluster or warehouse is tagged when this user or service principal created it. |
 
 ```toml
 [ui]
@@ -180,7 +181,7 @@ Press `y` to copy the link of the selected run and give it to the agent.
 When one of the agent's runs fails, bricktop tells you with a toast and the
 terminal bell (see [Notifications](#notifications)).
 
-A script or an agent can read the same summary without the interface, with
+A script or an agent can read a summary without the interface, with
 `bricktop status --json --scope tagged`. Each failed run comes with its id,
 name, reason and link, so it can be followed up without a search.
 
@@ -195,7 +196,7 @@ and exits:
 - failed: runs in scope that failed in the last 24 hours.
 - idle: running clusters that have auto-stop off and have reported no
   activity for 30 minutes.
-- up: running clusters.
+- up: running clusters and SQL warehouses.
 
 It counts the scope saved in `config.toml` unless `--scope` names another, and
 it looks at runs started in the last 24 hours, or in the
@@ -208,9 +209,9 @@ set -g status-right "#(bricktop status)"
 
 When it cannot answer within 10 seconds, or at all, it prints `bricktop ?`, or
 with `--json` a JSON object with one key, `error`, and exits with a non-zero
-code. `bricktop status --json` prints the counts with the failed runs, idle
-clusters and active runs for scripts. To see it on sample data, run
-`bricktop --demo status`.
+code. `bricktop status --json` prints the counts, with `clusters_up` and
+`warehouses_up` apart, and the failed runs, idle clusters and active runs for
+scripts. To see it on sample data, run `bricktop --demo status`.
 
 ## Notifications
 
@@ -268,6 +269,24 @@ bricktop reads it at start.
 run_window_hours = 168
 ```
 
+## Long runs
+
+A run that is still going after far longer than its job usually takes is
+listed under Needs attention on the Now tab, and its duration shows in yellow
+on the Runs tab. What a job usually takes is the median duration of its last
+10 successful runs; a run is long once it has run more than twice that, and
+at least 10 minutes more. The detail panel and the run's detail say how long
+its job usually takes.
+
+The `flag_long_runs` key in the `[ui]` section of `config.toml` turns this on
+or off. It is `true` by default; with `false`, bricktop reads no job history
+and flags no run. bricktop reads it at start.
+
+```toml
+[ui]
+flag_long_runs = false
+```
+
 ## Files
 
 | Path | Purpose |
@@ -277,6 +296,8 @@ run_window_hours = 168
 | `~/.databrickscfg` | Read transparently if present; never written. |
 
 The first two paths honour `XDG_CONFIG_HOME` and `XDG_STATE_HOME` if set.
+bricktop creates its own directories readable only by you (mode 700) and
+keeps the log and its backups at mode 600.
 
 ## Troubleshooting
 

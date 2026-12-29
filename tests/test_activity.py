@@ -9,17 +9,18 @@ import pytest
 from rich.text import Text
 
 from bricktop.activity import (
+    CLUSTERS,
+    RUNS,
+    WAREHOUSES,
     ActivityEvent,
+    RowKind,
     StateDiffer,
     Transition,
-    cluster_activity,
-    cluster_labels,
-    entity_labels,
-    run_activity,
-    run_labels,
+    changes,
+    labels,
 )
 from bricktop.widgets.activity_pane import ActivityPane, _entity_color
-from tests.helpers import FIXED_MS, cluster_row, run_row
+from tests.helpers import FIXED_MS, cluster_row, run_row, warehouse_row
 
 Row = tuple[str, str]
 
@@ -97,7 +98,7 @@ def test_transition_is_frozen():
 
 
 @pytest.mark.parametrize(
-    ("rows", "labels"),
+    ("rows", "expected"),
     [
         ([], {}),
         # A name that no other row has is the label; a shared one gets the
@@ -154,23 +155,23 @@ def test_transition_is_frozen():
         ),
     ],
 )
-def test_entity_labels(rows: list[Row], labels: dict[str, str]):
-    assert (
-        entity_labels(
-            rows,
-            key=lambda row: row[0],
-            name=lambda row: row[1],
-            fallback=lambda key: f"<{key}>",
-        )
-        == labels
+def test_labels(rows: list[Row], expected: dict[str, str]):
+    kind: RowKind[Row] = RowKind(
+        word="PAIR",
+        key=lambda row: row[0],
+        state=lambda row: "",
+        name=lambda row: row[1],
+        fallback=lambda key: f"<{key}>",
+        transient=frozenset(),
     )
+    assert labels(kind, rows) == expected
 
 
 @pytest.mark.parametrize(
-    ("labels", "rows", "expected"),
+    ("kind", "rows", "expected"),
     [
         (
-            cluster_labels,
+            CLUSTERS,
             [
                 cluster_row("0512-123456-abcdefgh"),
                 cluster_row("0513-123456-ijklmnop", state="TERMINATED"),
@@ -186,7 +187,7 @@ def test_entity_labels(rows: list[Row], labels: dict[str, str]):
             },
         ),
         (
-            run_labels,
+            RUNS,
             [
                 run_row(884213),
                 run_row(884214, "TERMINATED"),
@@ -200,16 +201,23 @@ def test_entity_labels(rows: list[Row], labels: dict[str, str]):
                 "884301": "run 884301",
             },
         ),
+        (
+            WAREHOUSES,
+            [warehouse_row("3f1c9a7be2d40586", "bi"), warehouse_row("8b20d6f4", "")],
+            {"3f1c9a7be2d40586": "bi", "8b20d6f4": "warehouse 8b20d6f4"},
+        ),
     ],
 )
-def test_cluster_and_run_labels_go_by_id_and_name(labels, rows, expected):
-    assert labels(rows) == expected
+def test_labels_of_each_kind_go_by_id_and_name(kind, rows, expected):
+    assert labels(kind, rows) == expected
 
 
 CLUSTER_ON_THE_WAY = ("PENDING", "RUNNING", "RESTARTING")
 CLUSTER_OTHER = (
     "TERMINATED", "TERMINATING", "RESIZING", "ERROR", "UNKNOWN", "QUEUED", ""
 )
+WAREHOUSE_ON_THE_WAY = ("STARTING", "RUNNING", "STOPPING")
+WAREHOUSE_OTHER = ("STOPPED", "DELETING", "DELETED", "")
 RUN_ON_THE_WAY = ("PENDING", "RUNNING", "QUEUED")
 RUN_OTHER = (
     "TERMINATED", "TERMINATING", "SKIPPED", "INTERNAL_ERROR", "BLOCKED",
@@ -222,27 +230,34 @@ RUN_OTHER = (
     [
         # Seen first in a state on the way to another: worth a line.
         *(("CLUSTER", None, s, f"first seen as {s}") for s in CLUSTER_ON_THE_WAY),
+        *(("WAREHOUSE", None, s, f"first seen as {s}") for s in WAREHOUSE_ON_THE_WAY),
         *(("RUN", None, s, f"first seen as {s}") for s in RUN_ON_THE_WAY),
         # Seen first in any other state: no line.
         *(("CLUSTER", None, s, None) for s in CLUSTER_OTHER),
+        *(("WAREHOUSE", None, s, None) for s in WAREHOUSE_OTHER),
         *(("RUN", None, s, None) for s in RUN_OTHER),
         ("CLUSTER", "PENDING", "RUNNING", "PENDING -> RUNNING"),
         ("CLUSTER", "RUNNING", "TERMINATING", "RUNNING -> TERMINATING"),
         ("CLUSTER", "TERMINATING", "TERMINATED", "TERMINATING -> TERMINATED"),
+        ("WAREHOUSE", "STOPPED", "STARTING", "STOPPED -> STARTING"),
         ("RUN", "QUEUED", "RUNNING", "QUEUED -> RUNNING"),
         ("RUN", "RUNNING", "TERMINATING", "RUNNING -> TERMINATING"),
         ("RUN", "TERMINATING", "TERMINATED", "TERMINATING -> TERMINATED"),
     ],
 )
 def test_activity_of_a_transition(kind, prev, new, summary):
-    if kind == "CLUSTER":
-        key, activity, row = "0512-abc", cluster_activity, cluster_row(state=new)
-    else:
-        key, activity, row = "884213", run_activity, run_row(884213, new)
-    transition = Transition(key=key, prev=prev, new=new, row=row)
-    # The line carries the label it is given; the key stays the id.
-    expected = ActivityEvent(FIXED_MS, key, "a label", kind, summary)
-    assert activity(transition, "a label", FIXED_MS) == (expected if summary else None)
+    row_kind, row, key, label = {
+        "CLUSTER": (CLUSTERS, cluster_row, "0512-abc", "eng-shared"),
+        "WAREHOUSE": (WAREHOUSES, warehouse_row, "3f1c9a7be2d40586", "reporting"),
+        "RUN": (RUNS, run_row, "884213", "nightly-etl"),
+    }[kind]
+    field = "lifecycle_state" if kind == "RUN" else "state"
+    differ = StateDiffer(row_kind.key, row_kind.state)
+    if prev is not None:
+        differ.diff([row(**{field: prev})])
+    # The line carries the label of the row; the key stays the id.
+    expected = [ActivityEvent(FIXED_MS, key, label, kind, summary)] if summary else []
+    assert changes(row_kind, differ, [row(**{field: new})], FIXED_MS) == expected
 
 
 def test_feed_line_keeps_its_colour_when_its_label_changes(monkeypatch):

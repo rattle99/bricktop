@@ -10,7 +10,7 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from textual import work
 from textual.app import App, ComposeResult
@@ -23,12 +23,14 @@ from textual.widgets import DataTable, Footer, Static, TabbedContent, TabPane
 from bricktop import clipboard, links, paths
 from bricktop import config as cfg
 from bricktop.activity import (
+    CLUSTERS,
+    RUNS,
+    WAREHOUSES,
     ActivityEvent,
+    RowKind,
     StateDiffer,
-    cluster_activity,
-    cluster_labels,
-    run_activity,
-    run_labels,
+    changes,
+    labels,
 )
 from bricktop.notices import MAX_WATCHED, Notice, NoticeTracker
 from bricktop.notify_command import run_command, split_command
@@ -36,7 +38,13 @@ from bricktop.scope import Scope, next_scope
 from bricktop.screens.help import HelpScreen
 from bricktop.screens.run_detail import RunDetailScreen
 from bricktop.services.cli import is_cli_available
-from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
+from bricktop.services.databricks import (
+    ClusterEventRow,
+    ClusterRow,
+    RunRow,
+    WarehouseRow,
+)
+from bricktop.services.durations import HISTORY_READ_RUNS, UsualDurations
 from bricktop.services.events import HeldEvents
 from bricktop.services.protocol import Client
 from bricktop.services.run_detail import KeptDetails, RunDetail
@@ -53,7 +61,7 @@ from bricktop.services.runs import (
 from bricktop.services.text import short_error
 from bricktop.summary import Summary, summarize
 from bricktop.widgets.activity_pane import ActivityPane
-from bricktop.widgets.clusters_pane import RECENT_EVENTS, ClustersPane
+from bricktop.widgets.compute_pane import RECENT_EVENTS, ComputePane
 from bricktop.widgets.formatting import esc
 from bricktop.widgets.header_bar import HeaderBar
 from bricktop.widgets.now_pane import NowPane, NowTable
@@ -63,7 +71,9 @@ from bricktop.widgets.table_pane import TablePane
 
 log = logging.getLogger(__name__)
 
-# How long the cursor of the Clusters table rests on a cluster before its
+R = TypeVar("R")
+
+# How long the cursor of the Compute table rests on a cluster before its
 # events are read for the panel, so that moving over several rows reads the
 # last one only.
 PANEL_EVENTS_DEBOUNCE_SECONDS = 0.3
@@ -118,7 +128,7 @@ class BricktopApp(App):
         ("minus", "bump_rate(-1)", "Faster"),
         ("t", "cycle_theme", "Theme"),
         ("1", "show_tab('tab-now')", "Now"),
-        ("2", "show_tab('tab-clusters')", "Clusters"),
+        ("2", "show_tab('tab-compute')", "Compute"),
         ("3", "show_tab('tab-runs')", "Runs"),
         ("4", "show_tab('tab-activity')", "Activity"),
     ]
@@ -159,24 +169,29 @@ class BricktopApp(App):
         # The latest fetches as they came, whatever the scope; None before the
         # first. A scope change shows them again without waiting for a fetch.
         self._clusters: list[ClusterRow] | None = None
+        self._warehouses: list[WarehouseRow] | None = None
         self._runs: RunsResult | None = None
         # The latest scan of the run window. The runs workers share it and can
         # overlap, and it has a lock of its own, so a worker may use it.
         self._window_scan = WindowScan(WINDOW_RESCAN_SECONDS, clock)
-        # The clusters and the runs in scope as last shown. The Now tab and
-        # the stat cards sum up both; the fetch of feed events goes by the
-        # clusters.
+        # The clusters, the warehouses and the runs in scope as last shown. The
+        # Now tab and the stat cards sum up all three; the fetch of feed events
+        # goes by the clusters.
         self._cluster_rows: list[ClusterRow] = []
+        self._warehouse_rows: list[WarehouseRow] = []
         self._run_rows: list[RunRow] = []
-        self._cluster_differ: StateDiffer[ClusterRow] = StateDiffer(
-            key=lambda r: r.cluster_id, state=lambda r: r.state
-        )
-        self._run_differ: StateDiffer[RunRow] = StateDiffer(
-            key=lambda r: str(r.run_id), state=lambda r: r.shown_state
-        )
+        self._cluster_differ = StateDiffer(CLUSTERS.key, CLUSTERS.state)
+        self._warehouse_differ = StateDiffer(WAREHOUSES.key, WAREHOUSES.state)
+        self._run_differ = StateDiffer(RUNS.key, RUNS.state)
         # The details of runs that had ended when they were loaded.
         self._details = KeptDetails()
-        # The events of the Clusters panel: those held for each cluster, and
+        # Whether runs far longer than their job usually takes are flagged;
+        # without it no history is read.
+        self._flag_long_runs = ui.flag_long_runs
+        # How long the runs of each job read usually take. It has a lock of its
+        # own, so the worker that reads the histories may end its reads in it.
+        self._usual = UsualDurations(clock)
+        # The events of the Compute panel: those held for each cluster, and
         # the read under way.
         self._panel_events = HeldEvents(PANEL_EVENTS_HOLD_SECONDS, clock)
         # The wait for the cursor to rest before a read of panel events.
@@ -205,8 +220,8 @@ class BricktopApp(App):
         with TabbedContent(id="tabs", initial="tab-now"):
             with TabPane("Now", id="tab-now"):
                 yield NowPane(id="now")
-            with TabPane("Clusters", id="tab-clusters"):
-                yield ClustersPane(id="clusters")
+            with TabPane("Compute", id="tab-compute"):
+                yield ComputePane(id="compute")
             with TabPane("Runs", id="tab-runs"):
                 yield RunsPane(id="runs", window_ms=self._run_window_ms)
             with TabPane("Activity", id="tab-activity"):
@@ -308,19 +323,20 @@ class BricktopApp(App):
         """Start the fetches; rescan_window also scans the run window anew."""
         if self._client is None:
             return
-        # Stat cards and the Now tab always need clusters+runs, so fetch
-        # both every tick regardless of the active tab.
+        # Stat cards and the Now tab always need clusters, warehouses and runs,
+        # so fetch all three every tick regardless of the active tab.
         self._fetch_me()
         self._fetch_clusters()
+        self._fetch_warehouses()
         self._fetch_runs(
             self._scope, self._run_tracker, rescan_window, self._notices.watched
         )
         if self._active_tab() == "tab-activity":
             # Chosen and labelled here because a worker thread must not read
             # app state.
-            labels = cluster_labels(self._cluster_rows)
+            names = labels(CLUSTERS, self._cluster_rows)
             running = [
-                (r.cluster_id, labels[r.cluster_id])
+                (r.cluster_id, names[r.cluster_id])
                 for r in self._cluster_rows
                 if r.state == "RUNNING"
             ][:10]
@@ -422,6 +438,21 @@ class BricktopApp(App):
             return
         self.call_from_thread(self._apply_clusters, rows, me)
 
+    @work(exclusive=True, thread=True, group="warehouses")
+    def _fetch_warehouses(self) -> None:
+        assert self._client is not None
+        me = self._user_name()
+        if me is None:
+            return
+        try:
+            rows = self._client.fetch_warehouses()
+        except Exception as exc:  # noqa: BLE001
+            # No banner and no toast: a workspace or a user that may not list
+            # warehouses still has the clusters to see.
+            log.warning("warehouse fetch failed: %s", short_error(exc))
+            return
+        self.call_from_thread(self._apply_warehouses, rows, me)
+
     @work(exclusive=True, thread=True, group="runs")
     def _fetch_runs(
         self,
@@ -472,6 +503,28 @@ class BricktopApp(App):
             log.warning("lookup of watched run %s failed: %s", run_id, reason)
         self.call_from_thread(self._apply_runs, result, rows, scope, lookups)
 
+    # Not exclusive: begin_due() never hands out a job being read, so batches
+    # never overlap, and a batch cancelled before its thread starts would leave
+    # its jobs marked as being read for good.
+    @work(thread=True, group="job-runs")
+    def _fetch_job_runs(self, reads: list[tuple[int, float]]) -> None:
+        """Read the history of each job in reads, paired with when its read began.
+
+        Each read is ended in the usual durations, one that raised as failed;
+        then the runs on show are shown again with what is usual now.
+        """
+        assert self._client is not None
+        for job_id, began in reads:
+            runs: list[RunRow] | None = None
+            try:
+                runs = self._client.fetch_job_runs(job_id, HISTORY_READ_RUNS)
+            except Exception as exc:  # noqa: BLE001
+                # No banner and no toast: the runs show without the flag.
+                reason = short_error(exc)
+                log.warning("history read of job %s failed: %s", job_id, reason)
+            self._usual.end(job_id, runs, began)
+        self.call_from_thread(self._apply_job_runs)
+
     @work(exclusive=True, thread=True, group="feed-events")
     def _fetch_feed_events(self, running: list[tuple[str, str]]) -> None:
         """Fetch the events of each (cluster id, feed label) pair in running."""
@@ -491,7 +544,7 @@ class BricktopApp(App):
                         timestamp_ms=r.timestamp_ms,
                         key=cid,
                         entity=label,
-                        kind="CLUSTER",
+                        kind=CLUSTERS.word,
                         summary=r.line,
                     )
                 )
@@ -603,27 +656,41 @@ class BricktopApp(App):
         ours = self._notice_scopes()
         self._announce(
             self._notices.for_clusters(
-                r for r in rows if any(s.matches_cluster(r) for s in ours)
+                r for r in rows if any(s.matches_compute(r) for s in ours)
             )
         )
 
     def _show_clusters(self, fetched: list[ClusterRow]) -> None:
         """Put the clusters of fetched that are in scope on every view of them."""
-        rows = [r for r in fetched if self._scope.matches_cluster(r)]
+        rows = [r for r in fetched if self._scope.matches_compute(r)]
         self._cluster_rows = rows
-        self.query_one(ClustersPane).update_rows(rows, self._scope.name)
-
-        now_ms = int(time.time() * 1000)
-        labels = cluster_labels(rows)
-        transitions = self._cluster_differ.diff(rows)
-        events = [
-            e
-            for t in transitions
-            if (e := cluster_activity(t, labels[t.key], now_ms)) is not None
-        ]
-        if events:
-            self._apply_feed_events(events)
+        self._show_compute()
+        self._feed_changes(CLUSTERS, self._cluster_differ, rows)
         self.query_one(StatCardRow).push_clusters(self._show_summary())
+
+    def _apply_warehouses(self, rows: list[WarehouseRow], me: str) -> None:
+        self._scope = dataclasses.replace(self._scope, me=me)
+        self._warehouses = rows
+        self._show_warehouses(rows)
+
+    def _show_warehouses(self, fetched: list[WarehouseRow]) -> None:
+        """Put the warehouses of fetched that are in scope on every view of them."""
+        rows = [r for r in fetched if self._scope.matches_compute(r)]
+        self._warehouse_rows = rows
+        self._show_compute()
+        self._feed_changes(WAREHOUSES, self._warehouse_differ, rows)
+        self.query_one(StatCardRow).show_warehouses(self._show_summary())
+
+    def _show_compute(self) -> None:
+        """Put the clusters and the warehouses in scope on the Compute tab.
+
+        With none to show before the clusters have come once, the pane gets
+        no scope, so that its empty line says they are loading rather than
+        that there are none.
+        """
+        rows = [*self._cluster_rows, *self._warehouse_rows]
+        scope = None if self._clusters is None and not rows else self._scope.name
+        self.query_one(ComputePane).update_rows(rows, scope)
 
     def _apply_runs(
         self,
@@ -645,6 +712,8 @@ class BricktopApp(App):
         self._runs = result
         self.query_one(RunsPane).show_truncated(result.truncated)
         self._show_runs(rows)
+        if self._flag_long_runs:
+            self._read_histories()
         ours = self._notice_scopes()
         # The whole fetch, since the scope on screen may leave out a run of
         # those two, and the settled rows over it: only they have a long run
@@ -666,35 +735,53 @@ class BricktopApp(App):
             self._show_watched()
         self._announce(notices)
 
-    def _show_runs(self, rows: list[RunRow]) -> None:
-        """Put rows, the runs in scope, on every view of them."""
+    def _read_histories(self) -> None:
+        """Start reading the histories due of the jobs of the active runs on show."""
+        # Newest run first: the runs on show come in that order.
+        active = (r for r in self._run_rows if r.is_active)
+        job_ids = (r.job_id for r in active if r.has_history)
+        reads = self._usual.begin_due(job_ids)
+        if reads:
+            self._fetch_job_runs(reads)
+
+    def _apply_job_runs(self) -> None:
+        """Show the runs on show again, with the usual durations just read."""
+        self._show_runs(self._run_rows, fetched=False)
+
+    def _show_runs(self, rows: list[RunRow], fetched: bool = True) -> None:
+        """Put rows, the runs in scope, on every view of them.
+
+        Every path that shows runs comes here, so each active run carries the
+        usual duration of its job alike. fetched says that rows come from a
+        fetch, which adds a point to the cards of the runs; showing the runs
+        again with what is usual adds none.
+        """
+        rows = [self._usual.with_usual(r) for r in rows]
         self._run_rows = rows
         self.query_one(RunsPane).update_rows(rows, self._scope.name)
-
-        now_ms = int(time.time() * 1000)
-        labels = run_labels(rows)
-        transitions = self._run_differ.diff(rows)
-        events = [
-            e
-            for t in transitions
-            if (e := run_activity(t, labels[t.key], now_ms)) is not None
-        ]
-        if events:
-            self._apply_feed_events(events)
-        self.query_one(StatCardRow).push_runs(self._show_summary())
+        self._feed_changes(RUNS, self._run_differ, rows)
+        summary = self._show_summary()
+        if fetched:
+            self.query_one(StatCardRow).push_runs(summary)
 
     def _show_summary(self) -> Summary:
         """Sum up the rows in scope as of now and show that on the Now tab.
 
         The tab waits until the clusters and the runs have each come once:
         a sum of one kind alone would say, for one, that nothing failed
-        before any run has been read.
+        before any run has been read. The warehouses count as none until they
+        come: a user who may not list them would wait for ever.
 
         Returned for the stat cards: the caller pushes those of its own kind
         of rows, so each card gets one point per fetch of its data.
         """
         now_ms = int(time.time() * 1000)
-        summary = summarize(self._cluster_rows, self._run_rows, now_ms)
+        summary = summarize(
+            self._cluster_rows,
+            self._run_rows,
+            now_ms,
+            warehouses=self._warehouse_rows,
+        )
         if self._clusters is not None and self._runs is not None:
             self.query_one(NowPane).update_summary(summary, self._scope.name)
         return summary
@@ -730,6 +817,14 @@ class BricktopApp(App):
         self._error_toast_seen.add("notify_command")
         self._toast(f"notify_command failed: {reason}", "warning")
 
+    def _feed_changes(
+        self, kind: RowKind[R], differ: StateDiffer[R], rows: list[R]
+    ) -> None:
+        """Tell the feeds what is new or changed in rows, all of one kind."""
+        events = changes(kind, differ, rows, int(time.time() * 1000))
+        if events:
+            self._apply_feed_events(events)
+
     def _apply_feed_events(self, events: list[ActivityEvent]) -> None:
         for feed in ("#activity", "#now-activity-pane"):
             self.query_one(feed, ActivityPane).merge(events)
@@ -747,19 +842,19 @@ class BricktopApp(App):
         """
         if not self._panel_events.end(cluster_id, events, began):
             return
-        pane = self.query_one(ClustersPane)
-        row = pane.selected_row()
+        pane = self.query_one(ComputePane)
+        row = pane.selected_cluster()
         if row is not None and row.cluster_id == cluster_id:
             pane.show_events(cluster_id, self._panel_events.shown(cluster_id))
 
     def _load_panel_events(self, force: bool = False) -> None:
         """Read the events of the selected cluster, unless held or being read.
 
-        Only while the Clusters tab is showing; force reads them regardless.
+        Only while the Compute tab is showing; force reads them regardless.
         """
-        if self._client is None or self._active_tab() != "tab-clusters":
+        if self._client is None or self._active_tab() != "tab-compute":
             return
-        row = self.query_one(ClustersPane).selected_row()
+        row = self.query_one(ComputePane).selected_cluster()
         if row is None:
             return
         cid = row.cluster_id
@@ -776,10 +871,10 @@ class BricktopApp(App):
         if self._panel_events_timer is not None:
             self._panel_events_timer.stop()
             self._panel_events_timer = None
-        if self._active_tab() != "tab-clusters":
+        if self._active_tab() != "tab-compute":
             return
-        pane = self.query_one(ClustersPane)
-        row = pane.selected_row()
+        pane = self.query_one(ComputePane)
+        row = pane.selected_cluster()
         if row is None:
             return
         cid = row.cluster_id
@@ -805,6 +900,8 @@ class BricktopApp(App):
         if detail is None:
             screen.show_failure(reason)
             return
+        # The header says what is usual, as the row the screen was opened on.
+        detail = dataclasses.replace(detail, run=self._usual.with_usual(detail.run))
         self._details.keep(run_id, detail)
         screen.show_detail(detail)
 
@@ -851,7 +948,10 @@ class BricktopApp(App):
         self._run_tracker = RunTracker(self._run_window_ms)
         # Rows that only come into view are no news for the activity feed.
         self._cluster_differ.reset(quiet=True)
+        self._warehouse_differ.reset(quiet=True)
         self._run_differ.reset(quiet=True)
+        if self._warehouses is not None:
+            self._show_warehouses(self._warehouses)
         if self._clusters is not None:
             self._show_clusters(self._clusters)
         if self._runs is not None:
@@ -889,10 +989,10 @@ class BricktopApp(App):
             return
         for pane in showing.query(TablePane):
             pane.focus_table()
-        if showing.id == "tab-clusters":
+        if showing.id == "tab-compute":
             self._cluster_selected()
 
-    def on_clusters_pane_cluster_selected(self) -> None:
+    def on_compute_pane_cluster_selected(self) -> None:
         self._cluster_selected()
 
     def action_detail(self) -> None:
@@ -907,19 +1007,20 @@ class BricktopApp(App):
         """Enter on a table that has the focus, or a click on its cursor row."""
         panes = (n for n in event.data_table.ancestors if isinstance(n, TablePane))
         pane = next(panes, None)
-        # Not the Clusters tab: its panel shows the cluster already.
+        # Not the Compute tab: its panel shows the row already.
         if isinstance(pane, (RunsPane, NowTable)):
             self._enter(pane.selected_row())
 
-    def _enter(self, row: ClusterRow | RunRow | None) -> None:
-        """Open the detail of a run; show a cluster on the Clusters tab."""
+    def _enter(self, row: ClusterRow | WarehouseRow | RunRow | None) -> None:
+        """Open the detail of a run; show compute on the Compute tab."""
         # Only from the main screen: a second Enter can be on its way here
         # while the detail screen of the first one comes up.
         if row is None or self.screen is not self.default_screen:
             return
-        if isinstance(row, ClusterRow):
-            self.action_show_tab("tab-clusters")
-            self.query_one(ClustersPane).move_cursor_to(row.cluster_id)
+        if isinstance(row, (ClusterRow, WarehouseRow)):
+            self.action_show_tab("tab-compute")
+            pane = self.query_one(ComputePane)
+            pane.move_cursor_to(pane.row_key(row))
             return
         # An active run is loaded anew: it moves on, and a run that had ended
         # is active again after a repair.
@@ -934,10 +1035,10 @@ class BricktopApp(App):
         row = self._selected_row()
         if row is None:
             return
-        if isinstance(row, ClusterRow):
+        if not isinstance(row, RunRow):
             self._toast("Only runs can be watched", "warning")
             return
-        what = f"run {row.run_id}"
+        what = f"{row.kind} {row.run_id}"
         change = self._notices.toggle_watch(row)
         if change == "watched":
             self._toast(f"Watching {what}: you will be told when it ends")
@@ -970,7 +1071,7 @@ class BricktopApp(App):
         row = self._selected_row()
         if row is None:
             return
-        what, url = self._page_of(row)
+        what, url = links.page_of(row, self._host)
         if url is None:
             self._toast(f"No page to open for {what}", "warning")
             return
@@ -992,7 +1093,7 @@ class BricktopApp(App):
         row = self._selected_row()
         if row is None:
             return
-        what, url = self._page_of(row)
+        what, url = links.page_of(row, self._host)
         if url is None:
             self._toast(f"No page to copy for {what}", "warning")
             return
@@ -1009,13 +1110,13 @@ class BricktopApp(App):
         # are only checked when the Key event bubbles up to the App, and the
         # input stops every printable Key event and types it instead.
         tab = self._active_tab()
-        if tab == "tab-clusters":
-            self.query_one(ClustersPane).open_filter()
+        if tab == "tab-compute":
+            self.query_one(ComputePane).open_filter()
         elif tab == "tab-runs":
             self.query_one(RunsPane).open_filter()
 
-    def _selected_row(self) -> ClusterRow | RunRow | None:
-        """The row under the cursor of the Now, Clusters or Runs tab, if showing.
+    def _selected_row(self) -> ClusterRow | WarehouseRow | RunRow | None:
+        """The row under the cursor of the Now, Compute or Runs tab, if showing.
 
         On the Now tab that is the cursor of the table NowPane.selected_row
         picks. Without such a row a toast says why, and None is returned.
@@ -1025,28 +1126,20 @@ class BricktopApp(App):
         if screen is not None:
             return screen.run
         tab = self._active_tab()
-        pane: NowPane | ClustersPane | RunsPane
+        pane: NowPane | ComputePane | RunsPane
         if tab == "tab-now":
             pane = self.query_one(NowPane)
-        elif tab == "tab-clusters":
-            pane = self.query_one(ClustersPane)
+        elif tab == "tab-compute":
+            pane = self.query_one(ComputePane)
         elif tab == "tab-runs":
             pane = self.query_one(RunsPane)
         else:
-            self._toast(
-                "Select a row on the Now, Clusters or Runs tab first", "warning"
-            )
+            self._toast("Select a row on the Now, Compute or Runs tab first", "warning")
             return None
         row = pane.selected_row()
         if row is None:
             self._toast("No row is selected", "warning")
         return row
-
-    def _page_of(self, row: ClusterRow | RunRow) -> tuple[str, str | None]:
-        """How a toast names the row, and the URL of its page or None."""
-        if isinstance(row, ClusterRow):
-            return f"cluster {row.cluster_id}", links.cluster_url(row, self._host)
-        return f"run {row.run_id}", links.run_url(row)
 
     def _toast(self, message: str, severity: SeverityLevel = "information") -> None:
         # Never as markup: most of these messages carry workspace text.

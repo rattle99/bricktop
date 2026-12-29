@@ -41,7 +41,7 @@ def test_scope_keeps_the_same_runs_and_clusters(name, tag_prefix, tag_user, kept
     clusters = {
         key
         for key, (cluster_name, creator) in ROWS.items()
-        if scope.matches_cluster(cluster_row(name=cluster_name, creator=creator))
+        if scope.matches_compute(cluster_row(name=cluster_name, creator=creator))
     }
 
     assert runs == kept

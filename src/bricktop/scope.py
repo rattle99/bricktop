@@ -1,4 +1,4 @@
-"""Scope: whose clusters and runs are shown.
+"""Scope: whose clusters, warehouses and runs are shown.
 
 Imports nothing from the widgets or Textual, so non-UI code can use it.
 """
@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from bricktop.services.databricks import ClusterRow, RunRow
+    from bricktop.services.databricks import ClusterRow, RunRow, WarehouseRow
 
 # In the order the scope key cycles through them.
 SCOPES = ("mine", "tagged", "everyone")
@@ -31,7 +31,8 @@ class Scope:
     def matches_run(self, row: RunRow) -> bool:
         return self._matches(row.run_name, row.creator)
 
-    def matches_cluster(self, row: ClusterRow) -> bool:
+    def matches_compute(self, row: ClusterRow | WarehouseRow) -> bool:
+        """Whether the scope has the cluster or warehouse, by name and creator."""
         return self._matches(row.name, row.creator)
 
     def _matches(self, name: str, creator: str) -> bool:

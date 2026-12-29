@@ -63,6 +63,8 @@ class UiCfg:
     run_window_hours: int = DEFAULT_RUN_WINDOW_HOURS
     # A command of the user's own that is handed each notice; empty for none.
     notify_command: str = ""
+    # Whether a run far longer than its job usually takes is flagged.
+    flag_long_runs: bool = True
 
     @property
     def run_window_ms(self) -> int:
@@ -197,6 +199,7 @@ def load(path: Path | None = None) -> Config | None:
     if scope not in SCOPES or (scope == "tagged" and not (tag_prefix or tag_user)):
         scope = "mine"
     notify_command = ui.get("notify_command")
+    flag_long_runs = ui.get("flag_long_runs")
     return Config(
         workspace=WorkspaceCfg(
             host=str(ws.get("host", "")),
@@ -210,6 +213,7 @@ def load(path: Path | None = None) -> Config | None:
             tag_user=tag_user,
             run_window_hours=_run_window_hours(ui.get("run_window_hours")),
             notify_command=notify_command if isinstance(notify_command, str) else "",
+            flag_long_runs=flag_long_runs if isinstance(flag_long_runs, bool) else True,
         ),
     )
 

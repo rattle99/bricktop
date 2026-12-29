@@ -2,9 +2,9 @@
 
 Three sections, one under the other, each in a border that carries its title.
 The first two are tables with no detail panel and no filter. Both are filled
-from one Summary, so the tab and ``bricktop status`` agree on what counts,
-and show their rows in the order they are given. bricktop.tcss has the
-heights.
+from a Summary, so what failed, idles and is up is decided once for the tab and
+``bricktop status``, and show their rows in the order they are given.
+bricktop.tcss has the heights.
 
 The focus belongs on Needs attention when it has rows, else on Running. The
 tab comes up before its first rows, so a focus the pane has placed goes on
@@ -21,15 +21,17 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import DataTable
 
-from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.services.databricks import ClusterRow, RunRow, WarehouseRow
 from bricktop.summary import Summary, ended_ms, idle_reason
 from bricktop.widgets.activity_pane import ActivityPane
 from bricktop.widgets.formatting import (
+    HINT_STYLE,
     IDLE_STYLE,
     STATE_STYLE,
     cell,
     fmt_ago,
     fmt_duration,
+    fmt_run_duration,
     idle_cell,
     join_texts,
     name_cell,
@@ -38,14 +40,15 @@ from bricktop.widgets.formatting import (
 )
 from bricktop.widgets.table_pane import TablePane
 
-Row = RunRow | ClusterRow
+Row = RunRow | ClusterRow | WarehouseRow
 
 
 class NowTable(TablePane[Row]):
-    """A table of runs and clusters, in the order given, with no detail panel.
+    """A table of runs and compute, in the order given, with no detail panel.
 
-    Subclasses give ``run_cells`` and ``cluster_cells`` in place of ``cells``.
-    No State cell has the reason in it: the last column has it in full.
+    Subclasses give ``run_cells`` and ``cluster_cells`` in place of ``cells``,
+    and ``warehouse_cells`` when they show warehouses too. No State cell has
+    the reason in it: the last column has it in full.
     """
 
     css_class = "now-table"
@@ -58,23 +61,23 @@ class NowTable(TablePane[Row]):
 
     def row_key(self, row: Row) -> str:
         if isinstance(row, RunRow):
-            return f"run:{row.run_id}"
-        return f"cluster:{row.cluster_id}"
+            return f"{row.kind}:{row.run_id}"
+        if isinstance(row, WarehouseRow):
+            return f"{row.kind}:{row.warehouse_id}"
+        return f"{row.kind}:{row.cluster_id}"
 
     def cells(self, row: Row) -> tuple:
         if isinstance(row, RunRow):
             return (
-                "run",
+                row.kind,
                 name_cell(row, self.watched),
                 state_text(row, with_reason=False),
                 *self.run_cells(row),
             )
-        return (
-            "cluster",
-            cell(row.name),
-            cell(row.state, STATE_STYLE.get(row.state, "")),
-            *self.cluster_cells(row),
-        )
+        state = cell(row.state, STATE_STYLE.get(row.state, ""))
+        if isinstance(row, WarehouseRow):
+            return (row.kind, cell(row.name), state, *self.warehouse_cells(row))
+        return (row.kind, cell(row.name), state, *self.cluster_cells(row))
 
     def run_cells(self, row: RunRow) -> tuple:
         """Return the cells of a run that follow What, Name and State."""
@@ -82,6 +85,10 @@ class NowTable(TablePane[Row]):
 
     def cluster_cells(self, row: ClusterRow) -> tuple:
         """Return the cells of a cluster that follow What, Name and State."""
+        raise NotImplementedError
+
+    def warehouse_cells(self, row: WarehouseRow) -> tuple:
+        """Return the cells of a warehouse that follow What, Name and State."""
         raise NotImplementedError
 
     @property
@@ -97,7 +104,7 @@ class NowTable(TablePane[Row]):
 
 
 class AttentionPane(NowTable):
-    """The runs that failed and the clusters that are flagged as idle."""
+    """The runs that failed or run long, and the clusters flagged as idle."""
 
     BORDER_TITLE = "Needs attention"
     COLUMNS = ("What", "Name", "State", "Since", "Why")
@@ -105,6 +112,10 @@ class AttentionPane(NowTable):
     none_text = "Nothing needs attention"
 
     def run_cells(self, row: RunRow) -> tuple:
+        if row.is_long:
+            # A warning, not a failure: in the colour of a hint.
+            running = f"running {fmt_run_duration(row)}"
+            return (fmt_ago(row.start_time_ms), cell(running, HINT_STYLE))
         return (fmt_ago(ended_ms(row)), cell(why(row)))
 
     def cluster_cells(self, row: ClusterRow) -> tuple:
@@ -119,7 +130,7 @@ class AttentionPane(NowTable):
 
 
 class RunningPane(NowTable):
-    """The active runs and the clusters that are up."""
+    """The active runs, then the clusters and the warehouses that are up."""
 
     BORDER_TITLE = "Running"
     COLUMNS = ("What", "Name", "State", "Started", "For", "Note")
@@ -141,6 +152,10 @@ class RunningPane(NowTable):
             idle_cell(row),
         )
 
+    def warehouse_cells(self, row: WarehouseRow) -> tuple:
+        # The workspace does not say when a warehouse started.
+        return ("-", "-", idle_cell(row))
+
 
 class NowPane(Vertical):
     def __init__(self, **kwargs: Any) -> None:
@@ -159,9 +174,9 @@ class NowPane(Vertical):
 
     def update_summary(self, summary: Summary, scope: str) -> None:
         """Show in both tables what the rows of scope come to."""
-        attention: list[Row] = [*summary.failed, *summary.idle]
+        attention: list[Row] = [*summary.failed, *summary.long, *summary.idle]
         self.query_one(AttentionPane).update_rows(attention, scope)
-        running: list[Row] = [*summary.running, *summary.up]
+        running: list[Row] = [*summary.running, *summary.up, *summary.warehouses]
         self.query_one(RunningPane).update_rows(running, scope)
         if self._placed is not None and self._placed.keeps_placed_focus:
             self._place_focus()

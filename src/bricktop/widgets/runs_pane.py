@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from typing import Any
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.widgets import Static
 
@@ -12,10 +13,12 @@ from bricktop.services.databricks import RunRow
 from bricktop.services.runs import DEFAULT_RUN_WINDOW_MS
 from bricktop.services.text import UNNAMED
 from bricktop.widgets.formatting import (
+    HINT_STYLE,
     cell,
     esc,
     fmt_ago,
     fmt_duration,
+    fmt_run_duration,
     fmt_started,
     fmt_window,
     name_cell,
@@ -32,6 +35,12 @@ def _reason_lines(row: RunRow) -> list[str]:
     """The detail line on why the run failed or is waiting; none otherwise."""
     reason = why(row)
     return [f"why: {esc(reason)}"] if reason else []
+
+
+def _duration_cell(row: RunRow) -> Text | str:
+    """How long the run has taken; in the colour of a hint when it runs long."""
+    took = fmt_duration(row.duration_seconds)
+    return cell(took, HINT_STYLE) if row.is_long else took
 
 
 class RunsPane(TablePane[RunRow]):
@@ -74,7 +83,7 @@ class RunsPane(TablePane[RunRow]):
             state_text(row, with_reason=self.roomy),
             name_cell(row, watched),
             fmt_ago(row.start_time_ms),
-            fmt_duration(row.duration_seconds),
+            _duration_cell(row),
             cell(row.trigger),
             cell(short_user(row.creator)),
         )
@@ -101,7 +110,7 @@ class RunsPane(TablePane[RunRow]):
                     f"result: {esc(row.result_state or '-')}",
                     *_reason_lines(row),
                     f"started: {fmt_started(row.start_time_ms)}",
-                    f"duration: {fmt_duration(row.duration_seconds)}",
+                    f"duration: {fmt_run_duration(row)}",
                     (
                         f"setup: {row.setup_ms // 1000}s, "
                         f"exec: {row.execution_ms // 1000}s, "

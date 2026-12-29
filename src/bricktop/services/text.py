@@ -1,8 +1,8 @@
 """Workspace text made safe for the terminal bricktop draws in, and durations.
 
-Whoever can name a run or a cluster can put an escape sequence in that name.
-Imports nothing from the widgets or Textual, so the transports, the notices
-and the summary can use it.
+Whoever can name a run, a cluster or a warehouse can put an escape sequence in
+that name. Imports nothing from the widgets or Textual, so the transports, the
+notices and the summary can use it.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from typing import Any, TypeVar
 
 R = TypeVar("R")
 
-# What a cluster or a run without a name is shown as.
+# What a cluster, a warehouse or a run without a name is shown as.
 UNNAMED = "(unnamed)"
 
 # What a terminal obeys instead of showing. Neither Rich nor Textual drops ESC,

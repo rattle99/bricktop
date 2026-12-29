@@ -10,7 +10,7 @@ from textual.content import Content
 from textual.widgets import DataTable, Static
 
 from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
-from bricktop.widgets.clusters_pane import ClustersPane
+from bricktop.widgets.compute_pane import ComputePane
 from bricktop.widgets.formatting import esc
 from bricktop.widgets.runs_pane import RunsPane
 from tests.helpers import (
@@ -26,10 +26,13 @@ from tests.helpers import (
     run_row,
     settled,
     table_text,
+    warehouse_row,
 )
 
 CLUSTER_ID = "0512-[/id]"
 CLUSTER_NAME = "etl [/prod] [b]x"
+WAREHOUSE_ID = "3f1c-[/id]"
+WAREHOUSE_NAME = "bi [/prod] [b]x"
 RUN_ID = 884213
 RUN_NAME = "[agent] nightly"
 WAITS_FOR = "[/q] no slot"
@@ -101,7 +104,7 @@ def _run() -> RunRow:
 
 
 def test_detail_panels_show_bracketed_values_literally():
-    clusters = [str(line) for line in panel(ClustersPane(), _cluster())]
+    clusters = [str(line) for line in panel(ComputePane(), _cluster())]
     assert clusters[0] == CLUSTER_NAME
     for value in (CLUSTER_ID, "14.3 [/dbr]", "[/node]", USER_NAME, "[/src]"):
         assert value in "\n".join(clusters)
@@ -124,10 +127,12 @@ async def test_workspace_text_shows_literally_in_the_app():
     host = "https://dbc.example/[/b]"
     failed = failed_run(FAILED_ID, run_name=FAILED_NAME, termination_message=WHY)
     client = StubClient([_cluster()], [_run(), failed], host=host, me=USER_NAME)
+    client.warehouses = [warehouse_row(WAREHOUSE_ID, WAREHOUSE_NAME)]
     client.events = [ClusterEventRow(FIXED_MS, "EDITED", f"by {USER_NAME}", "")]
-    # The rows have several creators, hence the scope.
+    # The rows have several creators, hence the scope; and the Compute table
+    # has a column of creators only when it is roomy, hence the width.
     app = make_app(client, host=host, scope="everyone")
-    async with app.run_test(size=(140, 40)) as pilot:
+    async with app.run_test(size=(200, 40)) as pilot:
         await settled(app)
         await pilot.pause()
         left = str(app.query_one("#header-left", Static).visual)
@@ -143,14 +148,17 @@ async def test_workspace_text_shows_literally_in_the_app():
         assert _plain(table.get_cell(f"run:{RUN_ID}", "Name")) == RUN_NAME
         assert _plain(table.get_cell(f"run:{RUN_ID}", "Note")) == WAITS_FOR
         assert _plain(table.get_cell(f"cluster:{CLUSTER_ID}", "Name")) == CLUSTER_NAME
+        key = f"warehouse:{WAREHOUSE_ID}"
+        assert _plain(table.get_cell(key, "Name")) == WAREHOUSE_NAME
         for shown in (RUN_NAME, WAITS_FOR, CLUSTER_NAME):
             assert shown in table_text(table)
 
         await pilot.press("2")
         await pilot.pause()
-        table = app.query_one("#clusters-table", DataTable)
+        table = app.query_one("#compute-table", DataTable)
         assert _plain(table.get_cell(CLUSTER_ID, "Name")) == CLUSTER_NAME
         assert _plain(table.get_cell(CLUSTER_ID, "Creator")) == USER_NAME
+        assert _plain(table.get_cell(key, "Name")) == WAREHOUSE_NAME
         assert CLUSTER_NAME in table_text(table)
 
         await pilot.press("3")
@@ -169,6 +177,7 @@ async def test_workspace_text_shows_literally_in_the_app():
         expected = {
             f"[CLUSTER] {CLUSTER_NAME}  first seen as RUNNING",
             f"[CLUSTER] {CLUSTER_NAME}  EDITED by {USER_NAME}",
+            f"[WAREHOUSE] {WAREHOUSE_NAME}  first seen as RUNNING",
             f"[RUN] {RUN_NAME}  first seen as QUEUED",
         }
         # The feed on the Activity tab and the one on the Now tab.

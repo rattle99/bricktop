@@ -7,7 +7,7 @@ from collections.abc import Collection
 
 from rich.text import Text
 
-from bricktop.services.databricks import ClusterRow, RunLike, RunRow
+from bricktop.services.databricks import ClusterRow, RunLike, RunRow, WarehouseRow
 
 # fmt_duration lives with the pure text helpers, so that the notices can use
 # it; the widgets take it from here with the rest of their formatting.
@@ -19,7 +19,7 @@ DAY_SECONDS = 24 * 60 * 60
 # The most a state cell shows of a reason; the detail panel has the rest.
 REASON_WIDTH = 28
 
-# The style of each state of a cluster.
+# The style of each state of a cluster or a warehouse.
 STATE_STYLE = {
     "RUNNING": "bold green",
     "PENDING": "yellow",
@@ -29,10 +29,18 @@ STATE_STYLE = {
     "TERMINATED": "dim",
     "ERROR": "bold red",
     "UNKNOWN": "dim",
+    "STARTING": "yellow",
+    "STOPPING": "red",
+    "STOPPED": "dim",
+    "DELETING": "red",
+    "DELETED": "dim",
 }
 
-# The style of each idle level of a cluster.
-IDLE_STYLE = {"warn": "yellow", "alert": "bold red"}
+# The style of what is worth a look but is no failure, such as a long run.
+HINT_STYLE = "yellow"
+
+# The style of each idle level of a cluster or a warehouse.
+IDLE_STYLE = {"warn": HINT_STYLE, "alert": "bold red"}
 
 # The style of each lifecycle state and of each result of a run or a task.
 LIFECYCLE_STYLE = {
@@ -156,14 +164,35 @@ def fmt_window(window_ms: int) -> str:
     return "1 hour" if hours == 1 else f"{hours} hours"
 
 
+def fmt_count(count: int, low: int | None, high: int | None) -> str:
+    """Return count with the range it scales in, like "2 (1-4)", when it has one."""
+    if low is not None and high is not None:
+        return f"{count} ({low}-{high})"
+    return str(count)
+
+
 def fmt_workers(row: ClusterRow) -> str:
-    if row.min_workers is not None and row.max_workers is not None:
-        return f"{row.workers} ({row.min_workers}-{row.max_workers})"
-    return str(row.workers)
+    return fmt_count(row.workers, row.min_workers, row.max_workers)
 
 
-def idle_cell(row: ClusterRow) -> Text:
-    """Idle time against the auto-stop setting; "-" for a cluster not alive."""
+def fmt_size(row: ClusterRow | WarehouseRow) -> str:
+    """The workers of a cluster; the size of a warehouse, its clusters while it runs.
+
+    A running warehouse reads like "Small 1/2": one cluster now, two at most.
+    """
+    if isinstance(row, ClusterRow):
+        return fmt_workers(row)
+    if not row.is_alive:
+        return row.size
+    most = "" if row.max_clusters is None else f"/{row.max_clusters}"
+    return f"{row.size} {row.clusters}{most}".strip()
+
+
+def idle_cell(row: ClusterRow | WarehouseRow) -> Text:
+    """Idle time against the auto-stop setting; "-" for compute not alive.
+
+    A warehouse reports no idle time, so it shows "-" against its auto-stop.
+    """
     if not row.is_alive:
         return cell("-")
     shown = f"{fmt_idle(row.idle_seconds)} / {auto_stop(row)}"
@@ -181,6 +210,18 @@ def name_cell(row: RunRow, watched: Collection[int]) -> Text:
     """The name of a run as a cell, after WATCH_MARK when its id is in watched."""
     mark = WATCH_MARK if row.run_id in watched else ""
     return cell(f"{mark}{row.run_name or UNNAMED}")
+
+
+def fmt_run_duration(row: RunRow) -> str:
+    """How long the run has taken, then what its job usually takes when known."""
+    took = fmt_duration(row.duration_seconds)
+    usual = row.usual_seconds
+    if usual is None:
+        return took
+    # The seconds of a median are noise: whole minutes, as an idle time has
+    # them, unless that would say 0m.
+    shown = fmt_duration(usual) if usual < 60 else fmt_idle(usual)
+    return f"{took}, usually {shown}"
 
 
 def why(row: RunRow) -> str:

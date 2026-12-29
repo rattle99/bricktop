@@ -187,7 +187,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     _add_options(doctor, *_WORKSPACE_OPTIONS, after_command=True)
     status = sub.add_parser(
         "status",
-        help="Print one line of running, failed and idle work, or JSON, and exit",
+        help="Print one line of running, failed and idle work and the compute that "
+        "is up, or JSON, and exit",
         allow_abbrev=False,
     )
     status.add_argument(
@@ -382,6 +383,8 @@ def _run_demo() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
+    # Logging first: a directory that cannot be made private is then reported
+    # in the log and not on stderr.
     logging_setup.configure(debug=args.debug)
     paths.ensure_dirs()
 

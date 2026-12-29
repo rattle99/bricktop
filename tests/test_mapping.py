@@ -4,24 +4,27 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from databricks.sdk.service.compute import ClusterDetails, ClusterEvent, EventDetails
 from databricks.sdk.service.jobs import BaseRun
+from databricks.sdk.service.sql import EndpointInfo
 
 from bricktop.services.cli import CliDatabricksClient
 from bricktop.services.databricks import (
     ClusterEventRow,
-    DatabricksClient,
     cluster_row_from_json,
     format_event_details,
     to_cluster_row,
     to_event_row,
     to_run_row,
+    to_warehouse_row,
 )
 from bricktop.services.runs import DEFAULT_RUN_WINDOW_MS
+from bricktop.services.sdk import DatabricksClient
 from bricktop.services.text import UNNAMED
 from tests.helpers import CLEAR, ME, FakeCli, sdk_client
 
@@ -56,6 +59,7 @@ RUN = {
     "trigger": "PERIODIC",
     "run_page_url": "https://dbc.example/#job/42/run/884213",
     "creator_user_name": ME,
+    "run_type": "JOB_RUN",
 }
 
 EVENT = {
@@ -67,6 +71,32 @@ EVENT = {
         "current_num_workers": 2,
         "target_num_workers": 4,
         "user": ME,
+    },
+}
+
+WAREHOUSE = {
+    "id": "3f1c9a7be2d40586",
+    "name": "reporting",
+    "state": "RUNNING",
+    "cluster_size": "Small",
+    "num_clusters": 1,
+    "min_num_clusters": 1,
+    "max_num_clusters": 2,
+    "auto_stop_mins": 10,
+    "creator_name": ME,
+    "warehouse_type": "PRO",
+    "enable_serverless_compute": True,
+    "num_active_sessions": 3,
+    "health": {
+        "status": "DEGRADED",
+        "summary": "Slow to\nscale up",
+        "details": "No instances left",
+    },
+    "tags": {
+        "custom_tags": [
+            {"key": "team", "value": "data"},
+            {"key": "env", "value": "dev"},
+        ]
     },
 }
 
@@ -92,6 +122,8 @@ def _cli_client(
         answers = {cmd: {WRAPPER_KEYS[cmd]: rows} for cmd, rows in answers.items()}
     # `api get` prints the raw API response, which always wraps the list.
     answers["api get"] = {"clusters": [CLUSTER] if clusters is None else clusters}
+    # The CLI pages through the warehouses itself and prints a bare list.
+    answers["warehouses list"] = [WAREHOUSE]
     FakeCli(monkeypatch, lambda cmd: answers[" ".join(cmd[1:3])])
     return CliDatabricksClient(cli_path="databricks")
 
@@ -112,6 +144,9 @@ def _sdk_client(
         ),
         jobs=SimpleNamespace(
             list_runs=lambda **_kwargs: iter(BaseRun.from_dict(r) for r in runs),
+        ),
+        warehouses=SimpleNamespace(
+            list=lambda: iter([EndpointInfo.from_dict(WAREHOUSE)]),
         ),
     )
 
@@ -173,7 +208,32 @@ def test_run_row_is_the_same_on_both_transports(monkeypatch, wrapped):
         "queue_reason": "",
         "termination_code": "",
         "termination_message": "",
+        "run_type": "JOB_RUN",
+        "usual_seconds": None,
     }
+
+
+def test_job_runs_are_the_same_on_both_transports(monkeypatch):
+    runs = [{**RUN, "run_id": run_id} for run_id in (3, 2, 1)]
+    queries: list[dict[str, Any]] = []
+
+    def list_runs(**query: Any) -> Iterator[BaseRun]:
+        queries.append(query)
+        return (BaseRun.from_dict(r) for r in runs)
+
+    cli = FakeCli(monkeypatch, lambda cmd: runs)
+    jobs = SimpleNamespace(list_runs=list_runs)
+
+    cli_rows = CliDatabricksClient(cli_path="databricks").fetch_job_runs(42, 2)
+    sdk_rows = sdk_client(monkeypatch, jobs=jobs).fetch_job_runs(42, 2)
+
+    assert cli_rows == sdk_rows == [to_run_row(BaseRun.from_dict(r)) for r in runs[:2]]
+    assert [" ".join(cmd[1:]) for cmd in cli.commands] == [
+        "jobs list-runs --job-id 42 --completed-only --limit 2 --output json"
+    ]
+    assert queries == [
+        {"job_id": 42, "completed_only": True, "limit": 2, "expand_tasks": False}
+    ]
 
 
 def test_run_time_of_zero_is_unknown():
@@ -252,6 +312,70 @@ def test_cluster_fields_reach_the_row_on_both_transports(monkeypatch, fields, ex
     assert [_fields(r) for r in cli_rows] == [_fields(mapped)]
     assert [_fields(r) for r in sdk_rows] == [_fields(mapped)]
     assert _fields(mapped) == {**CLUSTER_ROW, **expected}
+
+
+def test_warehouse_row_is_the_same_on_both_transports(monkeypatch):
+    cli_rows = _cli_client(monkeypatch).fetch_warehouses()
+    sdk_rows = _sdk_client(monkeypatch).fetch_warehouses()
+
+    assert cli_rows == sdk_rows
+    assert [_fields(r) for r in sdk_rows] == [
+        {
+            "warehouse_id": "3f1c9a7be2d40586",
+            "name": "reporting",
+            "state": "RUNNING",
+            "size": "Small",
+            "clusters": 1,
+            "min_clusters": 1,
+            "max_clusters": 2,
+            "auto_stop_minutes": 10,
+            "creator": ME,
+            "warehouse_type": "PRO",
+            "serverless": True,
+            "sessions": 3,
+            "health": "DEGRADED",
+            "health_message": "Slow to scale up",
+            "custom_tags": (("env", "dev"), ("team", "data")),
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        (
+            {},
+            {"name": UNNAMED, "state": "UNKNOWN", "clusters": 0, "is_alive": False},
+        ),
+        (
+            {"state": "RUNNING", "auto_stop_mins": 10},
+            {"is_alive": True, "auto_stop_seconds": 600, "idle_level": ""},
+        ),
+        # Auto-stop is off when it is zero or missing.
+        (
+            {"state": "RUNNING", "auto_stop_mins": 0},
+            {"is_alive": True, "auto_stop_seconds": None, "idle_level": "warn"},
+        ),
+        ({"state": "RUNNING"}, {"auto_stop_seconds": None, "idle_level": "warn"}),
+        (
+            {"state": "STOPPED", "auto_stop_mins": 0},
+            {"is_alive": False, "auto_stop_seconds": None, "idle_level": ""},
+        ),
+        ({"state": "STARTING"}, {"is_alive": False, "idle_level": ""}),
+        (
+            {"health": {"status": "DEGRADED", "message": "Slow", "details": "Why"}},
+            {"reason": "Slow"},
+        ),
+        ({"health": {"status": "FAILED", "details": "Why"}}, {"reason": "Why"}),
+        ({"health": {"status": "HEALTHY", "details": "Why"}}, {"reason": ""}),
+        # The listing of the CLI can carry the details without a status.
+        ({"health": {"details": "Why"}}, {"health_message": "Why", "reason": ""}),
+    ],
+)
+def test_warehouse_state_auto_stop_and_health(fields, expected):
+    row = to_warehouse_row(EndpointInfo.from_dict(fields))
+
+    assert {name: getattr(row, name) for name in expected} == expected
 
 
 WORKLOAD_FAILED = "Workload failed, see run output for details"
@@ -433,6 +557,13 @@ def test_event_row_is_the_same_on_both_transports(monkeypatch, wrapped):
                 "state_message": "Workload failed",
                 "termination_message": "Task failed",
             },
+        ),
+        (
+            to_warehouse_row,
+            EndpointInfo.from_dict(
+                {**WAREHOUSE, "name": CLEAR, "creator_name": f"{CLEAR}{ME}"}
+            ),
+            {"name": UNNAMED, "creator": ME},
         ),
         (
             functools.partial(to_event_row, cluster_id="0512-abc"),

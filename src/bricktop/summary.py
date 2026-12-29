@@ -1,8 +1,8 @@
-"""What needs attention in a workspace: running, failed and idle work.
+"""What needs attention in a workspace: running, failed, long and idle work.
 
-One pure function decides what counts as each, for the status command and the
-interface alike. Imports nothing from the widgets or Textual, so code outside
-the interface can use it.
+One pure function decides what failed, idles and is up, once for the status
+command and the interface. Imports nothing from the widgets or Textual, so code
+outside the interface can use it.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from bricktop import links
-from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.services.databricks import ClusterRow, RunRow, WarehouseRow
 from bricktop.services.text import fmt_duration
 
 # How far back a failed run still counts.
@@ -22,17 +22,29 @@ FAILED_WINDOW_MS = 24 * 60 * 60 * 1000
 
 @dataclass(frozen=True)
 class Summary:
-    """The rows of one scope sorted into what is running, failed, idle and up.
+    """The rows of one scope sorted into what is running, failed, long, idle and up.
 
     running: active runs, newest start first. failed: runs that failed inside
-    FAILED_WINDOW_MS, newest end first. idle: clusters whose idle level is
-    alert, longest idle first. up: alive clusters, longest uptime first.
+    FAILED_WINDOW_MS, newest end first. long: runs running far longer than
+    their job usually takes (RunRow.is_long), the most seconds over first;
+    they are in running too. Only a run that carries the usual duration of its
+    job can be long. idle: clusters whose idle level is alert, longest idle
+    first. up: alive clusters, longest uptime first. warehouses: running
+    warehouses, by name. A warehouse reports no idle time, so none is ever
+    among those that need attention.
     """
 
     running: list[RunRow]
     failed: list[RunRow]
+    long: list[RunRow]
     idle: list[ClusterRow]
     up: list[ClusterRow]
+    warehouses: list[WarehouseRow]
+
+    @property
+    def compute_up(self) -> int:
+        """How much compute is up: clusters and warehouses alike."""
+        return len(self.up) + len(self.warehouses)
 
 
 def ended_ms(row: RunRow) -> int | None:
@@ -41,7 +53,11 @@ def ended_ms(row: RunRow) -> int | None:
 
 
 def summarize(
-    clusters: Iterable[ClusterRow], runs: Iterable[RunRow], now_ms: int
+    clusters: Iterable[ClusterRow],
+    runs: Iterable[RunRow],
+    now_ms: int,
+    *,
+    warehouses: Iterable[WarehouseRow] = (),
 ) -> Summary:
     """Sort rows that are already filtered by scope into a Summary."""
     clusters, runs = list(clusters), list(runs)
@@ -61,6 +77,11 @@ def summarize(
         key=lambda r: (ended_ms(r) or 0, r.run_id),
         reverse=True,
     )
+    long = sorted(
+        (r for r in running if r.is_long),
+        key=lambda r: ((r.duration_seconds or 0) - (r.usual_seconds or 0), r.run_id),
+        reverse=True,
+    )
     idle = sorted(
         (c for c in clusters if c.idle_level == "alert"),
         key=lambda c: c.idle_seconds or 0,
@@ -71,14 +92,25 @@ def summarize(
         key=lambda c: c.uptime_seconds or 0,
         reverse=True,
     )
-    return Summary(running=running, failed=failed, idle=idle, up=up)
+    warehouses_up = sorted(
+        (w for w in warehouses if w.is_alive),
+        key=lambda w: (w.name.casefold(), w.warehouse_id),
+    )
+    return Summary(
+        running=running,
+        failed=failed,
+        long=long,
+        idle=idle,
+        up=up,
+        warehouses=warehouses_up,
+    )
 
 
 def one_line(summary: Summary) -> str:
     """The summary as one short line, all four counts always present."""
     return (
         f"{len(summary.running)} running, {len(summary.failed)} failed, "
-        f"{len(summary.idle)} idle, {len(summary.up)} up"
+        f"{len(summary.idle)} idle, {summary.compute_up} up"
     )
 
 
@@ -89,7 +121,7 @@ def _iso(ms: int | None) -> str | None:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def auto_stop(row: ClusterRow) -> str:
+def auto_stop(row: ClusterRow | WarehouseRow) -> str:
     """The auto-stop setting in minutes, as the workspace has it, or "off"."""
     limit = row.auto_stop_seconds
     return "off" if limit is None else f"{limit // 60}m"
@@ -166,6 +198,7 @@ def as_json(
         "failed": len(summary.failed),
         "idle": len(summary.idle),
         "clusters_up": len(summary.up),
+        "warehouses_up": len(summary.warehouses),
         "attention": attention,
         "runs": [_run_entry(r) for r in summary.running],
     }

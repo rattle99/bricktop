@@ -21,15 +21,16 @@ from textual.widgets import DataTable, RichLog
 from bricktop import config as cfg
 from bricktop.app import BricktopApp
 from bricktop.screens.run_detail import RunDetailScreen
-from bricktop.services import databricks as databricks_mod
+from bricktop.services import sdk as sdk_mod
 from bricktop.services.databricks import (
     ClusterEventRow,
     ClusterRow,
-    DatabricksClient,
     RunRow,
+    WarehouseRow,
 )
 from bricktop.services.run_detail import RunDetail
 from bricktop.services.runs import RunsResult
+from bricktop.services.sdk import DatabricksClient
 from bricktop.widgets.table_pane import TablePane
 
 ME = "me@example.com"
@@ -74,6 +75,28 @@ def cluster_row(
     return ClusterRow(cluster_id=cluster_id, name=name, state=state, **values)
 
 
+def warehouse_row(
+    warehouse_id: str = "3f1c9a7be2d40586",
+    name: str = "reporting",
+    state: str = "RUNNING",
+    **fields: Any,
+) -> WarehouseRow:
+    """A Small warehouse of one to two clusters, auto-stop 10m; fields set others."""
+    values: dict[str, Any] = {
+        "size": "Small",
+        "clusters": 1,
+        "min_clusters": 1,
+        "max_clusters": 2,
+        "auto_stop_minutes": 10,
+        "creator": ME,
+        "warehouse_type": "PRO",
+        "serverless": True,
+        "raw": None,
+        **fields,
+    }
+    return WarehouseRow(warehouse_id=warehouse_id, name=name, state=state, **values)
+
+
 def run_row(
     run_id: int = 884213,
     lifecycle_state: str = "RUNNING",
@@ -94,6 +117,7 @@ def run_row(
         "run_page_url": f"{HOST}/#job/42/run/{run_id}",
         "creator": ME,
         "raw": None,
+        "run_type": "JOB_RUN",
         **fields,
     }
     return RunRow(
@@ -166,8 +190,9 @@ class StubClient:
     run, records the window it was given, and then waits while scanning is
     cleared. The list of the active runs is marked as cut off when truncated
     is set. fetch_run answers from finished, or raises what errors holds under
-    its name, and fetch_run_detail from details, noting the id in
-    detail_requests. Every cluster has the events in events.
+    its name, fetch_run_detail from details, noting the id in
+    detail_requests, and fetch_job_runs from job_runs, by job id. Every
+    cluster has the events in events.
     """
 
     def __init__(
@@ -176,15 +201,18 @@ class StubClient:
         runs: list[RunRow] | None = None,
         host: str = HOST,
         me: str = ME,
+        warehouses: list[WarehouseRow] | None = None,
     ) -> None:
         self.host = host
         self.user = me
         self.clusters = sample_clusters() if clusters is None else clusters
         self.runs = sample_runs() if runs is None else runs
+        self.warehouses = [] if warehouses is None else warehouses
         self.truncated = False
         self.events: list[ClusterEventRow] = []
         self.finished: dict[int, RunRow] = {}
         self.details: dict[int, RunDetail] = {}
+        self.job_runs: dict[int, list[RunRow]] = {}
         self.errors: dict[str, Exception] = {}
         self.calls: list[str] = []
         self.windows: list[int] = []
@@ -211,6 +239,10 @@ class StubClient:
         self._answer("fetch_all_purpose_clusters")
         return list(self.clusters)
 
+    def fetch_warehouses(self) -> list[WarehouseRow]:
+        self._answer("fetch_warehouses")
+        return list(self.warehouses)
+
     def fetch_active_runs(self) -> RunsResult:
         self._answer("fetch_active_runs")
         return RunsResult([r for r in self.runs if r.is_active], self.truncated)
@@ -232,6 +264,10 @@ class StubClient:
         self._answer("fetch_run_detail")
         return self.details.get(run_id)
 
+    def fetch_job_runs(self, job_id: int, limit: int) -> list[RunRow]:
+        self._answer("fetch_job_runs")
+        return self.job_runs.get(job_id, [])[:limit]
+
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20
     ) -> list[ClusterEventRow]:
@@ -252,7 +288,8 @@ def make_app(
     """The app over client, or over what client builds when it is a factory.
 
     The refresh interval is a minute, which keeps the refresh tick out of a test.
-    clock is what the app ages its scan of the run window by.
+    clock is what the app ages all it holds by: the scan of the run window, the
+    events of the clusters and the usual durations of the jobs.
     """
     client = StubClient() if client is None else client
     factory = client if callable(client) else (lambda **_: client)
@@ -371,8 +408,8 @@ def sdk_client(monkeypatch, **workspace: Any) -> DatabricksClient:
     Nothing can leave it: asking for a part it lacks fails the test.
     """
     workspace.setdefault("config", SimpleNamespace(host=HOST, workspace_id=None))
-    monkeypatch.setattr(databricks_mod, "Config", lambda **kwargs: kwargs)
+    monkeypatch.setattr(sdk_mod, "Config", lambda **kwargs: kwargs)
     monkeypatch.setattr(
-        databricks_mod, "WorkspaceClient", lambda config: SimpleNamespace(**workspace)
+        sdk_mod, "WorkspaceClient", lambda config: SimpleNamespace(**workspace)
     )
     return DatabricksClient()

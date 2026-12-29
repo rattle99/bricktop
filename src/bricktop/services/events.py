@@ -1,4 +1,4 @@
-"""Events read for the Clusters panel, held to show again without a request.
+"""Events read for the Compute panel, held to show again without a request.
 
 Imports nothing from the widgets or Textual.
 """

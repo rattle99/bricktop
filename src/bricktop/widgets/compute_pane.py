@@ -1,4 +1,4 @@
-"""Clusters tab: table of all-purpose clusters with a detail rail."""
+"""Compute tab: all-purpose clusters and SQL warehouses, a table with a detail rail."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from bricktop.services.databricks import (
     TERMINATED_CLUSTER_STATES,
     ClusterEventRow,
     ClusterRow,
+    WarehouseRow,
 )
 from bricktop.summary import auto_stop
 from bricktop.widgets.formatting import (
@@ -19,7 +20,9 @@ from bricktop.widgets.formatting import (
     cell,
     esc,
     fmt_ago,
+    fmt_count,
     fmt_duration,
+    fmt_size,
     fmt_started,
     fmt_workers,
     idle_cell,
@@ -34,6 +37,12 @@ RECENT_EVENTS = 5
 
 # The events of a cluster as the panel knows them: read, or the state of the read.
 Events = Sequence[ClusterEventRow] | Literal["reading", "failed"]
+
+Compute = ClusterRow | WarehouseRow
+
+# Before the id in the key of a warehouse: no cluster id has a colon, so the
+# key of a warehouse is never that of a cluster.
+WAREHOUSE_KEY = "warehouse:"
 
 
 def _reason_lines(row: ClusterRow) -> list[str]:
@@ -51,8 +60,8 @@ def _reason_lines(row: ClusterRow) -> list[str]:
     return []
 
 
-def _tag_lines(row: ClusterRow) -> list[str]:
-    """The detail line with the custom tags of the cluster; none without tags."""
+def _tag_lines(row: Compute) -> list[str]:
+    """The detail line with the custom tags of the row; none without tags."""
     if not row.custom_tags:
         return []
     return ["tags: " + ", ".join(f"{esc(k)}={esc(v)}" for k, v in row.custom_tags)]
@@ -88,14 +97,34 @@ def _idle_lines(row: ClusterRow) -> list[str]:
     return [idle, f"auto-stop: {auto_stop(row)}"]
 
 
-class ClustersPane(TablePane[ClusterRow]):
-    COLUMNS = ("Name", "State", "Workers", "Uptime", "Idle", "Creator")
-    css_class = "clusters-pane"
-    table_id = "clusters-table"
-    detail_id = "clusters-detail"
-    detail_content_id = "cluster-detail-content"
-    empty_label = "Select a cluster"
-    rows_label = "clusters"
+def _warehouse_lines(row: WarehouseRow) -> list[str]:
+    """The detail panel of a warehouse, line by line."""
+    serverless = "serverless" if row.serverless else "not serverless"
+    kind = ", ".join(part for part in (row.warehouse_type, serverless) if part)
+    return [
+        f"[b]{esc(row.name)}[/b]",
+        f"id: [b]{esc(row.warehouse_id)}[/b]",
+        f"type: {esc(kind)}",
+        f"state: {esc(row.state)}",
+        *([f"why: {esc(row.reason)}"] if row.reason else []),
+        f"size: {esc(row.size)}",
+        f"clusters: {fmt_count(row.clusters, row.min_clusters, row.max_clusters)}",
+        *([] if row.sessions is None else [f"sessions: {row.sessions}"]),
+        f"auto-stop: {auto_stop(row)}",
+        f"creator: {esc(row.creator)}",
+        *_tag_lines(row),
+    ]
+
+
+class ComputePane(TablePane[Compute]):
+    COLUMNS = ("Type", "Name", "State", "Size", "Uptime", "Idle")
+    css_class = "compute-pane"
+    table_id = "compute-table"
+    detail_id = "compute-detail"
+    detail_content_id = "compute-detail-content"
+    empty_label = "Select a cluster or a warehouse"
+    rows_label = "clusters and warehouses"
+    none_text = "No clusters or warehouses"
 
     class ClusterSelected(Message):
         """Another cluster, or none, is under the cursor now.
@@ -118,40 +147,55 @@ class ClustersPane(TablePane[ClusterRow]):
         if self.is_mounted:
             self._refresh_selected_detail()
 
+    def selected_cluster(self) -> ClusterRow | None:
+        """Return the cluster under the cursor; None on a warehouse or no row."""
+        row = self.selected_row()
+        return row if isinstance(row, ClusterRow) else None
+
     def _refresh_selected_detail(self) -> None:
         super()._refresh_selected_detail()
-        row = self.selected_row()
+        row = self.selected_cluster()
         key = row.cluster_id if row is not None else None
         if key != self._told:
             self._told = key
             self.post_message(self.ClusterSelected())
 
-    def row_key(self, row: ClusterRow) -> str:
+    def columns(self) -> tuple[str, ...]:
+        # Only a roomy table has the width for the creator; the panel has it.
+        return (*self.COLUMNS, "Creator") if self.roomy else self.COLUMNS
+
+    def row_key(self, row: Compute) -> str:
+        if isinstance(row, WarehouseRow):
+            return f"{WAREHOUSE_KEY}{row.warehouse_id}"
         return row.cluster_id
 
-    def sort_key(self, row: ClusterRow) -> tuple[bool, str, str]:
-        return (not row.is_alive, row.name.casefold(), row.cluster_id)
+    def sort_key(self, row: Compute) -> tuple[bool, str, str]:
+        return (not row.is_alive, row.name.casefold(), self.row_key(row))
 
-    def cells(self, row: ClusterRow) -> tuple:
+    def cells(self, row: Compute) -> tuple:
         # Only a roomy table has the width for the reason; the panel has it.
         reason = row.reason if self.roomy else ""
-        return (
+        shown = (
+            row.kind,
             cell(row.name),
             state_cell(row.state, STATE_STYLE.get(row.state, ""), reason),
-            fmt_workers(row),
+            cell(fmt_size(row)),
             fmt_duration(row.uptime_seconds),
             idle_cell(row),
-            cell(short_user(row.creator)),
         )
+        return (*shown, cell(short_user(row.creator))) if self.roomy else shown
 
-    def search_text(self, row: ClusterRow) -> str:
+    def search_text(self, row: Compute) -> str:
         # The state with its reason and the whole creator come from the row,
         # so the filter finds the same rows whatever the cells have room for.
+        # The key holds the id.
         shown = super().search_text(row)
         state = f"{row.state} {row.reason}"
-        return f"{shown} {state} {row.creator} {row.cluster_id}"
+        return f"{shown} {state} {row.creator} {self.row_key(row)}"
 
-    def render_detail(self, row: ClusterRow) -> str:
+    def render_detail(self, row: Compute) -> str:
+        if isinstance(row, WarehouseRow):
+            return "\n".join(_warehouse_lines(row))
         return "\n".join(
             [
                 f"[b]{esc(row.name)}[/b]",

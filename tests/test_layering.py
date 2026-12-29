@@ -17,6 +17,7 @@ PURE_MODULES = (
     "bricktop.notify_command",
     "bricktop.status",
     "bricktop.services.events",
+    "bricktop.services.durations",
 )
 
 # Imports the modules it is given in turn, and prints the first one after

@@ -13,7 +13,12 @@ import time
 from collections.abc import Callable, Iterator
 from typing import NamedTuple
 
-from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
+from bricktop.services.databricks import (
+    ClusterEventRow,
+    ClusterRow,
+    RunRow,
+    WarehouseRow,
+)
 from bricktop.services.run_detail import HISTORY_RUNS, RunDetail, TaskRow
 from bricktop.services.runs import RunsResult
 
@@ -145,9 +150,17 @@ def _ran(setup: int, end: int | None = None, outcome: str = "SUCCESS") -> Steps:
 
 
 HISTORY = (
+    # The rebuild of each day before took about 45 minutes, so the one that
+    # has run for six hours now is far longer than usual.
+    _Run(-150 * HOUR, "customer-360-rebuild", _ran(180, 41 * MINUTE)),
+    _Run(-126 * HOUR, "customer-360-rebuild", _ran(170, 46 * MINUTE)),
+    _Run(-102 * HOUR, "customer-360-rebuild", _ran(185, 43 * MINUTE)),
+    _Run(-78 * HOUR, "customer-360-rebuild", _ran(175, 48 * MINUTE)),
+    _Run(-54 * HOUR, "customer-360-rebuild", _ran(180, 42 * MINUTE)),
     _Run(-47 * HOUR, "nightly-orders-etl", _ran(90, 38 * MINUTE)),
     _Run(-40 * HOUR, "clickstream-ingest", _ran(150)),
     _Run(-31 * HOUR, "inventory-snapshot", _ran(60, 2 * HOUR, "TIMEDOUT")),
+    _Run(-30 * HOUR, "customer-360-rebuild", _ran(190, 45 * MINUTE)),
     _Run(-23 * HOUR, "nightly-orders-etl", _ran(85, 12 * MINUTE, "FAILED")),
     _Run(-20 * HOUR, "churn-model-train", _ran(240, 72 * MINUTE)),
     _Run(-9 * HOUR, "marketing-attribution", _ran(70, 25 * MINUTE)),
@@ -256,6 +269,55 @@ CLUSTERS = (
 )
 
 
+# The warehouses stay as they are, whatever the clock says.
+WAREHOUSES = (
+    WarehouseRow(
+        warehouse_id="3f1c9a7be2d40586",
+        name="orders-reporting",
+        state="RUNNING",
+        size="Small",
+        clusters=1,
+        min_clusters=1,
+        max_clusters=2,
+        auto_stop_minutes=10,
+        creator=ME,
+        warehouse_type="PRO",
+        serverless=True,
+        raw=None,
+        sessions=3,
+        custom_tags=(("team", "orders"),),
+    ),
+    WarehouseRow(
+        warehouse_id="8b20d6f4c1e97a35",
+        name="data-quality-checks",
+        state="STOPPED",
+        size="X-Small",
+        clusters=0,
+        min_clusters=1,
+        max_clusters=1,
+        auto_stop_minutes=15,
+        creator=ME,
+        warehouse_type="PRO",
+        serverless=False,
+        raw=None,
+    ),
+    WarehouseRow(
+        warehouse_id="c57e08a3d9b6124f",
+        name="marketing-dashboards",
+        state="RUNNING",
+        size="Medium",
+        clusters=1,
+        min_clusters=1,
+        max_clusters=1,
+        auto_stop_minutes=0,
+        creator=ANALYST,
+        warehouse_type="CLASSIC",
+        serverless=False,
+        raw=None,
+    ),
+)
+
+
 def _ms(seconds: float) -> int:
     return int(seconds * 1000)
 
@@ -299,6 +361,7 @@ def _run_row(run_id: int, began: float, run: _Run, now: float) -> RunRow:
         state_message=message,
         queue_reason=QUEUE_REASON if state == "QUEUED" else "",
         termination_code=code,
+        run_type="JOB_RUN",
     )
 
 
@@ -393,6 +456,9 @@ class DemoClient:
         now = self._clock()
         return [_cluster_row(c, self._start, now) for c in CLUSTERS]
 
+    def fetch_warehouses(self) -> list[WarehouseRow]:
+        return list(WAREHOUSES)
+
     def fetch_active_runs(self) -> RunsResult:
         return RunsResult([r for r in self._runs(self._clock()) if r.is_active])
 
@@ -424,6 +490,16 @@ class DemoClient:
             parameters=list(PARAMETERS),
             history=[_run_row(*s, now) for s in of_job[:HISTORY_RUNS]],
         )
+
+    def fetch_job_runs(self, job_id: int, limit: int) -> list[RunRow]:
+        now = self._clock()
+        of_job = sorted(
+            (s for s in self._scripted(now) if JOBS[s[2].job][0] == job_id),
+            key=lambda s: s[1],
+            reverse=True,
+        )
+        rows = (_run_row(*s, now) for s in of_job)
+        return [r for r in rows if not r.is_active][:limit]
 
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20

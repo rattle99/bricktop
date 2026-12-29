@@ -6,6 +6,7 @@ Imports nothing from the widgets or Textual.
 from __future__ import annotations
 
 import dataclasses
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -13,16 +14,23 @@ from dataclasses import dataclass
 from typing import Any, TypeVar
 
 from bricktop.scope import Scope
+from bricktop.services.databricks import WarehouseRow
 from bricktop.services.protocol import Client
 from bricktop.services.runs import combine_runs
-from bricktop.services.text import printable
+from bricktop.services.text import printable, short_error
 from bricktop.summary import Summary, summarize
+
+log = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
 # How long `status` waits for the workspace. A status bar would rather show a
 # placeholder than hang.
 STATUS_TIMEOUT_SECONDS = 10
+
+# The part of it the warehouses may take. The answer does without them, so a
+# call that hangs or is retried must leave the runs time to come.
+WAREHOUSES_TIMEOUT_SECONDS = 3
 
 # One line in a status bar or a script's log, never a traceback.
 _MAX_REASON = 200
@@ -58,6 +66,19 @@ class StatusAnswer:
     now_ms: int
 
 
+def _warehouses(client: Client) -> list[WarehouseRow]:
+    """The warehouses of the workspace; none, and a line in the log, on a failure.
+
+    A workspace or a user that may not list them still gets the rest answered,
+    and so does one whose list does not come in time.
+    """
+    try:
+        return in_time(client.fetch_warehouses, WAREHOUSES_TIMEOUT_SECONDS)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("warehouse fetch failed: %s", short_error(exc))
+        return []
+
+
 def status_answer(
     factory: Callable[[], Client], scope: Scope, window_ms: int, host: str
 ) -> StatusAnswer:
@@ -69,6 +90,7 @@ def status_answer(
     try:
         me = client.me()
         clusters = client.fetch_all_purpose_clusters()
+        warehouses = _warehouses(client)
         # The window first: combine_runs needs the active runs to be the
         # later of the two.
         window = client.fetch_recent_runs(window_ms)
@@ -78,9 +100,10 @@ def status_answer(
     scope = dataclasses.replace(scope, me=me)
     now_ms = int(time.time() * 1000)
     summary = summarize(
-        [c for c in clusters if scope.matches_cluster(c)],
+        [c for c in clusters if scope.matches_compute(c)],
         [r for r in runs.rows if scope.matches_run(r)],
         now_ms,
+        warehouses=[w for w in warehouses if scope.matches_compute(w)],
     )
     return StatusAnswer(summary, client.host or host, me, runs.truncated, now_ms)
 

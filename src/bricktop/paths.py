@@ -9,8 +9,12 @@ defaults regardless of platform.
 
 from __future__ import annotations
 
+import logging
 import os
+import stat
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 APP = "bricktop"
 
@@ -32,6 +36,32 @@ CONFIG_FILE: Path = CONFIG_DIR / "config.toml"
 LOG_FILE: Path = STATE_DIR / "bricktop.log"
 
 
+def make_private(path: Path) -> None:
+    """Remove the group and other permission bits of `path`, if it exists.
+
+    A path that cannot be changed is only logged: bricktop works without it.
+    """
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+        if mode & 0o077:
+            os.chmod(path, mode & ~0o077)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        log.warning("cannot make %s private: %s", path, exc)
+
+
+def ensure_dir(path: Path) -> None:
+    """Create `path`, private to its owner, if it is not there yet.
+
+    One that is there keeps its mode, which is for make_private to change: the
+    log needs its directory before it can say that such a change failed.
+    """
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+
 def ensure_dirs() -> None:
+    """Create bricktop's own directories, private to their owner."""
     for d in (CONFIG_DIR, CACHE_DIR, STATE_DIR):
-        d.mkdir(parents=True, exist_ok=True)
+        ensure_dir(d)
+        make_private(d)

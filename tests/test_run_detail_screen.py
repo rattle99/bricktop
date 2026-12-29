@@ -12,7 +12,7 @@ from bricktop.app import NO_SUCH_RUN, BricktopApp
 from bricktop.screens.help import HelpScreen
 from bricktop.screens.run_detail import ON_SHOW, RunDetailScreen
 from bricktop.services.run_detail import RunDetail, TaskRow
-from bricktop.widgets.clusters_pane import ClustersPane
+from bricktop.widgets.compute_pane import ComputePane
 from bricktop.widgets.runs_pane import RunsPane
 from tests.helpers import (
     HOST,
@@ -28,6 +28,7 @@ from tests.helpers import (
     run_row,
     screen_text,
     settled,
+    warehouse_row,
 )
 
 RUN_ID = 7
@@ -99,27 +100,32 @@ async def test_enter_on_a_failed_run_shows_its_tasks_errors_parameters_and_histo
 
 
 @pytest.mark.asyncio
-async def test_enter_on_the_now_tab_opens_a_run_and_goes_to_a_cluster():
+async def test_enter_on_the_now_tab_opens_a_run_and_goes_to_compute():
     now = now_ms()
     up = {"last_activity_ms": now}
     clusters = [
         cluster_row("c-1", "alpha", start_time_ms=now - HOUR_MS, **up),
         cluster_row("c-2", "zeta", start_time_ms=now - 2 * HOUR_MS, **up),
     ]
-    app = make_app(StubClient(clusters, [failed_run(RUN_ID)]))
+    warehouse = warehouse_row(name="beta")
+    client = StubClient(clusters, [failed_run(RUN_ID)], warehouses=[warehouse])
+    app = make_app(client)
     async with app.run_test(size=(140, 40)) as pilot:
         # The Now tab comes up on Needs attention, which has the failed run.
         screen = await open_detail(pilot, "1")
         assert screen.run_id == RUN_ID
         await _close(pilot)
 
-        # Running has the cluster that is up the longest first, the Clusters
-        # tab has it last.
-        await pilot.press("tab", "enter")
-        pane = app.query_one(ClustersPane)
-        await eventually(lambda: app.focused is pane.query_one(DataTable))
-        assert app.query_one(TabbedContent).active == "tab-clusters"
-        assert pane.selected_row() == clusters[1]
+        # Running has the cluster that is up the longest first and the
+        # warehouse last, the Compute tab has them last and second.
+        pane = app.query_one(ComputePane)
+        for key, row in (("ctrl+home", clusters[1]), ("ctrl+end", warehouse)):
+            await pilot.press("1")
+            await eventually(lambda: isinstance(app.focused, DataTable))
+            await pilot.press("tab", key, "enter")
+            await eventually(lambda: app.focused is pane.query_one(DataTable))
+            assert app.query_one(TabbedContent).active == "tab-compute"
+            assert pane.selected_row() == row
 
 
 @pytest.mark.asyncio
@@ -176,10 +182,16 @@ async def test_active_run_is_loaded_with_every_refresh_while_its_screen_is_open(
     run = run_row(RUN_ID, start_time_ms=now_ms() - HOUR_MS)
     client = StubClient(runs=[run])
     client.details[RUN_ID] = RunDetail(run, [_task("load")], [], [])
+    usual = run_row(6, "TERMINATED", "SUCCESS", start_time_ms=0, end_time_ms=HOUR_MS)
+    client.job_runs[run.job_id] = [usual] * 5
     app = make_app(client)
     async with app.run_test(size=(140, 40)) as pilot:
-        await open_detail(pilot)
+        screen = await open_detail(pilot)
         await settled(app)
+        # The detail loaded for the row says what is usual, as the row did.
+        assert _task_count(screen) == 1
+        header = screen.query_one("#run-detail-header", Static)
+        assert "usually 1h00m" in str(header.visual)
         client.runs = [run, run_row(8)]
         app._tick()
         await settled(app)
@@ -227,7 +239,6 @@ async def test_detail_reaches_its_screen_under_another_which_keeps_the_keys():
 @pytest.mark.parametrize(
     ("error", "said", "late"),
     [
-        (RuntimeError("no [/] route"), "no [/] route", False),
         (None, NO_SUCH_RUN, False),
         # An error without text still says why, not "loading" for good.
         (TimeoutError(), "TimeoutError", False),

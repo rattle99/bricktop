@@ -1,4 +1,4 @@
-"""Tests for the events the Clusters panel holds: when to read, what is kept."""
+"""Tests for the events the Compute panel holds: when to read, what is kept."""
 
 from __future__ import annotations
 

@@ -1,10 +1,10 @@
-"""The page of a cluster or a run in the workspace web UI, as a URL to open."""
+"""The page of a cluster, a warehouse or a run in the workspace web UI, as a URL."""
 
 from __future__ import annotations
 
 from urllib.parse import quote, urlsplit
 
-from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.services.databricks import ClusterRow, RunRow, WarehouseRow
 
 WEB_SCHEMES = frozenset({"http", "https"})
 
@@ -32,8 +32,8 @@ def run_url(row: RunRow) -> str | None:
     return _web_url(row.run_page_url)
 
 
-def cluster_url(row: ClusterRow, host: str) -> str | None:
-    """The page of the cluster in the workspace at host; None without a host."""
+def _host_page(host: str, path: str, page_id: str) -> str | None:
+    """The page under path named by page_id in the workspace at host, or None."""
     if not host:
         return None
     try:
@@ -44,5 +44,25 @@ def cluster_url(row: ClusterRow, host: str) -> str | None:
         # The SDK takes a host without a scheme to be an https one.
         host = f"https://{host}"
     # Quoted, so that an id cannot name anything beyond its own path segment.
-    cluster_id = quote(row.cluster_id, safe="")
-    return _web_url(f"{host.rstrip('/')}/compute/clusters/{cluster_id}")
+    return _web_url(f"{host.rstrip('/')}/{path}/{quote(page_id, safe='')}")
+
+
+def cluster_url(row: ClusterRow, host: str) -> str | None:
+    """The page of the cluster in the workspace at host; None without a host."""
+    return _host_page(host, "compute/clusters", row.cluster_id)
+
+
+def warehouse_url(row: WarehouseRow, host: str) -> str | None:
+    """The page of the warehouse in the workspace at host; None without a host."""
+    return _host_page(host, "sql/warehouses", row.warehouse_id)
+
+
+def page_of(
+    row: ClusterRow | WarehouseRow | RunRow, host: str
+) -> tuple[str, str | None]:
+    """How a message names the row, and the URL of its page or None."""
+    if isinstance(row, ClusterRow):
+        return f"{row.kind} {row.cluster_id}", cluster_url(row, host)
+    if isinstance(row, WarehouseRow):
+        return f"{row.kind} {row.warehouse_id}", warehouse_url(row, host)
+    return f"{row.kind} {row.run_id}", run_url(row)

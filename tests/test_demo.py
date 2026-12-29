@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import dataclasses
 import time
 
 import pytest
 
 from bricktop.scope import SCOPES, Scope
 from bricktop.services.databricks import ClusterRow, RunRow
-from bricktop.services.demo import TAG_PREFIX, TAG_USER, DemoClient
+from bricktop.services.demo import ANALYST, ME, TAG_PREFIX, TAG_USER, DemoClient
+from bricktop.services.durations import HISTORY_READ_RUNS, usual_seconds
 from bricktop.summary import summarize
 from tests.helpers import DAY_MS, HOUR_MS, FakeClock
 
@@ -131,7 +133,39 @@ def test_detail_of_an_active_run_has_a_running_task_between_done_and_waiting():
     assert client.fetch_run_detail(0) is None
 
 
-def test_each_scope_shows_runs_and_clusters_of_its_own(monkeypatch):
+def test_job_runs_are_the_completed_runs_of_that_job_newest_first():
+    # In the fourth round, while its run of the job is still going.
+    client = _client_at(3 * 120 + 30)
+    job_id = _named(client, "churn-model-train").job_id
+
+    runs = client.fetch_job_runs(job_id, 25)
+
+    assert {(r.job_id, r.is_active) for r in runs} == {(job_id, False)}
+    # The run of the history, then those of the three rounds before.
+    starts = [r.start_time_ms for r in runs]
+    assert starts == sorted(starts, reverse=True) and len(set(starts)) == 4
+    assert client.fetch_job_runs(job_id, 2) == runs[:2]
+
+
+def test_only_the_rebuild_that_has_run_for_hours_is_long(monkeypatch):
+    # Some rounds in, so that the jobs of the script have runs to go by.
+    seconds = 5 * 120 + 15
+    client = _client_at(seconds)
+    monkeypatch.setattr(time, "time", lambda: T0 + seconds)
+
+    # Each active run with what its job usually takes, as the app shows it.
+    runs = []
+    for run in client.fetch_active_runs().rows:
+        history = client.fetch_job_runs(run.job_id, HISTORY_READ_RUNS)
+        runs.append(dataclasses.replace(run, usual_seconds=usual_seconds(history)))
+    long = summarize([], runs, int((T0 + seconds) * 1000)).long
+
+    # Other jobs have a usual duration too, and no run of theirs is far over it.
+    assert sum(r.usual_seconds is not None for r in runs) > 1
+    assert [r.run_name for r in long] == ["customer-360-rebuild"]
+
+
+def test_each_scope_shows_runs_and_compute_of_its_own(monkeypatch):
     client = _client_at(30)
     runs = client.fetch_recent_runs(WEEK_MS).rows
     clusters = client.fetch_all_purpose_clusters()
@@ -141,7 +175,7 @@ def test_each_scope_shows_runs_and_clusters_of_its_own(monkeypatch):
         scope = Scope(name, client.me(), TAG_PREFIX, TAG_USER)
         run_ids = frozenset(r.run_id for r in runs if scope.matches_run(r))
         cluster_ids = frozenset(
-            c.cluster_id for c in clusters if scope.matches_cluster(c)
+            c.cluster_id for c in clusters if scope.matches_compute(c)
         )
         assert run_ids and cluster_ids, name
         run_sets.add(run_ids)
@@ -152,11 +186,18 @@ def test_each_scope_shows_runs_and_clusters_of_its_own(monkeypatch):
     # read their idle time off the clock, so it stands where the client's does.
     monkeypatch.setattr(time, "time", lambda: T0 + 30)
     mine = Scope("mine", client.me(), TAG_PREFIX, TAG_USER)
-    shown = [c for c in clusters if mine.matches_cluster(c)]
+    shown = [c for c in clusters if mine.matches_compute(c)]
     idle = summarize(shown, [], int((T0 + 30) * 1000)).idle
     assert [c.name for c in idle] == ["analytics-adhoc"]
     # And the detail panel has tags to show.
-    assert any(c.custom_tags for c in clusters if mine.matches_cluster(c))
+    assert any(c.custom_tags for c in clusters if mine.matches_compute(c))
+    # Of the warehouses, only the one of someone else never stops itself.
+    warehouses = client.fetch_warehouses()
+    assert [(w.creator, w.state, w.auto_stop_seconds) for w in warehouses] == [
+        (ME, "RUNNING", 600),
+        (ME, "STOPPED", 900),
+        (ANALYST, "RUNNING", None),
+    ]
 
 
 def test_runs_stay_bounded_and_their_ids_unique():
