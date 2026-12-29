@@ -75,6 +75,28 @@ def cluster_row(
     return ClusterRow(cluster_id=cluster_id, name=name, state=state, **values)
 
 
+def warehouse_row(
+    warehouse_id: str = "3f1c9a7be2d40586",
+    name: str = "reporting",
+    state: str = "RUNNING",
+    **fields: Any,
+) -> WarehouseRow:
+    """A Small warehouse of one to two clusters, auto-stop 10m; fields set others."""
+    values: dict[str, Any] = {
+        "size": "Small",
+        "clusters": 1,
+        "min_clusters": 1,
+        "max_clusters": 2,
+        "auto_stop_minutes": 10,
+        "creator": ME,
+        "warehouse_type": "PRO",
+        "serverless": True,
+        "raw": None,
+        **fields,
+    }
+    return WarehouseRow(warehouse_id=warehouse_id, name=name, state=state, **values)
+
+
 def run_row(
     run_id: int = 884213,
     lifecycle_state: str = "RUNNING",

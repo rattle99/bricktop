@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from bricktop import links
-from bricktop.services.databricks import ClusterRow, RunRow
+from bricktop.services.databricks import ClusterRow, RunRow, WarehouseRow
 from bricktop.services.text import fmt_duration
 
 # How far back a failed run still counts.
@@ -89,7 +89,7 @@ def _iso(ms: int | None) -> str | None:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def auto_stop(row: ClusterRow) -> str:
+def auto_stop(row: ClusterRow | WarehouseRow) -> str:
     """The auto-stop setting in minutes, as the workspace has it, or "off"."""
     limit = row.auto_stop_seconds
     return "off" if limit is None else f"{limit // 60}m"

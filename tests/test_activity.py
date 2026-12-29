@@ -17,9 +17,11 @@ from bricktop.activity import (
     entity_labels,
     run_activity,
     run_labels,
+    warehouse_activity,
+    warehouse_labels,
 )
 from bricktop.widgets.activity_pane import ActivityPane, _entity_color
-from tests.helpers import FIXED_MS, cluster_row, run_row
+from tests.helpers import FIXED_MS, cluster_row, run_row, warehouse_row
 
 Row = tuple[str, str]
 
@@ -200,6 +202,11 @@ def test_entity_labels(rows: list[Row], labels: dict[str, str]):
                 "884301": "run 884301",
             },
         ),
+        (
+            warehouse_labels,
+            [warehouse_row("3f1c9a7be2d40586", "bi"), warehouse_row("8b20d6f4", "")],
+            {"3f1c9a7be2d40586": "bi", "8b20d6f4": "warehouse 8b20d6f4"},
+        ),
     ],
 )
 def test_cluster_and_run_labels_go_by_id_and_name(labels, rows, expected):
@@ -210,6 +217,8 @@ CLUSTER_ON_THE_WAY = ("PENDING", "RUNNING", "RESTARTING")
 CLUSTER_OTHER = (
     "TERMINATED", "TERMINATING", "RESIZING", "ERROR", "UNKNOWN", "QUEUED", ""
 )
+WAREHOUSE_ON_THE_WAY = ("STARTING", "RUNNING", "STOPPING")
+WAREHOUSE_OTHER = ("STOPPED", "DELETING", "DELETED", "")
 RUN_ON_THE_WAY = ("PENDING", "RUNNING", "QUEUED")
 RUN_OTHER = (
     "TERMINATED", "TERMINATING", "SKIPPED", "INTERNAL_ERROR", "BLOCKED",
@@ -222,23 +231,27 @@ RUN_OTHER = (
     [
         # Seen first in a state on the way to another: worth a line.
         *(("CLUSTER", None, s, f"first seen as {s}") for s in CLUSTER_ON_THE_WAY),
+        *(("WAREHOUSE", None, s, f"first seen as {s}") for s in WAREHOUSE_ON_THE_WAY),
         *(("RUN", None, s, f"first seen as {s}") for s in RUN_ON_THE_WAY),
         # Seen first in any other state: no line.
         *(("CLUSTER", None, s, None) for s in CLUSTER_OTHER),
+        *(("WAREHOUSE", None, s, None) for s in WAREHOUSE_OTHER),
         *(("RUN", None, s, None) for s in RUN_OTHER),
         ("CLUSTER", "PENDING", "RUNNING", "PENDING -> RUNNING"),
         ("CLUSTER", "RUNNING", "TERMINATING", "RUNNING -> TERMINATING"),
         ("CLUSTER", "TERMINATING", "TERMINATED", "TERMINATING -> TERMINATED"),
+        ("WAREHOUSE", "STOPPED", "STARTING", "STOPPED -> STARTING"),
         ("RUN", "QUEUED", "RUNNING", "QUEUED -> RUNNING"),
         ("RUN", "RUNNING", "TERMINATING", "RUNNING -> TERMINATING"),
         ("RUN", "TERMINATING", "TERMINATED", "TERMINATING -> TERMINATED"),
     ],
 )
 def test_activity_of_a_transition(kind, prev, new, summary):
-    if kind == "CLUSTER":
-        key, activity, row = "0512-abc", cluster_activity, cluster_row(state=new)
-    else:
-        key, activity, row = "884213", run_activity, run_row(884213, new)
+    key, activity, row = {
+        "CLUSTER": ("0512-abc", cluster_activity, cluster_row(state=new)),
+        "WAREHOUSE": ("3f1c9a7be2d40586", warehouse_activity, warehouse_row(state=new)),
+        "RUN": ("884213", run_activity, run_row(884213, new)),
+    }[kind]
     transition = Transition(key=key, prev=prev, new=new, row=row)
     # The line carries the label it is given; the key stays the id.
     expected = ActivityEvent(FIXED_MS, key, "a label", kind, summary)

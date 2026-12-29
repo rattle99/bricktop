@@ -15,10 +15,10 @@ HELP_BODY = """[b]bricktop[/b]  keyboard
   [b]r[/b]           Force refresh now / retry a failed setup
   [b]Enter[/b]       Show the detail of the selected run, or
               a Now tab cluster on the Compute tab
-  [b]o[/b]           Open selected cluster or run in browser
-  [b]y[/b]           Copy link to selected cluster or run
+  [b]o[/b]           Open selected cluster, warehouse or run
+  [b]y[/b]           Copy link to cluster, warehouse or run
   [b]w[/b]           Watch the selected run until it ends
-  [b]/[/b]           Filter clusters or runs; Esc clears
+  [b]/[/b]           Filter Compute or Runs rows; Esc clears
   [b]m[/b]           Cycle scope: mine / tagged / everyone
   [b]t[/b]           Cycle theme
   [b]1..4[/b]        Jump to Now / Compute / Runs / Activity

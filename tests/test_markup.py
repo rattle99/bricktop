@@ -125,9 +125,10 @@ async def test_workspace_text_shows_literally_in_the_app():
     failed = failed_run(FAILED_ID, run_name=FAILED_NAME, termination_message=WHY)
     client = StubClient([_cluster()], [_run(), failed], host=host, me=USER_NAME)
     client.events = [ClusterEventRow(FIXED_MS, "EDITED", f"by {USER_NAME}", "")]
-    # The rows have several creators, hence the scope.
+    # The rows have several creators, hence the scope; and the Compute table
+    # has a column of creators only when it is roomy, hence the width.
     app = make_app(client, host=host, scope="everyone")
-    async with app.run_test(size=(140, 40)) as pilot:
+    async with app.run_test(size=(200, 40)) as pilot:
         await settled(app)
         await pilot.pause()
         left = str(app.query_one("#header-left", Static).visual)

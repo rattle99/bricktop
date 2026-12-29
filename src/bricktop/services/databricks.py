@@ -209,6 +209,16 @@ class WarehouseRow:
         return self.state in ALIVE_WAREHOUSE_STATES
 
     @property
+    def uptime_seconds(self) -> int | None:
+        """Always None: the API reports no start time of a warehouse."""
+        return None
+
+    @property
+    def idle_seconds(self) -> int | None:
+        """Always None: the API reports no activity time of a warehouse."""
+        return None
+
+    @property
     def auto_stop_seconds(self) -> int | None:
         """The idle time after which the warehouse stops itself; None for never."""
         minutes = self.auto_stop_minutes or 0

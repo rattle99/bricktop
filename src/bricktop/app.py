@@ -29,6 +29,8 @@ from bricktop.activity import (
     cluster_labels,
     run_activity,
     run_labels,
+    warehouse_activity,
+    warehouse_labels,
 )
 from bricktop.notices import MAX_WATCHED, Notice, NoticeTracker
 from bricktop.notify_command import run_command, split_command
@@ -36,7 +38,12 @@ from bricktop.scope import Scope, next_scope
 from bricktop.screens.help import HelpScreen
 from bricktop.screens.run_detail import RunDetailScreen
 from bricktop.services.cli import is_cli_available
-from bricktop.services.databricks import ClusterEventRow, ClusterRow, RunRow
+from bricktop.services.databricks import (
+    ClusterEventRow,
+    ClusterRow,
+    RunRow,
+    WarehouseRow,
+)
 from bricktop.services.events import HeldEvents
 from bricktop.services.protocol import Client
 from bricktop.services.run_detail import KeptDetails, RunDetail
@@ -159,6 +166,7 @@ class BricktopApp(App):
         # The latest fetches as they came, whatever the scope; None before the
         # first. A scope change shows them again without waiting for a fetch.
         self._clusters: list[ClusterRow] | None = None
+        self._warehouses: list[WarehouseRow] | None = None
         self._runs: RunsResult | None = None
         # The latest scan of the run window. The runs workers share it and can
         # overlap, and it has a lock of its own, so a worker may use it.
@@ -168,8 +176,13 @@ class BricktopApp(App):
         # clusters.
         self._cluster_rows: list[ClusterRow] = []
         self._run_rows: list[RunRow] = []
+        # The warehouses in scope as last shown, on the Compute tab only.
+        self._warehouse_rows: list[WarehouseRow] = []
         self._cluster_differ: StateDiffer[ClusterRow] = StateDiffer(
             key=lambda r: r.cluster_id, state=lambda r: r.state
+        )
+        self._warehouse_differ: StateDiffer[WarehouseRow] = StateDiffer(
+            key=lambda r: r.warehouse_id, state=lambda r: r.state
         )
         self._run_differ: StateDiffer[RunRow] = StateDiffer(
             key=lambda r: str(r.run_id), state=lambda r: r.shown_state
@@ -312,6 +325,7 @@ class BricktopApp(App):
         # both every tick regardless of the active tab.
         self._fetch_me()
         self._fetch_clusters()
+        self._fetch_warehouses()
         self._fetch_runs(
             self._scope, self._run_tracker, rescan_window, self._notices.watched
         )
@@ -421,6 +435,21 @@ class BricktopApp(App):
             self._report_error("clusters", exc)
             return
         self.call_from_thread(self._apply_clusters, rows, me)
+
+    @work(exclusive=True, thread=True, group="warehouses")
+    def _fetch_warehouses(self) -> None:
+        assert self._client is not None
+        me = self._user_name()
+        if me is None:
+            return
+        try:
+            rows = self._client.fetch_warehouses()
+        except Exception as exc:  # noqa: BLE001
+            # No banner and no toast: a workspace or a user that may not list
+            # warehouses still has the clusters to see.
+            log.warning("warehouse fetch failed: %s", short_error(exc))
+            return
+        self.call_from_thread(self._apply_warehouses, rows, me)
 
     @work(exclusive=True, thread=True, group="runs")
     def _fetch_runs(
@@ -611,7 +640,7 @@ class BricktopApp(App):
         """Put the clusters of fetched that are in scope on every view of them."""
         rows = [r for r in fetched if self._scope.matches_cluster(r)]
         self._cluster_rows = rows
-        self.query_one(ComputePane).update_rows(rows, self._scope.name)
+        self._show_compute()
 
         now_ms = int(time.time() * 1000)
         labels = cluster_labels(rows)
@@ -624,6 +653,39 @@ class BricktopApp(App):
         if events:
             self._apply_feed_events(events)
         self.query_one(StatCardRow).push_clusters(self._show_summary())
+
+    def _apply_warehouses(self, rows: list[WarehouseRow], me: str) -> None:
+        self._scope = dataclasses.replace(self._scope, me=me)
+        self._warehouses = rows
+        self._show_warehouses(rows)
+
+    def _show_warehouses(self, fetched: list[WarehouseRow]) -> None:
+        """Put the warehouses of fetched that are in scope on every view of them."""
+        rows = [r for r in fetched if self._scope.matches_cluster(r)]
+        self._warehouse_rows = rows
+        self._show_compute()
+
+        now_ms = int(time.time() * 1000)
+        labels = warehouse_labels(rows)
+        transitions = self._warehouse_differ.diff(rows)
+        events = [
+            e
+            for t in transitions
+            if (e := warehouse_activity(t, labels[t.key], now_ms)) is not None
+        ]
+        if events:
+            self._apply_feed_events(events)
+
+    def _show_compute(self) -> None:
+        """Put the clusters and the warehouses in scope on the Compute tab.
+
+        With none to show before the clusters have come once, the pane gets
+        no scope, so that its empty line says they are loading rather than
+        that there are none.
+        """
+        rows = [*self._cluster_rows, *self._warehouse_rows]
+        scope = None if self._clusters is None and not rows else self._scope.name
+        self.query_one(ComputePane).update_rows(rows, scope)
 
     def _apply_runs(
         self,
@@ -748,7 +810,7 @@ class BricktopApp(App):
         if not self._panel_events.end(cluster_id, events, began):
             return
         pane = self.query_one(ComputePane)
-        row = pane.selected_row()
+        row = pane.selected_cluster()
         if row is not None and row.cluster_id == cluster_id:
             pane.show_events(cluster_id, self._panel_events.shown(cluster_id))
 
@@ -759,7 +821,7 @@ class BricktopApp(App):
         """
         if self._client is None or self._active_tab() != "tab-compute":
             return
-        row = self.query_one(ComputePane).selected_row()
+        row = self.query_one(ComputePane).selected_cluster()
         if row is None:
             return
         cid = row.cluster_id
@@ -779,7 +841,7 @@ class BricktopApp(App):
         if self._active_tab() != "tab-compute":
             return
         pane = self.query_one(ComputePane)
-        row = pane.selected_row()
+        row = pane.selected_cluster()
         if row is None:
             return
         cid = row.cluster_id
@@ -851,7 +913,10 @@ class BricktopApp(App):
         self._run_tracker = RunTracker(self._run_window_ms)
         # Rows that only come into view are no news for the activity feed.
         self._cluster_differ.reset(quiet=True)
+        self._warehouse_differ.reset(quiet=True)
         self._run_differ.reset(quiet=True)
+        if self._warehouses is not None:
+            self._show_warehouses(self._warehouses)
         if self._clusters is not None:
             self._show_clusters(self._clusters)
         if self._runs is not None:
@@ -934,7 +999,7 @@ class BricktopApp(App):
         row = self._selected_row()
         if row is None:
             return
-        if isinstance(row, ClusterRow):
+        if not isinstance(row, RunRow):
             self._toast("Only runs can be watched", "warning")
             return
         what = f"run {row.run_id}"
@@ -1014,7 +1079,7 @@ class BricktopApp(App):
         elif tab == "tab-runs":
             self.query_one(RunsPane).open_filter()
 
-    def _selected_row(self) -> ClusterRow | RunRow | None:
+    def _selected_row(self) -> ClusterRow | WarehouseRow | RunRow | None:
         """The row under the cursor of the Now, Compute or Runs tab, if showing.
 
         On the Now tab that is the cursor of the table NowPane.selected_row
@@ -1040,10 +1105,15 @@ class BricktopApp(App):
             self._toast("No row is selected", "warning")
         return row
 
-    def _page_of(self, row: ClusterRow | RunRow) -> tuple[str, str | None]:
+    def _page_of(
+        self, row: ClusterRow | WarehouseRow | RunRow
+    ) -> tuple[str, str | None]:
         """How a toast names the row, and the URL of its page or None."""
         if isinstance(row, ClusterRow):
             return f"cluster {row.cluster_id}", links.cluster_url(row, self._host)
+        if isinstance(row, WarehouseRow):
+            what = f"warehouse {row.warehouse_id}"
+            return what, links.warehouse_url(row, self._host)
         return f"run {row.run_id}", links.run_url(row)
 
     def _toast(self, message: str, severity: SeverityLevel = "information") -> None:

@@ -53,6 +53,7 @@ from tests.helpers import (
     settled,
     table_text,
     toasts,
+    warehouse_row,
 )
 
 
@@ -159,8 +160,9 @@ async def test_demo_shows_sample_data_and_opens_and_saves_nothing(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("size", [(130, 36), (200, 40)])
-async def test_tables_fit_their_pane_with_all_six_columns(size):
+# The Compute table has room for a column of creators only when it is roomy.
+@pytest.mark.parametrize(("size", "compute_columns"), [((130, 36), 6), ((200, 40), 7)])
+async def test_tables_fit_their_pane_with_all_their_columns(size, compute_columns):
     app = make_app(
         DemoClient(FakeClock(time.time())),
         host=DEMO_HOST,
@@ -171,12 +173,15 @@ async def test_tables_fit_their_pane_with_all_six_columns(size):
     )
     async with app.run_test(size=size) as pilot:
         await settled(app)
-        for key, table_id in (("2", "#compute-table"), ("3", "#runs-table")):
+        for key, table_id, columns in (
+            ("2", "#compute-table", compute_columns),
+            ("3", "#runs-table", 6),
+        ):
             await pilot.press(key)
             await pilot.pause()
             await pilot.pause()
             table = app.query_one(table_id, DataTable)
-            assert len(table.columns) == 6, table_id
+            assert len(table.columns) == columns, table_id
             # Nothing to scroll sideways for.
             assert table.virtual_size.width <= table.size.width, table_id
 
@@ -569,11 +574,11 @@ def test_process_ends_while_a_fetch_is_still_blocked(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_fetch_error_stays_on_the_banner_until_its_own_source_succeeds():
-    client = StubClient()
+async def test_fetch_error_stays_on_the_banner_until_its_own_source_succeeds(caplog):
+    client = StubClient(warehouses=[warehouse_row(creator=OTHER)])
     client.errors["fetch_all_purpose_clusters"] = RuntimeError("no [/] route")
     # Once there is a client, a session without a token gets the same banner.
-    app = make_app(client, sign_in=SIGN_IN)
+    app = make_app(client, sign_in=SIGN_IN, scope="everyone")
     async with app.run_test(size=(140, 40), notifications=True) as pilot:
         await settled(app)
         banner = app.query_one("#error-banner", Static)
@@ -586,11 +591,25 @@ async def test_fetch_error_stays_on_the_banner_until_its_own_source_succeeds():
         assert "press r" not in str(banner.visual)
         assert SIGN_IN not in str(banner.visual)
         assert any("no [/] route" in t for t in toasts(app))
+        # The warehouses show while the clusters cannot be listed, and leave
+        # with the scope they are out of.
+        assert app.query_one("#compute-table", DataTable).row_count == 1
+        for expected in (0, 1):
+            await pilot.press("m")
+            await settled(app)
+            assert app.query_one("#compute-table", DataTable).row_count == expected
 
         del client.errors["fetch_all_purpose_clusters"]
+        # Warehouses that cannot be listed are a line in the log, no source of
+        # errors: the clusters show next to the warehouses listed before.
+        client.errors["fetch_warehouses"] = RuntimeError("no [/] warehouses")
         await refresh(pilot)
         assert app.last_error == ""
         assert not banner.has_class("visible")
+        assert app.query_one("#compute-table", DataTable).row_count == 3
+        assert not any("warehouses" in t for t in toasts(app))
+        logged = [r for r in caplog.records if "no [/] warehouses" in r.getMessage()]
+        assert [r.levelname for r in logged] == ["WARNING"]
 
         # Every fetch asks who the user is first, and the failure is one toast,
         # without what a terminal would obey.
@@ -696,7 +715,11 @@ async def test_events_of_the_cluster_under_the_cursor_are_read_once_it_rests(
 ):
     monkeypatch.setattr("bricktop.app.PANEL_EVENTS_DEBOUNCE_SECONDS", 0.1)
     names = ("alpha", "beta", "gamma")
-    client = StubClient([cluster_row(f"c-{n}", m) for n, m in enumerate(names)], [])
+    client = StubClient(
+        [cluster_row(f"c-{n}", m) for n, m in enumerate(names)],
+        [],
+        warehouses=[warehouse_row(name="zeta")],
+    )
     client.events = [ClusterEventRow(now_ms(), "RESIZING", "workers 2->4", "")]
     clock = FakeClock(1000.0)
     app = make_app(client, clock=clock)
@@ -736,6 +759,14 @@ async def test_events_of_the_cluster_under_the_cursor_are_read_once_it_rests(
         await settled(app)
         assert client.event_requests == ["c-0", "c-2", "c-0", "c-0", "c-2"]
         assert "RESIZING workers 2->4" in _cluster_panel(app)
+
+        # A warehouse has no events to read: not once the cursor rests on it,
+        # nor on r.
+        await pilot.press("escape", "ctrl+end")
+        await pilot.pause(0.2)
+        await refresh(pilot)
+        assert len(client.event_requests) == 5
+        assert "zeta" in _cluster_panel(app)
 
 
 @pytest.mark.asyncio
@@ -923,8 +954,15 @@ async def test_m_cycles_the_scope_and_every_view_follows_it():
         run_name="their-failure",
         end_time_ms=now_ms() - HOUR_MS,
     )
+    # The user's own warehouse is stopped, so that it adds no line at the
+    # start. The other one runs, so that coming into view on m would add a
+    # line without the quiet reset.
+    my_warehouse = warehouse_row("w-1", "bi", "STOPPED")
+    their_warehouse = warehouse_row("w-2", "their-bi", "RUNNING", creator=OTHER)
     client = StubClient(
-        [mine, theirs], [run, their_run, long_run, their_long_run, their_failure]
+        [mine, theirs],
+        [run, their_run, long_run, their_long_run, their_failure],
+        warehouses=[my_warehouse, their_warehouse],
     )
     client.truncated = True
     client.finished[8] = dataclasses.replace(
@@ -939,7 +977,10 @@ async def test_m_cycles_the_scope_and_every_view_follows_it():
         attention = app.query_one("#now-attention-table", DataTable)
 
         def counts() -> tuple[int, ...]:
-            """Rows of the two tables, then the cluster, run and failed cards."""
+            """Rows of the two tables, then the cluster, run and failed cards.
+
+            The Compute table has the warehouses as well; the cards count none.
+            """
             tables = ("#compute-table", "#runs-table")
             cards = ("#card-clusters", "#card-runs", "#card-failed")
             return (
@@ -954,7 +995,7 @@ async def test_m_cycles_the_scope_and_every_view_follows_it():
         # A line each for the user's own cluster and two runs, all running.
         assert len(feed.lines) == 3
         assert "mine" in str(scope.visual)
-        assert counts() == (1, 2, 1, 2, 0)
+        assert counts() == (2, 2, 1, 2, 0)
         assert attention.row_count == 0
         assert note.display
 
@@ -964,7 +1005,7 @@ async def test_m_cycles_the_scope_and_every_view_follows_it():
         for _ in range(2):
             await refresh(pilot)
             assert run_keys() == ["884213", "8"]
-            assert counts() == (1, 2, 1, 1, 0)
+            assert counts() == (2, 2, 1, 1, 0)
         assert client.lookups == [8]
         # Its end gets a line.
         assert len(feed.lines) == 4
@@ -976,28 +1017,33 @@ async def test_m_cycles_the_scope_and_every_view_follows_it():
         # No tag setting, so the key goes past tagged.
         await pilot.press("m")
         assert "everyone" in str(scope.visual)
-        assert counts() == (2, 3, 2, 2, 1)
+        assert counts() == (4, 3, 2, 2, 1)
         assert "8" not in run_keys()
         # The failure of the other user is on the Now tab as well.
         assert [row.key.value for row in attention.ordered_rows] == ["run:10"]
         assert len(feed.lines) == 4
 
-        # The refresh the change started finds a state change, which does get
-        # a line, and a list of the active runs that was not cut off.
+        # The refresh the change started finds a state change of a cluster and
+        # one of a warehouse, which do get a line each, and a list of the
+        # active runs that was not cut off.
         client.clusters = [mine, dataclasses.replace(theirs, state="RESIZING")]
+        client.warehouses = [
+            my_warehouse,
+            dataclasses.replace(their_warehouse, state="STOPPING"),
+        ]
         client.truncated = False
         client.answering.set()
         await settled(app)
-        assert len(feed.lines) == 5
+        assert len(feed.lines) == 6
         assert not note.display
-        assert counts() == (2, 3, 2, 2, 1)
+        assert counts() == (4, 3, 2, 2, 1)
 
         await pilot.press("m")
         assert "mine" in str(scope.visual)
-        assert counts() == (1, 1, 1, 1, 0)
+        assert counts() == (2, 1, 1, 1, 0)
         assert attention.row_count == 0
         await settled(app)
-        assert counts() == (1, 1, 1, 1, 0)
+        assert counts() == (2, 1, 1, 1, 0)
         assert client.lookups == [8]
         # The configured window was scanned at the start, on each r and on
         # each scope change.

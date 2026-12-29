@@ -38,6 +38,7 @@ from tests.helpers import (
     settled,
     table_text,
     toasts,
+    warehouse_row,
 )
 
 
@@ -289,17 +290,18 @@ async def test_watched_run_that_cannot_be_read_is_given_up_on_the_third_lookup()
 
 @pytest.mark.asyncio
 async def test_w_watches_runs_only_and_in_the_detail_screen_too():
-    client = StubClient(sample_clusters(), [run_row(1)])
+    client = StubClient(sample_clusters(), [run_row(1)], warehouses=[warehouse_row()])
     app = make_app(client)
     async with app.run_test(size=(140, 40), notifications=True) as pilot:
         await settled(app)
         running = app.query_one(RunningPane)
-        # The run first, then the cluster.
-        await pilot.press("down", "w")
+        # The run first, then the cluster; on the Compute tab, a warehouse
+        # after the cluster.
+        await pilot.press("down", "w", "2", "down", "w")
         await pilot.pause()
-        assert "Only runs can be watched" in toasts(app)[-1]
+        assert sum("Only runs can be watched" in t for t in toasts(app)) == 2
 
-        await open_detail(pilot, "up")
+        await open_detail(pilot, "1", "up")
         header = app.screen.query_one("#run-detail-header")
         table = running.query_one(DataTable)
         for watching in (True, False):

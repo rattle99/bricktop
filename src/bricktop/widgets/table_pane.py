@@ -145,7 +145,8 @@ class TablePane(Horizontal, Generic[R]):
     otherwise. They may override ``sort_key`` to order the rows,
     ``search_text`` to let the filter find more than the cells show, and
     ``above_table`` to put widgets over the table. ``cells`` may show more
-    while ``roomy`` is true.
+    while ``roomy`` is true, and ``columns`` may name more columns then; the
+    cells of a row are always as many as ``columns`` names.
     """
 
     # Also in force while the filter input has the focus: the pane is its ancestor.
@@ -179,7 +180,7 @@ class TablePane(Horizontal, Generic[R]):
         with Vertical(id=f"{self.table_id}-wrap"):
             yield from self.above_table()
             table = PaneTable(id=self.table_id, zebra_stripes=True, cursor_type="row")
-            for label in self.COLUMNS:
+            for label in self.columns():
                 table.add_column(label, key=label)
             yield table
             # Typed text ends up in it, so it is no markup.
@@ -206,6 +207,10 @@ class TablePane(Horizontal, Generic[R]):
 
     # ---- subclass hooks ----
 
+    def columns(self) -> tuple[str, ...]:
+        """Return the labels of the columns shown now: COLUMNS by default."""
+        return self.COLUMNS
+
     def row_key(self, row: R) -> str:
         raise NotImplementedError
 
@@ -229,11 +234,12 @@ class TablePane(Horizontal, Generic[R]):
 
     # ---- rows, filter and selection ----
 
-    def update_rows(self, rows: list[R], scope: str = "everyone") -> None:
+    def update_rows(self, rows: list[R], scope: str | None = "everyone") -> None:
         """Store the latest rows and show them.
 
         scope is the scope the rows were chosen by, named in the line shown
-        when there are none. Rows chosen by no scope are everyone's.
+        when there are none. Rows chosen by no scope are everyone's. None
+        means the first result is still to come.
         """
         self._rows = {self.row_key(r): r for r in rows}
         self._scope = scope
@@ -354,7 +360,7 @@ class TablePane(Horizontal, Generic[R]):
         # A column only grows with its rows, so the columns go as well: new
         # ones are measured from the rows that are shown now.
         table.clear(columns=True)
-        for label in self.COLUMNS:
+        for label in self.columns():
             table.add_column(label, key=label)
         columns = table.ordered_columns
         for key, row in view.items():

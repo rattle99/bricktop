@@ -33,6 +33,7 @@ from tests.helpers import (
     panel,
     run_row,
     table_text,
+    warehouse_row,
 )
 
 
@@ -325,7 +326,7 @@ async def test_typed_filter_holds_through_a_refresh_until_esc(escape_from: str):
             ComputePane,
             ALPHA,
             "clusters",
-            ("Name", "State", "Workers", "Uptime", "Idle", "Creator"),
+            ("Type", "Name", "State", "Size", "Uptime", "Idle"),
         ),
         (
             functools.partial(RunsPane, window_ms=24 * HOUR_MS),
@@ -380,6 +381,11 @@ async def test_table_has_its_columns_and_says_why_it_has_no_rows(
             ["PENDING Finding", OTHER],
         ),
         (
+            ComputePane,
+            warehouse_row("w-9", health="FAILED", health_message="Lost", creator=OTHER),
+            ["w-9", "RUNNING Lost", OTHER],
+        ),
+        (
             RunsPane,
             run_row(884213, "QUEUED", job_id=5150, queue_reason="Limit", creator=OTHER),
             ["884213", "5150", "QUEUED Limit", OTHER],
@@ -392,23 +398,37 @@ def test_search_text_has_what_the_cells_of_a_narrow_table_lack(pane_type, row, f
     text = pane.search_text(row)
     # The ids, the reason and the domain of the creator are in no cell.
     assert [value for value in found if value in shown or value not in text] == []
+    # What the cells hold, the type of a row on the Compute tab, is found too.
+    assert shown in text
 
 
 @pytest.mark.parametrize(
     ("pane_type", "rows", "order"),
     [
-        # Alive first, then by name whatever its case, then by id.
+        # Alive first, then by name whatever its case, then by key, clusters
+        # and warehouses alike.
         (
             ComputePane,
             [
                 cluster_row("c-5", "Zeta"),
                 cluster_row("c-4", "alpha", "TERMINATED"),
+                warehouse_row("w-1", "BETA"),
                 cluster_row("c-3", "beta", "RESIZING"),
                 cluster_row("c-2", "Beta"),
+                warehouse_row("w-2", "delta", "STARTING"),
                 cluster_row("c-1", "gamma", "PENDING"),
                 cluster_row("c-6", "eta", "RESTARTING"),
             ],
-            ["c-2", "c-3", "c-6", "c-5", "c-4", "c-1"],
+            [
+                "c-2",
+                "c-3",
+                "warehouse:w-1",
+                "c-6",
+                "c-5",
+                "c-4",
+                "warehouse:w-2",
+                "c-1",
+            ],
         ),
         # Active first, then the newest start, then by run id.
         (
@@ -441,17 +461,7 @@ def test_cluster_cells_and_panel(set_zone):
     set_zone("UTC0")
     now = now_ms()
     pane = ComputePane()
-    # Name, state, idle and creator are workspace text.
     cells = pane.cells(ALPHA)
-    assert len(_texts(cells)) == 4
-    assert [str(c) for c in cells] == [
-        "alpha",
-        "RUNNING",
-        "2",
-        "-",
-        "- / off",
-        "me",
-    ]
     # Runtime, node type and the address of the creator are in the panel only.
     text = "\n".join(str(line) for line in panel(pane, ALPHA))
     for value in (ALPHA.dbr, ALPHA.node_type, ALPHA.creator):
@@ -471,6 +481,97 @@ def test_cluster_cells_and_panel(set_zone):
     assert not any(str(line).startswith("tags:") for line in panel(pane, ALPHA))
     tagged = dataclasses.replace(ALPHA, custom_tags=(("env", "dev"), ("team", "[/x]")))
     assert "tags: env=dev, team=[/x]" in map(str, panel(pane, tagged))
+
+
+@pytest.mark.parametrize(
+    ("row", "roomy", "shown", "idle_style"),
+    [
+        (ALPHA, False, ["cluster", "alpha", "RUNNING", "2", "-", "- / off"], "yellow"),
+        (
+            ALPHA,
+            True,
+            ["cluster", "alpha", "RUNNING", "2", "-", "- / off", "me"],
+            "yellow",
+        ),
+        # A warehouse reports no start and no activity: no uptime, no idle time.
+        (
+            warehouse_row(),
+            False,
+            ["warehouse", "reporting", "RUNNING", "Small 1/2", "-", "- / 10m"],
+            "",
+        ),
+        (
+            warehouse_row(auto_stop_minutes=0),
+            False,
+            ["warehouse", "reporting", "RUNNING", "Small 1/2", "-", "- / off"],
+            "yellow",
+        ),
+        (
+            warehouse_row(state="STOPPED", clusters=0),
+            False,
+            ["warehouse", "reporting", "STOPPED", "Small", "-", "-"],
+            "",
+        ),
+        (
+            warehouse_row(health="DEGRADED", health_message="Lost", clusters=2),
+            True,
+            ["warehouse", "reporting", "RUNNING Lost", "Small 2/2"]
+            + ["-", "- / 10m", "me"],
+            "",
+        ),
+    ],
+)
+def test_compute_cells_are_one_for_each_column_roomy_or_not(
+    row, roomy, shown, idle_style
+):
+    pane = ComputePane()
+    pane.roomy = roomy
+    columns = pane.columns()
+    cells = pane.cells(row)
+
+    # Only a roomy table has a column for the creator.
+    creator = ("Creator",) if roomy else ()
+    assert columns == ("Type", "Name", "State", "Size", "Uptime", "Idle", *creator)
+    assert len(cells) == len(columns)
+    assert [str(c) for c in cells] == shown
+    assert cells[columns.index("Idle")].style == idle_style
+    # Only the type and the uptime are bricktop's own text.
+    assert len(_texts(cells)) == len(cells) - 2
+
+
+@pytest.mark.parametrize(
+    ("row", "labels", "values"),
+    [
+        (
+            warehouse_row(
+                name="[b]bi [/x]",
+                health="FAILED",
+                health_message="[/why] no capacity",
+                sessions=3,
+                creator="x[/]y@example.com",
+                custom_tags=(("team", "[/t]"),),
+            ),
+            ["id", "type", "state", "why", "size", "clusters"]
+            + ["sessions", "auto-stop", "creator", "tags"],
+            ["3f1c9a7be2d40586", "PRO, serverless", "[/why] no capacity"]
+            + ["x[/]y@example.com", "team=[/t]"],
+        ),
+        (
+            warehouse_row(state="STOPPED", warehouse_type="CLASSIC", serverless=False),
+            ["id", "type", "state", "size", "clusters", "auto-stop", "creator"],
+            ["CLASSIC, not serverless", "STOPPED", "Small", "1 (1-2)", "10m"],
+        ),
+    ],
+)
+def test_warehouse_panel_has_its_lines_and_shows_brackets_literally(
+    row, labels, values
+):
+    name, *lines = [str(line) for line in panel(ComputePane(), row)]
+
+    assert name == row.name
+    assert [line.split(":")[0] for line in lines] == labels
+    text = "\n".join(lines)
+    assert [value for value in values if value not in text] == []
 
 
 @pytest.mark.parametrize(
@@ -910,6 +1011,6 @@ def test_state_cell_cuts_a_reason_longer_than_28_characters(reason, shown):
     clusters, runs = ComputePane(), RunsPane()
     clusters.roomy = runs.roomy = True
 
-    assert clusters.cells(cluster)[1].plain == f"PENDING {shown}"
+    assert clusters.cells(cluster)[2].plain == f"PENDING {shown}"
     assert runs.cells(run)[0].plain == f"QUEUED {shown}"
     assert len(shown) <= 28

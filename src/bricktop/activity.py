@@ -13,12 +13,13 @@ from typing import TYPE_CHECKING, Any, Generic, TypeVar
 from bricktop.services.text import UNNAMED
 
 if TYPE_CHECKING:
-    from bricktop.services.databricks import ClusterRow, RunRow
+    from bricktop.services.databricks import ClusterRow, RunRow, WarehouseRow
 
 R = TypeVar("R")
 
 # A row seen for the first time is only worth a line while it is in one of these.
 CLUSTER_TRANSIENT_STATES = frozenset({"PENDING", "RUNNING", "RESTARTING"})
+WAREHOUSE_TRANSIENT_STATES = frozenset({"STARTING", "RUNNING", "STOPPING"})
 RUN_TRANSIENT_STATES = frozenset({"PENDING", "RUNNING", "QUEUED"})
 
 
@@ -123,6 +124,16 @@ def cluster_labels(rows: Iterable[ClusterRow]) -> dict[str, str]:
     )
 
 
+def warehouse_labels(rows: Iterable[WarehouseRow]) -> dict[str, str]:
+    """Feed labels by warehouse id; a warehouse without a name gets its id."""
+    return entity_labels(
+        rows,
+        key=lambda row: row.warehouse_id,
+        name=lambda row: row.name,
+        fallback=lambda warehouse_id: f"warehouse {warehouse_id}",
+    )
+
+
 def run_labels(rows: Iterable[RunRow]) -> dict[str, str]:
     """Feed labels by run id as text; a run without a name gets "run <id>"."""
     return entity_labels(
@@ -145,6 +156,22 @@ def cluster_activity(
         key=transition.key,
         entity=label,
         kind="CLUSTER",
+        summary=summary,
+    )
+
+
+def warehouse_activity(
+    transition: Transition[WarehouseRow], label: str, now_ms: int
+) -> ActivityEvent | None:
+    """Feed line for a warehouse transition, or None when it is not worth one."""
+    summary = _summary(transition, WAREHOUSE_TRANSIENT_STATES)
+    if summary is None:
+        return None
+    return ActivityEvent(
+        timestamp_ms=now_ms,
+        key=transition.key,
+        entity=label,
+        kind="WAREHOUSE",
         summary=summary,
     )
 

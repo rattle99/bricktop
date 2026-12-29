@@ -7,7 +7,7 @@ from collections.abc import Collection
 
 from rich.text import Text
 
-from bricktop.services.databricks import ClusterRow, RunLike, RunRow
+from bricktop.services.databricks import ClusterRow, RunLike, RunRow, WarehouseRow
 
 # fmt_duration lives with the pure text helpers, so that the notices can use
 # it; the widgets take it from here with the rest of their formatting.
@@ -19,7 +19,7 @@ DAY_SECONDS = 24 * 60 * 60
 # The most a state cell shows of a reason; the detail panel has the rest.
 REASON_WIDTH = 28
 
-# The style of each state of a cluster.
+# The style of each state of a cluster or a warehouse.
 STATE_STYLE = {
     "RUNNING": "bold green",
     "PENDING": "yellow",
@@ -29,6 +29,11 @@ STATE_STYLE = {
     "TERMINATED": "dim",
     "ERROR": "bold red",
     "UNKNOWN": "dim",
+    "STARTING": "yellow",
+    "STOPPING": "red",
+    "STOPPED": "dim",
+    "DELETING": "red",
+    "DELETED": "dim",
 }
 
 # The style of each idle level of a cluster.
@@ -162,8 +167,24 @@ def fmt_workers(row: ClusterRow) -> str:
     return str(row.workers)
 
 
-def idle_cell(row: ClusterRow) -> Text:
-    """Idle time against the auto-stop setting; "-" for a cluster not alive."""
+def fmt_size(row: ClusterRow | WarehouseRow) -> str:
+    """The workers of a cluster; the size of a warehouse, its clusters while it runs.
+
+    A running warehouse reads like "Small 1/2": one cluster now, two at most.
+    """
+    if isinstance(row, ClusterRow):
+        return fmt_workers(row)
+    if not row.is_alive:
+        return row.size
+    most = "" if row.max_clusters is None else f"/{row.max_clusters}"
+    return f"{row.size} {row.clusters}{most}".strip()
+
+
+def idle_cell(row: ClusterRow | WarehouseRow) -> Text:
+    """Idle time against the auto-stop setting; "-" for compute not alive.
+
+    A warehouse reports no idle time, so it shows "-" against its auto-stop.
+    """
     if not row.is_alive:
         return cell("-")
     shown = f"{fmt_idle(row.idle_seconds)} / {auto_stop(row)}"

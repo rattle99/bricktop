@@ -24,6 +24,7 @@ from tests.helpers import (
     run_row,
     settled,
     toasts,
+    warehouse_row,
 )
 
 
@@ -55,7 +56,7 @@ def outside(monkeypatch) -> Outside:
 
 @pytest.mark.asyncio
 async def test_o_opens_and_y_copies_the_selected_row_of_either_tab(outside):
-    app = make_app()
+    app = make_app(StubClient(warehouses=[warehouse_row("3f1c")]))
     async with app.run_test(size=(140, 40), notifications=True) as pilot:
         await settled(app)
         # A tab without a table has no row to act on, which they only say.
@@ -65,18 +66,19 @@ async def test_o_opens_and_y_copies_the_selected_row_of_either_tab(outside):
         assert outside.untouched
 
         await pilot.press("2", "o")
+        # The warehouse runs, so it comes before the cluster that does not.
         app.query_one("#compute-table", DataTable).move_cursor(row=1)
         await pilot.press("o", "y", "3", "o", "y")
         await pilot.pause()
         assert outside.opened == [
             f"{HOST}/compute/clusters/0512-abc",
-            f"{HOST}/compute/clusters/0512-def",
+            f"{HOST}/sql/warehouses/3f1c",
             f"{HOST}/#job/42/run/884213",
         ]
         # y copies the page o opens.
         assert outside.terminal == outside.native == outside.opened[1:]
         # Each says what it did, and to which row.
-        ids = ["0512-abc", "0512-def", "0512-def", "884213", "884213"]
+        ids = ["0512-abc", "warehouse 3f1c", "warehouse 3f1c", "884213", "884213"]
         for row_id, toast in zip(ids, toasts(app)[2:], strict=True):
             assert row_id in toast, toast
 
