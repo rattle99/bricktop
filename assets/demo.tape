@@ -40,22 +40,29 @@ Type "bricktop --demo"
 Sleep 300ms
 Enter
 # The header shows the badge once the app is up; the Now tab fills once the
-# clusters and the runs have both come.
+# clusters and the runs have both come. Needs attention then has the run that
+# failed and the idle cluster; the run that is running long joins them once
+# the history of its job has been read.
 Wait+Screen /DEMO/
 Wait+Screen /analytics-adhoc/
-Sleep 2500ms
+Wait+Screen /usually/
+Sleep 3000ms
 
 # Now: Enter on the run on top of Needs attention, the one that failed.
 Enter
 Wait+Screen /Last runs of the job/
-Sleep 3500ms
+Sleep 3000ms
 Escape
 Sleep 500ms
 
-# Clusters: the idle one on top is flagged. Two rows down is feature-eng,
+# Compute: what is up comes first, by name, so two rows down is
+# orders-reporting, the running warehouse. Two rows further is feature-eng,
 # starting up; its panel reads the events once the cursor rests.
 Type "2"
 Sleep 1500ms
+Down@300ms 2
+Wait+Screen /sessions:/
+Sleep 2200ms
 Down@300ms 2
 Wait+Screen /STARTING by/
 Sleep 2200ms
