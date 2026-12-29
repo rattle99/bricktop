@@ -13,7 +13,7 @@ from bricktop.services.databricks import RunRow
 from bricktop.services.runs import DEFAULT_RUN_WINDOW_MS
 from bricktop.services.text import UNNAMED
 from bricktop.widgets.formatting import (
-    IDLE_STYLE,
+    HINT_STYLE,
     cell,
     esc,
     fmt_ago,
@@ -40,7 +40,7 @@ def _reason_lines(row: RunRow) -> list[str]:
 def _duration_cell(row: RunRow) -> Text | str:
     """How long the run has taken; in the colour of a hint when it runs long."""
     took = fmt_duration(row.duration_seconds)
-    return cell(took, IDLE_STYLE["warn"]) if row.is_long else took
+    return cell(took, HINT_STYLE) if row.is_long else took
 
 
 class RunsPane(TablePane[RunRow]):

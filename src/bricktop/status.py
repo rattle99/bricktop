@@ -100,10 +100,10 @@ def status_answer(
     scope = dataclasses.replace(scope, me=me)
     now_ms = int(time.time() * 1000)
     summary = summarize(
-        [c for c in clusters if scope.matches_cluster(c)],
+        [c for c in clusters if scope.matches_compute(c)],
         [r for r in runs.rows if scope.matches_run(r)],
         now_ms,
-        warehouses=[w for w in warehouses if scope.matches_cluster(w)],
+        warehouses=[w for w in warehouses if scope.matches_compute(w)],
     )
     return StatusAnswer(summary, client.host or host, me, runs.truncated, now_ms)
 

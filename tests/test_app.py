@@ -441,7 +441,7 @@ async def test_interface_responds_while_the_client_is_being_built(blocked_factor
     async with app.run_test(size=(140, 40)) as pilot:
         await eventually(blocked_factory.started.is_set)
         header = app.query_one(HeaderBar)
-        clusters = app.query_one("#compute-table", DataTable)
+        compute = app.query_one("#compute-table", DataTable)
         runs = app.query_one("#runs-table", DataTable)
         await pilot.press("f")
         await eventually(lambda: app.paused)
@@ -451,14 +451,14 @@ async def test_interface_responds_while_the_client_is_being_built(blocked_factor
         await pilot.press("r", "r")
         assert header.workspace_host == "https://dbc-a.example"
         assert app.sub_title == "https://dbc-a.example"
-        assert (clusters.row_count, runs.row_count) == (0, 0)
+        assert (compute.row_count, runs.row_count) == (0, 0)
 
         blocked_factory.release.set()
         await settled(app)
         assert blocked_factory.calls == 1
         assert header.workspace_host == "https://dbc-b.example"
         assert app.sub_title == "https://dbc-b.example"
-        assert (clusters.row_count, runs.row_count) == (2, 1)
+        assert (compute.row_count, runs.row_count) == (2, 1)
 
 
 def _worker_outcomes(app: BricktopApp) -> list[BaseException | None]:
@@ -724,7 +724,7 @@ async def test_events_are_fetched_for_the_first_ten_running_clusters():
         assert client.event_requests == [f"0512-{n:02d}" for n in range(10)]
 
 
-def _cluster_panel(app: BricktopApp) -> str:
+def _compute_panel(app: BricktopApp) -> str:
     return str(app.query_one("#compute-detail-content", Static).visual)
 
 
@@ -750,7 +750,7 @@ async def test_events_of_the_cluster_under_the_cursor_are_read_once_it_rests(
         await pilot.press("2")
         await eventually(lambda: client.event_requests == ["c-0"])
         await settled(app)
-        assert "RESIZING workers 2->4" in _cluster_panel(app)
+        assert "RESIZING workers 2->4" in _compute_panel(app)
         # Over a row on the way: only the row the cursor rests on is read. The
         # wait is longer than the pilot's spacing between two keys can be.
         monkeypatch.setattr("bricktop.app.PANEL_EVENTS_DEBOUNCE_SECONDS", 0.5)
@@ -763,7 +763,7 @@ async def test_events_of_the_cluster_under_the_cursor_are_read_once_it_rests(
         await pilot.press("ctrl+home")
         await pilot.pause()
         assert client.event_requests == ["c-0", "c-2"]
-        assert "RESIZING workers 2->4" in _cluster_panel(app)
+        assert "RESIZING workers 2->4" in _compute_panel(app)
 
         # Held longer than that, a tick reads them again; r reads at once.
         clock.now += PANEL_EVENTS_HOLD_SECONDS + 1
@@ -777,7 +777,7 @@ async def test_events_of_the_cluster_under_the_cursor_are_read_once_it_rests(
         await eventually(lambda: len(client.event_requests) == 5)
         await settled(app)
         assert client.event_requests == ["c-0", "c-2", "c-0", "c-0", "c-2"]
-        assert "RESIZING workers 2->4" in _cluster_panel(app)
+        assert "RESIZING workers 2->4" in _compute_panel(app)
 
         # A warehouse has no events to read: not once the cursor rests on it,
         # nor on r.
@@ -785,7 +785,7 @@ async def test_events_of_the_cluster_under_the_cursor_are_read_once_it_rests(
         await pilot.pause(0.2)
         await refresh(pilot)
         assert len(client.event_requests) == 5
-        assert "zeta" in _cluster_panel(app)
+        assert "zeta" in _compute_panel(app)
 
 
 @pytest.mark.asyncio
@@ -807,7 +807,7 @@ async def test_events_that_cannot_be_read_are_one_dim_line_and_no_error(caplog):
         app._tick()
         await settled(app)
         assert client.event_requests == ["0512-abc"]
-        lines = _cluster_panel(app).splitlines()
+        lines = _compute_panel(app).splitlines()
         tail = lines[lines.index("recent events") + 1 :]
         assert len(tail) == 1 and "could not be read" in tail[0]
         assert app.last_error == "" and toasts(app) == []
@@ -970,12 +970,12 @@ async def test_now_tab_comes_up_with_the_focus_on_needs_attention_if_it_has_rows
     app = make_app(StubClient(runs=[ended, *sample_runs()]))
     async with app.run_test(size=(140, 40)) as pilot:
         table = app.query_one(focused, DataTable)
-        clusters = app.query_one("#compute-table", DataTable)
+        compute = app.query_one("#compute-table", DataTable)
         await settled(app)
         # At the start the tab is up before its rows, later it comes up with them.
         await eventually(lambda: app.focused is table)
         await pilot.press("2")
-        await eventually(lambda: app.focused is clusters)
+        await eventually(lambda: app.focused is compute)
         await pilot.press("1")
         await eventually(lambda: app.focused is table)
         # A table with nothing to show says so, where its first row would be.
@@ -1009,8 +1009,8 @@ async def test_now_tab_waits_for_clusters_and_runs_then_says_why_it_is_empty():
     client.scanning.clear()
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            clusters = app.query_one("#compute-table", DataTable)
-            await eventually(lambda: clusters.row_count == 1)
+            compute = app.query_one("#compute-table", DataTable)
+            await eventually(lambda: compute.row_count == 1)
             assert line("now-attention") == line("now-running") == "Loading..."
             client.scanning.set()
             await settled(app)

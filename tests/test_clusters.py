@@ -14,6 +14,7 @@ from databricks.sdk.service.compute import (
 )
 
 from bricktop.services import cli as cli_mod
+from bricktop.services import databricks as databricks_mod
 from bricktop.services import sdk as sdk_mod
 from bricktop.services.cli import CliCallError, CliDatabricksClient
 from bricktop.services.sdk import DatabricksClient
@@ -187,8 +188,8 @@ def test_sources_are_asked_for_in_one_order_however_the_set_iterates(
 ):
     # A set of enums iterates in an order that changes from run to run; a
     # tuple stands in for each order it can take.
-    monkeypatch.setattr(sdk_mod, "ALL_PURPOSE_SOURCES", sources)
-    monkeypatch.setattr(cli_mod, "ALL_PURPOSE_SOURCES", sources)
+    for module in (sdk_mod, cli_mod, databricks_mod):
+        monkeypatch.setattr(module, "ALL_PURPOSE_SOURCES", sources)
     api = _FakeApi([{}])
     cli, commands = _cli_client(monkeypatch, {"next_page_token": ""})
 

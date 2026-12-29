@@ -1,8 +1,8 @@
 """What needs attention in a workspace: running, failed, long and idle work.
 
-One pure function decides what counts as each, for the status command and the
-interface alike. Imports nothing from the widgets or Textual, so code outside
-the interface can use it.
+One pure function decides what failed, idles and is up, once for the status
+command and the interface. Imports nothing from the widgets or Textual, so code
+outside the interface can use it.
 """
 
 from __future__ import annotations

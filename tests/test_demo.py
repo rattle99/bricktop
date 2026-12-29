@@ -165,7 +165,7 @@ def test_only_the_rebuild_that_has_run_for_hours_is_long(monkeypatch):
     assert [r.run_name for r in long] == ["customer-360-rebuild"]
 
 
-def test_each_scope_shows_runs_and_clusters_of_its_own(monkeypatch):
+def test_each_scope_shows_runs_and_compute_of_its_own(monkeypatch):
     client = _client_at(30)
     runs = client.fetch_recent_runs(WEEK_MS).rows
     clusters = client.fetch_all_purpose_clusters()
@@ -175,7 +175,7 @@ def test_each_scope_shows_runs_and_clusters_of_its_own(monkeypatch):
         scope = Scope(name, client.me(), TAG_PREFIX, TAG_USER)
         run_ids = frozenset(r.run_id for r in runs if scope.matches_run(r))
         cluster_ids = frozenset(
-            c.cluster_id for c in clusters if scope.matches_cluster(c)
+            c.cluster_id for c in clusters if scope.matches_compute(c)
         )
         assert run_ids and cluster_ids, name
         run_sets.add(run_ids)
@@ -186,11 +186,11 @@ def test_each_scope_shows_runs_and_clusters_of_its_own(monkeypatch):
     # read their idle time off the clock, so it stands where the client's does.
     monkeypatch.setattr(time, "time", lambda: T0 + 30)
     mine = Scope("mine", client.me(), TAG_PREFIX, TAG_USER)
-    shown = [c for c in clusters if mine.matches_cluster(c)]
+    shown = [c for c in clusters if mine.matches_compute(c)]
     idle = summarize(shown, [], int((T0 + 30) * 1000)).idle
     assert [c.name for c in idle] == ["analytics-adhoc"]
     # And the detail panel has tags to show.
-    assert any(c.custom_tags for c in clusters if mine.matches_cluster(c))
+    assert any(c.custom_tags for c in clusters if mine.matches_compute(c))
     # Of the warehouses, only the one of someone else never stops itself.
     warehouses = client.fetch_warehouses()
     assert [(w.creator, w.state, w.auto_stop_seconds) for w in warehouses] == [

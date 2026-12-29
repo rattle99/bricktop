@@ -36,8 +36,11 @@ STATE_STYLE = {
     "DELETED": "dim",
 }
 
-# The style of each idle level of a cluster.
-IDLE_STYLE = {"warn": "yellow", "alert": "bold red"}
+# The style of what is worth a look but is no failure, such as a long run.
+HINT_STYLE = "yellow"
+
+# The style of each idle level of a cluster or a warehouse.
+IDLE_STYLE = {"warn": HINT_STYLE, "alert": "bold red"}
 
 # The style of each lifecycle state and of each result of a run or a task.
 LIFECYCLE_STYLE = {
@@ -161,10 +164,15 @@ def fmt_window(window_ms: int) -> str:
     return "1 hour" if hours == 1 else f"{hours} hours"
 
 
+def fmt_count(count: int, low: int | None, high: int | None) -> str:
+    """Return count with the range it scales in, like "2 (1-4)", when it has one."""
+    if low is not None and high is not None:
+        return f"{count} ({low}-{high})"
+    return str(count)
+
+
 def fmt_workers(row: ClusterRow) -> str:
-    if row.min_workers is not None and row.max_workers is not None:
-        return f"{row.workers} ({row.min_workers}-{row.max_workers})"
-    return str(row.workers)
+    return fmt_count(row.workers, row.min_workers, row.max_workers)
 
 
 def fmt_size(row: ClusterRow | WarehouseRow) -> str:

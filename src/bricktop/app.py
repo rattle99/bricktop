@@ -10,7 +10,7 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from textual import work
 from textual.app import App, ComposeResult
@@ -23,14 +23,14 @@ from textual.widgets import DataTable, Footer, Static, TabbedContent, TabPane
 from bricktop import clipboard, links, paths
 from bricktop import config as cfg
 from bricktop.activity import (
+    CLUSTERS,
+    RUNS,
+    WAREHOUSES,
     ActivityEvent,
+    RowKind,
     StateDiffer,
-    cluster_activity,
-    cluster_labels,
-    run_activity,
-    run_labels,
-    warehouse_activity,
-    warehouse_labels,
+    changes,
+    labels,
 )
 from bricktop.notices import MAX_WATCHED, Notice, NoticeTracker
 from bricktop.notify_command import run_command, split_command
@@ -70,6 +70,8 @@ from bricktop.widgets.stat_cards import StatCardRow
 from bricktop.widgets.table_pane import TablePane
 
 log = logging.getLogger(__name__)
+
+R = TypeVar("R")
 
 # How long the cursor of the Compute table rests on a cluster before its
 # events are read for the panel, so that moving over several rows reads the
@@ -178,15 +180,9 @@ class BricktopApp(App):
         self._cluster_rows: list[ClusterRow] = []
         self._warehouse_rows: list[WarehouseRow] = []
         self._run_rows: list[RunRow] = []
-        self._cluster_differ: StateDiffer[ClusterRow] = StateDiffer(
-            key=lambda r: r.cluster_id, state=lambda r: r.state
-        )
-        self._warehouse_differ: StateDiffer[WarehouseRow] = StateDiffer(
-            key=lambda r: r.warehouse_id, state=lambda r: r.state
-        )
-        self._run_differ: StateDiffer[RunRow] = StateDiffer(
-            key=lambda r: str(r.run_id), state=lambda r: r.shown_state
-        )
+        self._cluster_differ = StateDiffer(CLUSTERS.key, CLUSTERS.state)
+        self._warehouse_differ = StateDiffer(WAREHOUSES.key, WAREHOUSES.state)
+        self._run_differ = StateDiffer(RUNS.key, RUNS.state)
         # The details of runs that had ended when they were loaded.
         self._details = KeptDetails()
         # Whether runs far longer than their job usually takes are flagged;
@@ -338,9 +334,9 @@ class BricktopApp(App):
         if self._active_tab() == "tab-activity":
             # Chosen and labelled here because a worker thread must not read
             # app state.
-            labels = cluster_labels(self._cluster_rows)
+            names = labels(CLUSTERS, self._cluster_rows)
             running = [
-                (r.cluster_id, labels[r.cluster_id])
+                (r.cluster_id, names[r.cluster_id])
                 for r in self._cluster_rows
                 if r.state == "RUNNING"
             ][:10]
@@ -548,7 +544,7 @@ class BricktopApp(App):
                         timestamp_ms=r.timestamp_ms,
                         key=cid,
                         entity=label,
-                        kind="CLUSTER",
+                        kind=CLUSTERS.word,
                         summary=r.line,
                     )
                 )
@@ -660,26 +656,16 @@ class BricktopApp(App):
         ours = self._notice_scopes()
         self._announce(
             self._notices.for_clusters(
-                r for r in rows if any(s.matches_cluster(r) for s in ours)
+                r for r in rows if any(s.matches_compute(r) for s in ours)
             )
         )
 
     def _show_clusters(self, fetched: list[ClusterRow]) -> None:
         """Put the clusters of fetched that are in scope on every view of them."""
-        rows = [r for r in fetched if self._scope.matches_cluster(r)]
+        rows = [r for r in fetched if self._scope.matches_compute(r)]
         self._cluster_rows = rows
         self._show_compute()
-
-        now_ms = int(time.time() * 1000)
-        labels = cluster_labels(rows)
-        transitions = self._cluster_differ.diff(rows)
-        events = [
-            e
-            for t in transitions
-            if (e := cluster_activity(t, labels[t.key], now_ms)) is not None
-        ]
-        if events:
-            self._apply_feed_events(events)
+        self._feed_changes(CLUSTERS, self._cluster_differ, rows)
         self.query_one(StatCardRow).push_clusters(self._show_summary())
 
     def _apply_warehouses(self, rows: list[WarehouseRow], me: str) -> None:
@@ -689,20 +675,10 @@ class BricktopApp(App):
 
     def _show_warehouses(self, fetched: list[WarehouseRow]) -> None:
         """Put the warehouses of fetched that are in scope on every view of them."""
-        rows = [r for r in fetched if self._scope.matches_cluster(r)]
+        rows = [r for r in fetched if self._scope.matches_compute(r)]
         self._warehouse_rows = rows
         self._show_compute()
-
-        now_ms = int(time.time() * 1000)
-        labels = warehouse_labels(rows)
-        transitions = self._warehouse_differ.diff(rows)
-        events = [
-            e
-            for t in transitions
-            if (e := warehouse_activity(t, labels[t.key], now_ms)) is not None
-        ]
-        if events:
-            self._apply_feed_events(events)
+        self._feed_changes(WAREHOUSES, self._warehouse_differ, rows)
         self.query_one(StatCardRow).show_warehouses(self._show_summary())
 
     def _show_compute(self) -> None:
@@ -783,17 +759,7 @@ class BricktopApp(App):
         rows = [self._usual.with_usual(r) for r in rows]
         self._run_rows = rows
         self.query_one(RunsPane).update_rows(rows, self._scope.name)
-
-        now_ms = int(time.time() * 1000)
-        labels = run_labels(rows)
-        transitions = self._run_differ.diff(rows)
-        events = [
-            e
-            for t in transitions
-            if (e := run_activity(t, labels[t.key], now_ms)) is not None
-        ]
-        if events:
-            self._apply_feed_events(events)
+        self._feed_changes(RUNS, self._run_differ, rows)
         summary = self._show_summary()
         if fetched:
             self.query_one(StatCardRow).push_runs(summary)
@@ -850,6 +816,14 @@ class BricktopApp(App):
             return
         self._error_toast_seen.add("notify_command")
         self._toast(f"notify_command failed: {reason}", "warning")
+
+    def _feed_changes(
+        self, kind: RowKind[R], differ: StateDiffer[R], rows: list[R]
+    ) -> None:
+        """Tell the feeds what is new or changed in rows, all of one kind."""
+        events = changes(kind, differ, rows, int(time.time() * 1000))
+        if events:
+            self._apply_feed_events(events)
 
     def _apply_feed_events(self, events: list[ActivityEvent]) -> None:
         for feed in ("#activity", "#now-activity-pane"):
@@ -1064,7 +1038,7 @@ class BricktopApp(App):
         if not isinstance(row, RunRow):
             self._toast("Only runs can be watched", "warning")
             return
-        what = f"run {row.run_id}"
+        what = f"{row.kind} {row.run_id}"
         change = self._notices.toggle_watch(row)
         if change == "watched":
             self._toast(f"Watching {what}: you will be told when it ends")
@@ -1097,7 +1071,7 @@ class BricktopApp(App):
         row = self._selected_row()
         if row is None:
             return
-        what, url = self._page_of(row)
+        what, url = links.page_of(row, self._host)
         if url is None:
             self._toast(f"No page to open for {what}", "warning")
             return
@@ -1119,7 +1093,7 @@ class BricktopApp(App):
         row = self._selected_row()
         if row is None:
             return
-        what, url = self._page_of(row)
+        what, url = links.page_of(row, self._host)
         if url is None:
             self._toast(f"No page to copy for {what}", "warning")
             return
@@ -1166,17 +1140,6 @@ class BricktopApp(App):
         if row is None:
             self._toast("No row is selected", "warning")
         return row
-
-    def _page_of(
-        self, row: ClusterRow | WarehouseRow | RunRow
-    ) -> tuple[str, str | None]:
-        """How a toast names the row, and the URL of its page or None."""
-        if isinstance(row, ClusterRow):
-            return f"cluster {row.cluster_id}", links.cluster_url(row, self._host)
-        if isinstance(row, WarehouseRow):
-            what = f"warehouse {row.warehouse_id}"
-            return what, links.warehouse_url(row, self._host)
-        return f"run {row.run_id}", links.run_url(row)
 
     def _toast(self, message: str, severity: SeverityLevel = "information") -> None:
         # Never as markup: most of these messages carry workspace text.

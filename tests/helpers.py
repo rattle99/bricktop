@@ -288,7 +288,8 @@ def make_app(
     """The app over client, or over what client builds when it is a factory.
 
     The refresh interval is a minute, which keeps the refresh tick out of a test.
-    clock is what the app ages its scan of the run window by.
+    clock is what the app ages all it holds by: the scan of the run window, the
+    events of the clusters and the usual durations of the jobs.
     """
     client = StubClient() if client is None else client
     factory = client if callable(client) else (lambda **_: client)

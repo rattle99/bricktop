@@ -6,7 +6,7 @@ Imports nothing from the widgets or Textual, so non-UI code can use it.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
@@ -17,10 +17,47 @@ if TYPE_CHECKING:
 
 R = TypeVar("R")
 
-# A row seen for the first time is only worth a line while it is in one of these.
-CLUSTER_TRANSIENT_STATES = frozenset({"PENDING", "RUNNING", "RESTARTING"})
-WAREHOUSE_TRANSIENT_STATES = frozenset({"STARTING", "RUNNING", "STOPPING"})
-RUN_TRANSIENT_STATES = frozenset({"PENDING", "RUNNING", "QUEUED"})
+
+@dataclass(frozen=True)
+class RowKind(Generic[R]):
+    """How the feed reads the rows of one kind."""
+
+    # What its lines call the kind.
+    word: str
+    key: Callable[[R], str]
+    state: Callable[[R], str]
+    name: Callable[[R], str]
+    # The label of a row without a name, made from its key.
+    fallback: Callable[[str], str]
+    # A row seen for the first time is only worth a line while it is in one of
+    # these states.
+    transient: frozenset[str]
+
+
+CLUSTERS: RowKind[ClusterRow] = RowKind(
+    word="CLUSTER",
+    key=lambda row: row.cluster_id,
+    state=lambda row: row.state,
+    name=lambda row: row.name,
+    fallback=lambda cluster_id: cluster_id[-12:],
+    transient=frozenset({"PENDING", "RUNNING", "RESTARTING"}),
+)
+WAREHOUSES: RowKind[WarehouseRow] = RowKind(
+    word="WAREHOUSE",
+    key=lambda row: row.warehouse_id,
+    state=lambda row: row.state,
+    name=lambda row: row.name,
+    fallback=lambda warehouse_id: f"warehouse {warehouse_id}",
+    transient=frozenset({"STARTING", "RUNNING", "STOPPING"}),
+)
+RUNS: RowKind[RunRow] = RowKind(
+    word="RUN",
+    key=lambda row: str(row.run_id),
+    state=lambda row: row.shown_state,
+    name=lambda row: row.run_name,
+    fallback=lambda run_id: f"run {run_id}",
+    transient=frozenset({"PENDING", "RUNNING", "QUEUED"}),
+)
 
 
 @dataclass(frozen=True)
@@ -88,105 +125,43 @@ def _summary(transition: Transition[Any], transient: frozenset[str]) -> str | No
     return f"{transition.prev} -> {transition.new}"
 
 
-def entity_labels(
-    rows: Iterable[R],
-    key: Callable[[R], str],
-    name: Callable[[R], str],
-    fallback: Callable[[str], str],
-) -> dict[str, str]:
-    """The feed label of every row, by key: its name, or fallback(key) without one.
+def labels(kind: RowKind[R], rows: Iterable[R]) -> dict[str, str]:
+    """The feed label of every row, by key: its name, or kind.fallback without one.
 
     A name that two or more rows share gets the last 4 characters of the key
     added, as in "nightly-etl #4213".
     """
     # A key repeated in rows counts once, with its last row, as in StateDiffer.
     # Whitespace is collapsed because a label is part of a one-line entry.
-    names = {key(row): " ".join(name(row).split()) for row in rows}
+    names = {kind.key(row): " ".join(kind.name(row).split()) for row in rows}
     shared = {text for text, count in Counter(names.values()).items() if count > 1}
-    labels: dict[str, str] = {}
-    for row_key, text in names.items():
+    out: dict[str, str] = {}
+    for key, text in names.items():
         if not text or text == UNNAMED:
-            labels[row_key] = fallback(row_key)
+            out[key] = kind.fallback(key)
         elif text in shared:
-            labels[row_key] = f"{text} #{row_key[-4:]}"
+            out[key] = f"{text} #{key[-4:]}"
         else:
-            labels[row_key] = text
-    return labels
+            out[key] = text
+    return out
 
 
-def cluster_labels(rows: Iterable[ClusterRow]) -> dict[str, str]:
-    """Feed labels by cluster id; a cluster without a name gets the id's end."""
-    return entity_labels(
-        rows,
-        key=lambda row: row.cluster_id,
-        name=lambda row: row.name,
-        fallback=lambda cluster_id: cluster_id[-12:],
-    )
+def changes(
+    kind: RowKind[R], differ: StateDiffer[R], rows: Sequence[R], now_ms: int
+) -> list[ActivityEvent]:
+    """The feed lines for what differ finds new or changed in rows, all of one kind.
 
-
-def warehouse_labels(rows: Iterable[WarehouseRow]) -> dict[str, str]:
-    """Feed labels by warehouse id; a warehouse without a name gets its id."""
-    return entity_labels(
-        rows,
-        key=lambda row: row.warehouse_id,
-        name=lambda row: row.name,
-        fallback=lambda warehouse_id: f"warehouse {warehouse_id}",
-    )
-
-
-def run_labels(rows: Iterable[RunRow]) -> dict[str, str]:
-    """Feed labels by run id as text; a run without a name gets "run <id>"."""
-    return entity_labels(
-        rows,
-        key=lambda row: str(row.run_id),
-        name=lambda row: row.run_name,
-        fallback=lambda run_id: f"run {run_id}",
-    )
-
-
-def cluster_activity(
-    transition: Transition[ClusterRow], label: str, now_ms: int
-) -> ActivityEvent | None:
-    """Feed line for a cluster transition, or None when it is not worth one."""
-    summary = _summary(transition, CLUSTER_TRANSIENT_STATES)
-    if summary is None:
-        return None
-    return ActivityEvent(
-        timestamp_ms=now_ms,
-        key=transition.key,
-        entity=label,
-        kind="CLUSTER",
-        summary=summary,
-    )
-
-
-def warehouse_activity(
-    transition: Transition[WarehouseRow], label: str, now_ms: int
-) -> ActivityEvent | None:
-    """Feed line for a warehouse transition, or None when it is not worth one."""
-    summary = _summary(transition, WAREHOUSE_TRANSIENT_STATES)
-    if summary is None:
-        return None
-    return ActivityEvent(
-        timestamp_ms=now_ms,
-        key=transition.key,
-        entity=label,
-        kind="WAREHOUSE",
-        summary=summary,
-    )
-
-
-def run_activity(
-    transition: Transition[RunRow], label: str, now_ms: int
-) -> ActivityEvent | None:
-    """Feed line for a run transition, or None when it is not worth one."""
-    summary = _summary(transition, RUN_TRANSIENT_STATES)
-    if summary is None:
-        return None
-    return ActivityEvent(
-        timestamp_ms=now_ms,
-        key=transition.key,
-        entity=label,
-        kind="RUN",
-        summary=summary,
-    )
+    A row seen for the first time outside kind.transient is not worth a line.
+    """
+    entities = labels(kind, rows)
+    return [
+        ActivityEvent(
+            timestamp_ms=now_ms,
+            key=transition.key,
+            entity=entities[transition.key],
+            kind=kind.word,
+            summary=summary,
+        )
+        for transition in differ.diff(rows)
+        if (summary := _summary(transition, kind.transient)) is not None
+    ]

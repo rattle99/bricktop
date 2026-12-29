@@ -181,7 +181,7 @@ Press `y` to copy the link of the selected run and give it to the agent.
 When one of the agent's runs fails, bricktop tells you with a toast and the
 terminal bell (see [Notifications](#notifications)).
 
-A script or an agent can read the same summary without the interface, with
+A script or an agent can read a summary without the interface, with
 `bricktop status --json --scope tagged`. Each failed run comes with its id,
 name, reason and link, so it can be followed up without a search.
 

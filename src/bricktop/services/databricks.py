@@ -9,9 +9,10 @@ parsed from the CLI's JSON.
 from __future__ import annotations
 
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any
+from typing import Any, ClassVar
 
 from databricks.sdk.service.compute import (
     ClusterDetails,
@@ -90,6 +91,8 @@ IDLE_ALERT_SECONDS = 30 * 60
 
 @dataclass(frozen=True)
 class ClusterRow:
+    kind: ClassVar[str] = "cluster"
+
     cluster_id: str
     name: str
     state: str
@@ -192,6 +195,8 @@ class ClusterRow:
 class WarehouseRow:
     """A SQL warehouse. The API gives no start time and no activity time of one."""
 
+    kind: ClassVar[str] = "warehouse"
+
     warehouse_id: str
     name: str
     state: str
@@ -281,6 +286,8 @@ class RunLike:
 
 @dataclass(frozen=True)
 class RunRow(RunLike):
+    kind: ClassVar[str] = "run"
+
     run_id: int
     job_id: int | None
     run_name: str
@@ -416,6 +423,14 @@ def cluster_row_from_json(item: dict[str, Any]) -> ClusterRow:
     """The row for one cluster of the clusters API's JSON, on either transport."""
     details = ClusterDetails.from_dict(item)
     return to_cluster_row(details, last_activity_ms=item.get("last_activity_time"))
+
+
+def all_purpose_rows(items: Iterable[dict[str, Any]]) -> list[ClusterRow]:
+    """The rows for the all-purpose clusters among items, the clusters API's JSON."""
+    rows = [cluster_row_from_json(item) for item in items]
+    # Both transports ask for these sources only; this guards against an
+    # answer that was not filtered.
+    return [r for r in rows if r.raw.cluster_source in ALL_PURPOSE_SOURCES]
 
 
 def to_warehouse_row(w: EndpointInfo) -> WarehouseRow:

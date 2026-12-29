@@ -2,9 +2,9 @@
 
 Three sections, one under the other, each in a border that carries its title.
 The first two are tables with no detail panel and no filter. Both are filled
-from one Summary, so the tab and ``bricktop status`` agree on what counts,
-and show their rows in the order they are given. bricktop.tcss has the
-heights.
+from a Summary, so what failed, idles and is up is decided once for the tab and
+``bricktop status``, and show their rows in the order they are given.
+bricktop.tcss has the heights.
 
 The focus belongs on Needs attention when it has rows, else on Running. The
 tab comes up before its first rows, so a focus the pane has placed goes on
@@ -25,6 +25,7 @@ from bricktop.services.databricks import ClusterRow, RunRow, WarehouseRow
 from bricktop.summary import Summary, ended_ms, idle_reason
 from bricktop.widgets.activity_pane import ActivityPane
 from bricktop.widgets.formatting import (
+    HINT_STYLE,
     IDLE_STYLE,
     STATE_STYLE,
     cell,
@@ -46,8 +47,8 @@ class NowTable(TablePane[Row]):
     """A table of runs and compute, in the order given, with no detail panel.
 
     Subclasses give ``run_cells`` and ``cluster_cells`` in place of ``cells``,
-    and ``warehouse_cells`` if they are ever given a warehouse. No State cell
-    has the reason in it: the last column has it in full.
+    and ``warehouse_cells`` when they show warehouses too. No State cell has
+    the reason in it: the last column has it in full.
     """
 
     css_class = "now-table"
@@ -60,23 +61,23 @@ class NowTable(TablePane[Row]):
 
     def row_key(self, row: Row) -> str:
         if isinstance(row, RunRow):
-            return f"run:{row.run_id}"
+            return f"{row.kind}:{row.run_id}"
         if isinstance(row, WarehouseRow):
-            return f"warehouse:{row.warehouse_id}"
-        return f"cluster:{row.cluster_id}"
+            return f"{row.kind}:{row.warehouse_id}"
+        return f"{row.kind}:{row.cluster_id}"
 
     def cells(self, row: Row) -> tuple:
         if isinstance(row, RunRow):
             return (
-                "run",
+                row.kind,
                 name_cell(row, self.watched),
                 state_text(row, with_reason=False),
                 *self.run_cells(row),
             )
         state = cell(row.state, STATE_STYLE.get(row.state, ""))
         if isinstance(row, WarehouseRow):
-            return ("warehouse", cell(row.name), state, *self.warehouse_cells(row))
-        return ("cluster", cell(row.name), state, *self.cluster_cells(row))
+            return (row.kind, cell(row.name), state, *self.warehouse_cells(row))
+        return (row.kind, cell(row.name), state, *self.cluster_cells(row))
 
     def run_cells(self, row: RunRow) -> tuple:
         """Return the cells of a run that follow What, Name and State."""
@@ -114,7 +115,7 @@ class AttentionPane(NowTable):
         if row.is_long:
             # A warning, not a failure: in the colour of a hint.
             running = f"running {fmt_run_duration(row)}"
-            return (fmt_ago(row.start_time_ms), cell(running, IDLE_STYLE["warn"]))
+            return (fmt_ago(row.start_time_ms), cell(running, HINT_STYLE))
         return (fmt_ago(ended_ms(row)), cell(why(row)))
 
     def cluster_cells(self, row: ClusterRow) -> tuple:

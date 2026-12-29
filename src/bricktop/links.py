@@ -55,3 +55,14 @@ def cluster_url(row: ClusterRow, host: str) -> str | None:
 def warehouse_url(row: WarehouseRow, host: str) -> str | None:
     """The page of the warehouse in the workspace at host; None without a host."""
     return _host_page(host, "sql/warehouses", row.warehouse_id)
+
+
+def page_of(
+    row: ClusterRow | WarehouseRow | RunRow, host: str
+) -> tuple[str, str | None]:
+    """How a message names the row, and the URL of its page or None."""
+    if isinstance(row, ClusterRow):
+        return f"{row.kind} {row.cluster_id}", cluster_url(row, host)
+    if isinstance(row, WarehouseRow):
+        return f"{row.kind} {row.warehouse_id}", warehouse_url(row, host)
+    return f"{row.kind} {row.run_id}", run_url(row)

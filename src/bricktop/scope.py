@@ -31,7 +31,7 @@ class Scope:
     def matches_run(self, row: RunRow) -> bool:
         return self._matches(row.run_name, row.creator)
 
-    def matches_cluster(self, row: ClusterRow | WarehouseRow) -> bool:
+    def matches_compute(self, row: ClusterRow | WarehouseRow) -> bool:
         """Whether the scope has the cluster or warehouse, by name and creator."""
         return self._matches(row.name, row.creator)
 

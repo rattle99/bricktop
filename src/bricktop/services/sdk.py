@@ -26,7 +26,7 @@ from bricktop.services.databricks import (
     ClusterRow,
     RunRow,
     WarehouseRow,
-    cluster_row_from_json,
+    all_purpose_rows,
     to_event_row,
     to_run_row,
     to_warehouse_row,
@@ -36,6 +36,9 @@ from bricktop.services.runs import MAX_RUNS_SCANNED, RunsResult
 from bricktop.services.text import printable
 
 log = logging.getLogger(__name__)
+
+# The most runs the Jobs API lists on one page.
+RUNS_PAGE_SIZE = 25
 
 
 class NoBrowserCredentials(DefaultCredentials):
@@ -108,10 +111,7 @@ class DatabricksClient:
         return self._me_cache
 
     def fetch_all_purpose_clusters(self) -> list[ClusterRow]:
-        rows = [cluster_row_from_json(item) for item in self._list_cluster_json()]
-        # The request filters by source already; this only guards against a
-        # server that does not apply the filter.
-        return [r for r in rows if r.raw.cluster_source in ALL_PURPOSE_SOURCES]
+        return all_purpose_rows(self._list_cluster_json())
 
     def _list_cluster_json(self) -> Iterator[dict[str, Any]]:
         """Each all-purpose cluster as the JSON dict the clusters API returns.
@@ -151,7 +151,9 @@ class DatabricksClient:
     def _scan_runs(self, **query: Any) -> tuple[list[RunRow], bool]:
         """The first MAX_RUNS_SCANNED runs of one query, and whether it was cut off."""
         # limit is the page size here; islice is what bounds the scan.
-        runs = self._w.jobs.list_runs(**query, limit=25, expand_tasks=False)
+        runs = self._w.jobs.list_runs(
+            **query, limit=RUNS_PAGE_SIZE, expand_tasks=False
+        )
         scanned = list(itertools.islice(runs, MAX_RUNS_SCANNED))
         cut_off = len(scanned) == MAX_RUNS_SCANNED
         if cut_off:
@@ -172,28 +174,30 @@ class DatabricksClient:
 
     def fetch_run_detail(self, run_id: int) -> RunDetail | None:
         """One run with its tasks; None when the workspace has no such run."""
-        jobs = self._w.jobs
 
         def get_output(task_run_id: int) -> RunOutput:
-            return jobs.get_run_output(task_run_id)
+            return self._w.jobs.get_run_output(task_run_id)
 
-        def list_job_runs(job_id: int, limit: int) -> Iterator[BaseRun]:
-            # limit is the page size here; the loader stops the paging where
-            # it cuts the history.
-            return jobs.list_runs(job_id=job_id, limit=limit, expand_tasks=False)
-
-        return load_run_detail(run_id, self._get_run, get_output, list_job_runs)
+        return load_run_detail(run_id, self._get_run, get_output, self._list_job_runs)
 
     def fetch_job_runs(self, job_id: int, limit: int) -> list[RunRow]:
         """The latest completed runs of the job, newest first, at most limit."""
-        # limit is the page size here, at most 25; islice is what bounds the read.
+        runs = self._list_job_runs(job_id, limit, completed_only=True)
+        return [to_run_row(r) for r in runs]
+
+    def _list_job_runs(
+        self, job_id: int, limit: int, completed_only: bool = False
+    ) -> Iterator[BaseRun]:
+        """The latest runs of the job as the SDK has them, at most limit."""
+        query: dict[str, Any] = {"completed_only": True} if completed_only else {}
+        # limit is the page size here; islice is what bounds the read.
         runs = self._w.jobs.list_runs(
             job_id=job_id,
-            completed_only=True,
-            limit=min(limit, 25),
+            limit=min(limit, RUNS_PAGE_SIZE),
             expand_tasks=False,
+            **query,
         )
-        return [to_run_row(r) for r in itertools.islice(runs, limit)]
+        return itertools.islice(runs, limit)
 
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20

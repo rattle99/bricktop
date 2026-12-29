@@ -51,8 +51,17 @@ def make_private(path: Path) -> None:
         log.warning("cannot make %s private: %s", path, exc)
 
 
+def ensure_dir(path: Path) -> None:
+    """Create `path`, private to its owner, if it is not there yet.
+
+    One that is there keeps its mode, which is for make_private to change: the
+    log needs its directory before it can say that such a change failed.
+    """
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+
 def ensure_dirs() -> None:
     """Create bricktop's own directories, private to their owner."""
     for d in (CONFIG_DIR, CACHE_DIR, STATE_DIR):
-        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        ensure_dir(d)
         make_private(d)

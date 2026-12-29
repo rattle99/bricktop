@@ -20,6 +20,7 @@ from bricktop.widgets.formatting import (
     cell,
     esc,
     fmt_ago,
+    fmt_count,
     fmt_duration,
     fmt_size,
     fmt_started,
@@ -100,9 +101,6 @@ def _warehouse_lines(row: WarehouseRow) -> list[str]:
     """The detail panel of a warehouse, line by line."""
     serverless = "serverless" if row.serverless else "not serverless"
     kind = ", ".join(part for part in (row.warehouse_type, serverless) if part)
-    clusters = str(row.clusters)
-    if row.min_clusters is not None and row.max_clusters is not None:
-        clusters += f" ({row.min_clusters}-{row.max_clusters})"
     return [
         f"[b]{esc(row.name)}[/b]",
         f"id: [b]{esc(row.warehouse_id)}[/b]",
@@ -110,7 +108,7 @@ def _warehouse_lines(row: WarehouseRow) -> list[str]:
         f"state: {esc(row.state)}",
         *([f"why: {esc(row.reason)}"] if row.reason else []),
         f"size: {esc(row.size)}",
-        f"clusters: {clusters}",
+        f"clusters: {fmt_count(row.clusters, row.min_clusters, row.max_clusters)}",
         *([] if row.sessions is None else [f"sessions: {row.sessions}"]),
         f"auto-stop: {auto_stop(row)}",
         f"creator: {esc(row.creator)}",
@@ -178,7 +176,7 @@ class ComputePane(TablePane[Compute]):
         # Only a roomy table has the width for the reason; the panel has it.
         reason = row.reason if self.roomy else ""
         shown = (
-            "warehouse" if isinstance(row, WarehouseRow) else "cluster",
+            row.kind,
             cell(row.name),
             state_cell(row.state, STATE_STYLE.get(row.state, ""), reason),
             cell(fmt_size(row)),

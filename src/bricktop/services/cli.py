@@ -28,7 +28,7 @@ from bricktop.services.databricks import (
     ClusterRow,
     RunRow,
     WarehouseRow,
-    cluster_row_from_json,
+    all_purpose_rows,
     to_event_row,
     to_run_row,
     to_warehouse_row,
@@ -148,10 +148,7 @@ class CliDatabricksClient:
                 )
         else:
             items = self._list_typed_cluster_json(sources)
-        rows = [cluster_row_from_json(item) for item in items]
-        # The CLI is asked to filter by source already; this only guards
-        # against an answer that was not filtered.
-        return [r for r in rows if r.raw.cluster_source in ALL_PURPOSE_SOURCES]
+        return all_purpose_rows(items)
 
     def _list_cluster_json(self, sources: list[str]) -> list[dict[str, Any]]:
         """Each cluster as the clusters API returns it, through `api get`.
@@ -229,31 +226,23 @@ class CliDatabricksClient:
             data = self._run("jobs", "get-run-output", str(task_run_id))
             return RunOutput.from_dict(data or {})
 
-        def list_job_runs(job_id: int, limit: int) -> list[BaseRun]:
-            # The CLI's --limit caps the whole result; it is not the page size.
-            data = self._run(
-                "jobs", "list-runs", "--job-id", str(job_id), "--limit", str(limit)
-            )
-            return [BaseRun.from_dict(item) for item in _listed(data, "runs")]
-
-        return load_run_detail(run_id, get_run, get_output, list_job_runs)
+        return load_run_detail(run_id, get_run, get_output, self._list_job_runs)
 
     def fetch_job_runs(self, job_id: int, limit: int) -> list[RunRow]:
         """The latest completed runs of the job, newest first, at most limit."""
+        runs = self._list_job_runs(job_id, limit, completed_only=True)
+        return [to_run_row(r) for r in runs]
+
+    def _list_job_runs(
+        self, job_id: int, limit: int, completed_only: bool = False
+    ) -> list[BaseRun]:
+        """The latest runs of the job as SDK objects, at most limit."""
+        query = ["--job-id", str(job_id)]
+        if completed_only:
+            query.append("--completed-only")
         # The CLI's --limit caps the whole result; it is not the page size.
-        data = self._run(
-            "jobs",
-            "list-runs",
-            "--job-id",
-            str(job_id),
-            "--completed-only",
-            "--limit",
-            str(limit),
-        )
-        return [
-            to_run_row(BaseRun.from_dict(item))
-            for item in _listed(data, "runs")[:limit]
-        ]
+        data = self._run("jobs", "list-runs", *query, "--limit", str(limit))
+        return [BaseRun.from_dict(item) for item in _listed(data, "runs")[:limit]]
 
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20

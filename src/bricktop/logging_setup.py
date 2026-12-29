@@ -20,7 +20,7 @@ class _PrivateRotatingFileHandler(RotatingFileHandler):
 
 
 def configure(debug: bool = False) -> None:
-    paths.STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    paths.ensure_dir(paths.STATE_DIR)
     handler = _PrivateRotatingFileHandler(
         paths.LOG_FILE,
         maxBytes=2_000_000,

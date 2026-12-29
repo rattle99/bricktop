@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from bricktop.links import cluster_url, run_url, warehouse_url
+from bricktop.links import cluster_url, page_of, run_url, warehouse_url
 from tests.helpers import HOST, cluster_row, run_row, warehouse_row
 
 # The page of each kind of compute, made from a row with the id given.
@@ -79,3 +79,18 @@ def test_compute_url_needs_an_http_or_https_host(page, row, path, host):
 def test_compute_id_stays_within_its_path_segment(page, row, path):
     url = page(row("0512/../x?y#z"), HOST)
     assert url == f"https://dbc.example/{path}/0512%2F..%2Fx%3Fy%23z"
+
+
+@pytest.mark.parametrize(
+    ("row", "host", "expected"),
+    [
+        (cluster_row("c-1"), HOST, ("cluster c-1", f"{HOST}/compute/clusters/c-1")),
+        (warehouse_row("w-1"), HOST, ("warehouse w-1", f"{HOST}/sql/warehouses/w-1")),
+        # A run brings its page along, so it needs no host.
+        (run_row(7), "", ("run 7", f"{HOST}/#job/42/run/7")),
+        # A row without a page still has its name.
+        (cluster_row("c-1"), "", ("cluster c-1", None)),
+    ],
+)
+def test_page_of_names_the_row_and_gives_its_page(row, host, expected):
+    assert page_of(row, host) == expected
