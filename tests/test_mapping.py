@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -206,7 +207,31 @@ def test_run_row_is_the_same_on_both_transports(monkeypatch, wrapped):
         "queue_reason": "",
         "termination_code": "",
         "termination_message": "",
+        "usual_seconds": None,
     }
+
+
+def test_job_runs_are_the_same_on_both_transports(monkeypatch):
+    runs = [{**RUN, "run_id": run_id} for run_id in (3, 2, 1)]
+    queries: list[dict[str, Any]] = []
+
+    def list_runs(**query: Any) -> Iterator[BaseRun]:
+        queries.append(query)
+        return (BaseRun.from_dict(r) for r in runs)
+
+    cli = FakeCli(monkeypatch, lambda cmd: runs)
+    jobs = SimpleNamespace(list_runs=list_runs)
+
+    cli_rows = CliDatabricksClient(cli_path="databricks").fetch_job_runs(42, 2)
+    sdk_rows = sdk_client(monkeypatch, jobs=jobs).fetch_job_runs(42, 2)
+
+    assert cli_rows == sdk_rows == [to_run_row(BaseRun.from_dict(r)) for r in runs[:2]]
+    assert [" ".join(cmd[1:]) for cmd in cli.commands] == [
+        "jobs list-runs --job-id 42 --completed-only --limit 2 --output json"
+    ]
+    assert queries == [
+        {"job_id": 42, "completed_only": True, "limit": 2, "expand_tasks": False}
+    ]
 
 
 def test_run_time_of_zero_is_unknown():

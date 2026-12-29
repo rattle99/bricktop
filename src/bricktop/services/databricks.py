@@ -62,6 +62,12 @@ WAITING_LIFECYCLE_STATES = frozenset(
     {"QUEUED", "BLOCKED", "WAITING_FOR_RETRY", "PENDING"}
 )
 
+# An active run is long once it has run more than this many times what its
+# job usually takes, and at least LONG_RUN_MIN_EXTRA_SECONDS more than that.
+LONG_RUN_FACTOR = 2
+# So that a job that usually takes a minute is not flagged at three.
+LONG_RUN_MIN_EXTRA_SECONDS = 10 * 60
+
 
 def first_text(*candidates: object) -> str:
     """The first candidate that has text in it, on one line, single-spaced."""
@@ -294,10 +300,24 @@ class RunRow(RunLike):
     queue_reason: str = ""
     termination_code: str = ""
     termination_message: str = ""
+    # How long the runs of its job usually take; None when that is not known.
+    usual_seconds: int | None = None
 
     @property
     def is_active(self) -> bool:
         return self.lifecycle_state in _ACTIVE_LIFECYCLE_VALUES
+
+    @property
+    def is_long(self) -> bool:
+        """Whether the run is active and far longer than its job usually takes."""
+        duration = self.duration_seconds
+        usual = self.usual_seconds
+        if not self.is_active or usual is None or duration is None:
+            return False
+        return (
+            duration > LONG_RUN_FACTOR * usual
+            and duration - usual >= LONG_RUN_MIN_EXTRA_SECONDS
+        )
 
     @property
     def is_waiting(self) -> bool:

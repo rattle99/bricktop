@@ -131,6 +131,20 @@ def test_detail_of_an_active_run_has_a_running_task_between_done_and_waiting():
     assert client.fetch_run_detail(0) is None
 
 
+def test_job_runs_are_the_completed_runs_of_that_job_newest_first():
+    # In the fourth round, while its run of the job is still going.
+    client = _client_at(3 * 120 + 30)
+    job_id = _named(client, "churn-model-train").job_id
+
+    runs = client.fetch_job_runs(job_id, 25)
+
+    assert {(r.job_id, r.is_active) for r in runs} == {(job_id, False)}
+    # The run of the history, then those of the three rounds before.
+    starts = [r.start_time_ms for r in runs]
+    assert starts == sorted(starts, reverse=True) and len(set(starts)) == 4
+    assert client.fetch_job_runs(job_id, 2) == runs[:2]
+
+
 def test_each_scope_shows_runs_and_clusters_of_its_own(monkeypatch):
     client = _client_at(30)
     runs = client.fetch_recent_runs(WEEK_MS).rows

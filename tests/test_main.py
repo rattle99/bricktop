@@ -362,6 +362,7 @@ def test_first_run_keeps_existing_ui_section(started, tmp_path):
             "tag_user": "",
             "run_window_hours": 72,
             "notify_command": "",
+            "flag_long_runs": True,
         },
     }
     (config, _kwargs) = started.runs[0]

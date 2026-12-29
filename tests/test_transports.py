@@ -494,6 +494,7 @@ def test_protocol_names_the_calls_the_app_makes():
         "fetch_recent_runs",
         "fetch_run",
         "fetch_run_detail",
+        "fetch_job_runs",
         "fetch_cluster_events",
     } <= set(PROTOCOL_METHODS)
     assert list(inspect.signature(Client.fetch_recent_runs).parameters) == [

@@ -482,6 +482,16 @@ class DemoClient:
             history=[_run_row(*s, now) for s in of_job[:HISTORY_RUNS]],
         )
 
+    def fetch_job_runs(self, job_id: int, limit: int) -> list[RunRow]:
+        now = self._clock()
+        of_job = sorted(
+            (s for s in self._scripted(now) if JOBS[s[2].job][0] == job_id),
+            key=lambda s: s[1],
+            reverse=True,
+        )
+        rows = (_run_row(*s, now) for s in of_job)
+        return [r for r in rows if not r.is_active][:limit]
+
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20
     ) -> list[ClusterEventRow]:

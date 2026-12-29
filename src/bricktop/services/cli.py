@@ -238,6 +238,23 @@ class CliDatabricksClient:
 
         return load_run_detail(run_id, get_run, get_output, list_job_runs)
 
+    def fetch_job_runs(self, job_id: int, limit: int) -> list[RunRow]:
+        """The latest completed runs of the job, newest first, at most limit."""
+        # The CLI's --limit caps the whole result; it is not the page size.
+        data = self._run(
+            "jobs",
+            "list-runs",
+            "--job-id",
+            str(job_id),
+            "--completed-only",
+            "--limit",
+            str(limit),
+        )
+        return [
+            to_run_row(BaseRun.from_dict(item))
+            for item in _listed(data, "runs")[:limit]
+        ]
+
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20
     ) -> list[ClusterEventRow]:

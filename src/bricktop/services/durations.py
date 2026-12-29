@@ -1,0 +1,134 @@
+"""How long the runs of a job usually take, read from its history and held per job.
+
+Imports nothing from the widgets or Textual.
+"""
+
+from __future__ import annotations
+
+import itertools
+import statistics
+import threading
+from collections.abc import Callable, Iterable, Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from bricktop.services.databricks import RunLike
+
+# The history read asks for this many completed runs, so that USUAL_RUNS
+# successful ones are found among the failures and cancellations.
+HISTORY_READ_RUNS = 25
+
+# The successful runs, newest first, whose median is the usual duration.
+USUAL_RUNS = 10
+
+# Fewer successful runs than this say too little to judge a run of the job by.
+MIN_USUAL_RUNS = 5
+
+# How long a read of a job's history stands: what is usual changes slowly.
+USUAL_HOLD_SECONDS = 30 * 60
+
+# A read that failed is held only this long, so the job is read again soon.
+FAILED_HOLD_SECONDS = 5 * 60
+
+# Per refresh. Each read is a request of its own, of about half a second.
+MAX_READS_PER_REFRESH = 5
+
+# A busy workspace can run more jobs than this within one hold.
+MAX_JOBS_HELD = 500
+
+
+def usual_seconds(runs: Iterable[RunLike]) -> int | None:
+    """The median duration of the first USUAL_RUNS successful runs of runs.
+
+    runs are a job's completed runs, newest first. None when fewer than
+    MIN_USUAL_RUNS of them succeeded. The median of an even count is the mean
+    of the two middle durations, rounded down.
+    """
+    durations = (
+        r.duration_seconds
+        for r in runs
+        if r.result_state == "SUCCESS" and r.duration_seconds is not None
+    )
+    latest = list(itertools.islice(durations, USUAL_RUNS))
+    if len(latest) < MIN_USUAL_RUNS:
+        return None
+    return int(statistics.median(latest))
+
+
+class UsualDurations:
+    """What is usual for each job read, and the jobs being read.
+
+    A read is held from when it began by clock: one that brought runs for
+    USUAL_HOLD_SECONDS, one that failed for FAILED_HOLD_SECONDS only, as
+    unknown. The runs worker reads and writes it while the main thread may
+    read it, so it takes a lock.
+    """
+
+    def __init__(self, clock: Callable[[], float]) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        # The last read of each job: when it began by the clock, how long it
+        # is held, and the usual seconds it found (None when unknown). Entries
+        # older than their hold go as others come.
+        self._held: dict[int, tuple[float, float, int | None]] = {}
+        # The jobs whose history is being read.
+        self._reading: set[int] = set()
+
+    def due(self, job_ids: Iterable[int]) -> list[int]:
+        """The jobs among job_ids to read: neither being read nor held recently.
+
+        In the order given, at most MAX_READS_PER_REFRESH.
+        """
+        with self._lock:
+            now = self._clock()
+            due = (
+                job_id
+                for job_id in dict.fromkeys(job_ids)
+                if job_id not in self._reading and not self._fresh(job_id, now)
+            )
+            return list(itertools.islice(due, MAX_READS_PER_REFRESH))
+
+    def _fresh(self, job_id: int, now: float) -> bool:
+        """Whether the last read of the job is recent enough to stand."""
+        held = self._held.get(job_id)
+        return held is not None and now - held[0] <= held[1]
+
+    def begin(self, job_id: int) -> float:
+        """Note a read of the job as begun; returns when, by the clock."""
+        with self._lock:
+            self._reading.add(job_id)
+            return self._clock()
+
+    def end(self, job_id: int, runs: Sequence[RunLike] | None, began: float) -> bool:
+        """Take the runs of a read that began at began; None when it failed.
+
+        False when a read of the job that began later is held already: a
+        thread worker cannot be cancelled, so the result of this one is
+        dropped.
+        """
+        with self._lock:
+            self._reading.discard(job_id)
+            held = self._held.get(job_id)
+            if held is not None and held[0] > began:
+                return False
+            now = self._clock()
+            self._held = {
+                jid: kept
+                for jid, kept in self._held.items()
+                if jid != job_id and now - kept[0] <= kept[1]
+            }
+            if runs is None:
+                self._held[job_id] = (began, FAILED_HOLD_SECONDS, None)
+            else:
+                usual = usual_seconds(runs)
+                self._held[job_id] = (began, USUAL_HOLD_SECONDS, usual)
+            while len(self._held) > MAX_JOBS_HELD:
+                oldest = min(self._held, key=lambda jid: self._held[jid][0])
+                del self._held[oldest]
+            return True
+
+    def usual(self, job_id: int) -> int | None:
+        """The usual seconds held for the job, however old; None when unknown."""
+        with self._lock:
+            held = self._held.get(job_id)
+            return None if held is None else held[2]

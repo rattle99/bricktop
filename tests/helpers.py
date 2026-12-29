@@ -189,8 +189,9 @@ class StubClient:
     run, records the window it was given, and then waits while scanning is
     cleared. The list of the active runs is marked as cut off when truncated
     is set. fetch_run answers from finished, or raises what errors holds under
-    its name, and fetch_run_detail from details, noting the id in
-    detail_requests. Every cluster has the events in events.
+    its name, fetch_run_detail from details, noting the id in
+    detail_requests, and fetch_job_runs from job_runs, by job id. Every
+    cluster has the events in events.
     """
 
     def __init__(
@@ -210,6 +211,7 @@ class StubClient:
         self.events: list[ClusterEventRow] = []
         self.finished: dict[int, RunRow] = {}
         self.details: dict[int, RunDetail] = {}
+        self.job_runs: dict[int, list[RunRow]] = {}
         self.errors: dict[str, Exception] = {}
         self.calls: list[str] = []
         self.windows: list[int] = []
@@ -260,6 +262,10 @@ class StubClient:
         self.detail_requests.append(run_id)
         self._answer("fetch_run_detail")
         return self.details.get(run_id)
+
+    def fetch_job_runs(self, job_id: int, limit: int) -> list[RunRow]:
+        self._answer("fetch_job_runs")
+        return self.job_runs.get(job_id, [])[:limit]
 
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20

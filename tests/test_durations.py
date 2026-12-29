@@ -1,0 +1,140 @@
+"""Tests for how long a job's runs usually take, and when a run is long."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from bricktop.services.databricks import RunRow
+from bricktop.services.durations import UsualDurations, usual_seconds
+from tests.helpers import FIXED_MS, SECOND_MS, FakeClock, run_row
+
+HOUR = 60 * 60
+OK = "SUCCESS"
+
+
+def _run(ran: int | None, **fields: Any) -> RunRow:
+    """A run that started ran seconds before FIXED_MS; None for no start."""
+    start = None if ran is None else FIXED_MS - ran * SECOND_MS
+    return run_row(start_time_ms=start, **fields)
+
+
+def _ended(result: str, seconds: int) -> RunRow:
+    """A run that ended with result after seconds."""
+    return _run(
+        seconds, lifecycle_state="TERMINATED", result_state=result, end_time_ms=FIXED_MS
+    )
+
+
+SUCCEEDED = [_ended(OK, 60)] * 5
+
+
+@pytest.mark.parametrize(
+    ("runs", "usual"),
+    [
+        # Too few successful runs to say what is usual.
+        ([(OK, 60)] * 4 + [("FAILED", 60)] * 6, None),
+        ([], None),
+        # Failures, time-outs and cancellations count for nothing.
+        (
+            [("FAILED", 900), ("TIMEDOUT", 900), ("CANCELED", 900)] * 2
+            + [(OK, 60)] * 5,
+            60,
+        ),
+        # Only the ten newest successful runs count.
+        ([(OK, 100)] * 5 + [(OK, 200)] * 6, 150),
+        # The middle one of an odd count; of an even count the mean of the
+        # two middle ones, rounded down.
+        ([(OK, s) for s in (50, 10, 40, 20, 30)], 30),
+        ([(OK, s) for s in (50, 10, 41, 20, 30, 60)], 35),
+    ],
+)
+def test_usual_duration_is_the_median_of_the_latest_successful_runs(runs, usual):
+    assert usual_seconds([_ended(result, seconds) for result, seconds in runs]) == usual
+
+
+@pytest.mark.usefixtures("clock_stands_still")
+@pytest.mark.parametrize(
+    ("ran", "fields", "long"),
+    [
+        # Over, however long it ran.
+        (
+            3 * HOUR,
+            {
+                "usual_seconds": 1200,
+                "lifecycle_state": "TERMINATED",
+                "result_state": OK,
+                "end_time_ms": FIXED_MS,
+            },
+            False,
+        ),
+        # Nothing usual to go by, or no start to count from.
+        (3 * HOUR, {}, False),
+        (None, {"usual_seconds": 1200}, False),
+        # More than twice what is usual, and at least ten minutes more.
+        (2400, {"usual_seconds": 1200}, False),
+        (2401, {"usual_seconds": 1200}, True),
+        (899, {"usual_seconds": 300}, False),
+        (900, {"usual_seconds": 300}, True),
+        # Nothing is usual for a run of no job.
+        (3 * HOUR, {"job_id": None}, False),
+    ],
+)
+def test_run_is_long_when_far_past_what_its_job_usually_takes(ran, fields, long):
+    assert _run(ran, **fields).is_long is long
+
+
+def test_due_leaves_out_jobs_read_or_being_read_and_takes_five_in_order():
+    held = UsualDurations(FakeClock(1000.0))
+    held.end(1, SUCCEEDED, held.begin(1))
+    held.begin(2)
+
+    assert held.due([9, 1, 2, 8, 9, 7, 6, 5, 4]) == [9, 8, 7, 6, 5]
+
+
+@pytest.mark.parametrize(
+    ("runs", "hold", "usual"),
+    [
+        (SUCCEEDED, 30 * 60, 60),
+        # Too few successful runs is an answer as well.
+        ([], 30 * 60, None),
+        # A failure is held briefly, as unknown, so it is tried again soon.
+        (None, 5 * 60, None),
+    ],
+)
+def test_each_read_is_held_for_its_hold(runs, hold, usual):
+    clock = FakeClock(1000.0)
+    held = UsualDurations(clock)
+    assert held.end(1, runs, held.begin(1))
+
+    clock.now += hold
+    assert held.due([1]) == [] and held.usual(1) == usual
+    clock.now += 1
+    assert held.due([1]) == [1]
+
+
+def test_result_of_a_read_that_began_before_the_one_held_is_dropped():
+    clock = FakeClock(1000.0)
+    held = UsualDurations(clock)
+    first = held.begin(1)
+    clock.now += 1
+    assert held.end(1, SUCCEEDED, held.begin(1))
+
+    assert not held.end(1, None, first)
+    assert held.usual(1) == 60
+
+
+def test_jobs_held_are_bounded():
+    clock = FakeClock(1000.0)
+    held = UsualDurations(clock)
+    for job_id in range(501):
+        clock.now += 1
+        held.end(job_id, SUCCEEDED, held.begin(job_id))
+    # At most 500, the oldest going first.
+    assert held.usual(0) is None and held.usual(1) == 60
+
+    # Those past their hold go as another comes.
+    clock.now += 30 * 60
+    held.end(501, SUCCEEDED, held.begin(501))
+    assert held.usual(499) is None and held.usual(500) == 60

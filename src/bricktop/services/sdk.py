@@ -184,6 +184,17 @@ class DatabricksClient:
 
         return load_run_detail(run_id, self._get_run, get_output, list_job_runs)
 
+    def fetch_job_runs(self, job_id: int, limit: int) -> list[RunRow]:
+        """The latest completed runs of the job, newest first, at most limit."""
+        # limit is the page size here, at most 25; islice is what bounds the read.
+        runs = self._w.jobs.list_runs(
+            job_id=job_id,
+            completed_only=True,
+            limit=min(limit, 25),
+            expand_tasks=False,
+        )
+        return [to_run_row(r) for r in itertools.islice(runs, limit)]
+
     def fetch_cluster_events(
         self, cluster_id: str, limit: int = 20
     ) -> list[ClusterEventRow]:

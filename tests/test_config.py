@@ -32,6 +32,7 @@ def test_save_round_trips_keeps_other_sections_and_reset_removes_the_file(tmp_pa
             tag_user="bot@example.com",
             run_window_hours=24,
             notify_command='notify-send "bricktop says"',
+            flag_long_runs=False,
         ),
     )
     prev = os.umask(0o022)
@@ -77,6 +78,10 @@ def test_save_round_trips_keeps_other_sections_and_reset_removes_the_file(tmp_pa
         ('prod_host_patterns = ["", "prod"]', {"prod_host_patterns": ["prod"]}),
         # Not a string, so no command.
         ('notify_command = ["notify-send"]', {"notify_command": ""}),
+        ("", {"flag_long_runs": True}),
+        ("flag_long_runs = false", {"flag_long_runs": False}),
+        # Not a bool, so the default.
+        ('flag_long_runs = "no"', {"flag_long_runs": True}),
     ],
 )
 def test_load_takes_a_value_that_cannot_be_used_as_the_nearest_that_can(
