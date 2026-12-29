@@ -507,9 +507,9 @@ class BricktopApp(App):
             log.warning("lookup of watched run %s failed: %s", run_id, reason)
         self.call_from_thread(self._apply_runs, result, rows, scope, lookups)
 
-    # Not exclusive: due() never hands out a job being read, so batches never
-    # overlap, and a batch cancelled before its thread starts would leave its
-    # jobs marked as being read for good.
+    # Not exclusive: begin_due() never hands out a job being read, so batches
+    # never overlap, and a batch cancelled before its thread starts would leave
+    # its jobs marked as being read for good.
     @work(thread=True, group="job-runs")
     def _fetch_job_runs(self, reads: list[tuple[int, float]]) -> None:
         """Read the history of each job in reads, paired with when its read began.
@@ -763,26 +763,14 @@ class BricktopApp(App):
         """Start reading the histories due of the jobs of the active runs on show."""
         # Newest run first: the runs on show come in that order.
         active = (r for r in self._run_rows if r.is_active)
-        due = self._usual.due(r.job_id for r in active if r.job_id is not None)
-        if due:
-            self._fetch_job_runs([(job, self._usual.begin(job)) for job in due])
+        job_ids = (r.job_id for r in active if r.job_id is not None)
+        reads = self._usual.begin_due(job_ids)
+        if reads:
+            self._fetch_job_runs(reads)
 
     def _apply_job_runs(self) -> None:
         """Show the runs on show again, with the usual durations just read."""
         self._show_runs(self._run_rows, fetched=False)
-
-    def _with_usual(self, row: RunRow) -> RunRow:
-        """row with the usual duration held for its job when it is active.
-
-        A run that is not active, or of no job, has none: RunRow.is_long
-        relies on that.
-        """
-        usual = None
-        if row.is_active and row.job_id is not None:
-            usual = self._usual.usual(row.job_id)
-        if usual == row.usual_seconds:
-            return row
-        return dataclasses.replace(row, usual_seconds=usual)
 
     def _show_runs(self, rows: list[RunRow], fetched: bool = True) -> None:
         """Put rows, the runs in scope, on every view of them.
@@ -792,7 +780,7 @@ class BricktopApp(App):
         fetch, which adds a point to the cards of the runs; showing the runs
         again with what is usual adds none.
         """
-        rows = [self._with_usual(r) for r in rows]
+        rows = [self._usual.with_usual(r) for r in rows]
         self._run_rows = rows
         self.query_one(RunsPane).update_rows(rows, self._scope.name)
 
@@ -939,7 +927,7 @@ class BricktopApp(App):
             screen.show_failure(reason)
             return
         # The header says what is usual, as the row the screen was opened on.
-        detail = dataclasses.replace(detail, run=self._with_usual(detail.run))
+        detail = dataclasses.replace(detail, run=self._usual.with_usual(detail.run))
         self._details.keep(run_id, detail)
         screen.show_detail(detail)
 

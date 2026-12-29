@@ -5,6 +5,7 @@ Imports nothing from the widgets or Textual.
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import statistics
 import threading
@@ -12,7 +13,7 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from bricktop.services.databricks import RunLike
+    from bricktop.services.databricks import RunLike, RunRow
 
 # The history read asks for this many completed runs, so that USUAL_RUNS
 # successful ones are found among the failures and cancellations.
@@ -78,10 +79,11 @@ class UsualDurations:
         # The jobs whose history is being read.
         self._reading: set[int] = set()
 
-    def due(self, job_ids: Iterable[int]) -> list[int]:
-        """The jobs among job_ids to read: neither being read nor held recently.
+    def begin_due(self, job_ids: Iterable[int]) -> list[tuple[int, float]]:
+        """Begin a read of each job due; returns each with when its read began.
 
-        In the order given, at most MAX_READS_PER_REFRESH.
+        Due are those among job_ids neither being read nor held recently, in
+        the order given, at most MAX_READS_PER_REFRESH.
         """
         with self._lock:
             now = self._clock()
@@ -90,32 +92,25 @@ class UsualDurations:
                 for job_id in dict.fromkeys(job_ids)
                 if job_id not in self._reading and not self._fresh(job_id, now)
             )
-            return list(itertools.islice(due, MAX_READS_PER_REFRESH))
+            begun = list(itertools.islice(due, MAX_READS_PER_REFRESH))
+            self._reading.update(begun)
+            return [(job_id, now) for job_id in begun]
 
     def _fresh(self, job_id: int, now: float) -> bool:
         """Whether the last read of the job is recent enough to stand."""
         held = self._held.get(job_id)
         return held is not None and now - held[0] <= held[1]
 
-    def begin(self, job_id: int) -> float:
-        """Note a read of the job as begun; returns when, by the clock."""
-        with self._lock:
-            self._reading.add(job_id)
-            return self._clock()
-
-    def end(self, job_id: int, runs: Sequence[RunLike] | None, began: float) -> bool:
+    def end(self, job_id: int, runs: Sequence[RunLike] | None, began: float) -> None:
         """Take the runs of a read that began at began; None when it failed.
 
-        False when a read of the job that began later is held already: a
-        thread worker cannot be cancelled, so the result of this one is
-        dropped.
+        No later read of the job is held: begin_due leaves out a job that is
+        being read, so two reads of one job never overlap.
         """
         with self._lock:
             self._reading.discard(job_id)
-            held = self._held.get(job_id)
-            if held is not None and held[0] > began:
-                return False
             if runs is None:
+                held = self._held.get(job_id)
                 earlier = None if held is None else held[2]
                 self._held[job_id] = (began, FAILED_HOLD_SECONDS, earlier)
             else:
@@ -124,10 +119,18 @@ class UsualDurations:
             while len(self._held) > MAX_JOBS_HELD:
                 oldest = min(self._held, key=lambda jid: self._held[jid][0])
                 del self._held[oldest]
-            return True
 
-    def usual(self, job_id: int) -> int | None:
-        """The usual seconds held for the job, however old; None when unknown."""
-        with self._lock:
-            held = self._held.get(job_id)
-            return None if held is None else held[2]
+    def with_usual(self, row: RunRow) -> RunRow:
+        """row with the usual seconds held for its job, however old, when active.
+
+        A run that is not active, or of no job, has none: RunRow.is_long
+        relies on that.
+        """
+        usual = None
+        if row.is_active and row.job_id is not None:
+            with self._lock:
+                held = self._held.get(row.job_id)
+            usual = None if held is None else held[2]
+        if usual == row.usual_seconds:
+            return row
+        return dataclasses.replace(row, usual_seconds=usual)

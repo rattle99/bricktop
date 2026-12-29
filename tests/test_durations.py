@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import dataclasses
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
 
 from bricktop.services.databricks import RunRow
 from bricktop.services.durations import UsualDurations, usual_seconds
-from tests.helpers import FIXED_MS, SECOND_MS, FakeClock, run_row
+from tests.helpers import FIXED_MS, SECOND_MS, FakeClock, ended_run, run_row
 
 HOUR = 60 * 60
 OK = "SUCCESS"
@@ -28,6 +30,17 @@ def _ended(result: str, seconds: int) -> RunRow:
 
 
 SUCCEEDED = [_ended(OK, 60)] * 5
+
+
+def _read(held: UsualDurations, job_id: int, runs: Sequence[RunRow] | None) -> None:
+    """Begin a read of the job, which is due, and end it with runs."""
+    ((_, began),) = held.begin_due([job_id])
+    held.end(job_id, runs, began)
+
+
+def _usual(held: UsualDurations, job_id: int) -> int | None:
+    """What an active run of the job is shown with."""
+    return held.with_usual(run_row(job_id=job_id)).usual_seconds
 
 
 @pytest.mark.parametrize(
@@ -77,20 +90,39 @@ def test_usual_duration_is_the_median_of_the_latest_successful_runs(runs, usual)
         (2401, {"usual_seconds": 1200}, True),
         (899, {"usual_seconds": 300}, False),
         (900, {"usual_seconds": 300}, True),
-        # Nothing is usual for a run of no job.
-        (3 * HOUR, {"job_id": None}, False),
     ],
 )
 def test_run_is_long_when_far_past_what_its_job_usually_takes(ran, fields, long):
     assert _run(ran, **fields).is_long is long
 
 
+@pytest.mark.parametrize(
+    ("row", "usual"),
+    [
+        (run_row(job_id=1), 60),
+        # Over, of no job, or of a job of which nothing is held: what the row
+        # carried goes.
+        (ended_run(run_row(job_id=1, usual_seconds=1200), OK), None),
+        (run_row(job_id=None, usual_seconds=1200), None),
+        (run_row(job_id=2, usual_seconds=1200), None),
+    ],
+)
+def test_only_an_active_run_of_a_job_read_carries_what_is_usual(row, usual):
+    held = UsualDurations(FakeClock(1000.0))
+    _read(held, 1, SUCCEEDED)
+
+    shown = held.with_usual(row)
+    assert shown == dataclasses.replace(row, usual_seconds=usual)
+    assert held.with_usual(shown) is shown
+
+
 def test_due_leaves_out_jobs_read_or_being_read_and_takes_five_in_order():
     held = UsualDurations(FakeClock(1000.0))
-    held.end(1, SUCCEEDED, held.begin(1))
-    held.begin(2)
+    _read(held, 1, SUCCEEDED)
+    held.begin_due([2])
 
-    assert held.due([9, 1, 2, 8, 9, 7, 6, 5, 4]) == [9, 8, 7, 6, 5]
+    begun = held.begin_due([9, 1, 2, 8, 9, 7, 6, 5, 4])
+    assert begun == [(job_id, 1000.0) for job_id in (9, 8, 7, 6, 5)]
 
 
 @pytest.mark.parametrize(
@@ -109,25 +141,14 @@ def test_each_read_is_held_for_its_hold(earlier, runs, hold, usual):
     clock = FakeClock(1000.0)
     held = UsualDurations(clock)
     if earlier is not None:
-        held.end(1, earlier, held.begin(1))
+        _read(held, 1, earlier)
         clock.now += HOUR
-    assert held.end(1, runs, held.begin(1))
+    _read(held, 1, runs)
 
     clock.now += hold
-    assert held.due([1]) == [] and held.usual(1) == usual
+    assert held.begin_due([1]) == [] and _usual(held, 1) == usual
     clock.now += 1
-    assert held.due([1]) == [1]
-
-
-def test_result_of_a_read_that_began_before_the_one_held_is_dropped():
-    clock = FakeClock(1000.0)
-    held = UsualDurations(clock)
-    first = held.begin(1)
-    clock.now += 1
-    assert held.end(1, SUCCEEDED, held.begin(1))
-
-    assert not held.end(1, None, first)
-    assert held.usual(1) == 60
+    assert held.begin_due([1]) == [(1, clock.now)]
 
 
 def test_jobs_held_are_bounded():
@@ -135,11 +156,11 @@ def test_jobs_held_are_bounded():
     held = UsualDurations(clock)
     for job_id in range(501):
         clock.now += 1
-        held.end(job_id, SUCCEEDED, held.begin(job_id))
+        _read(held, job_id, SUCCEEDED)
     # At most 500, the oldest going first.
-    assert held.usual(0) is None and held.usual(1) == 60
+    assert _usual(held, 0) is None and _usual(held, 1) == 60
 
     # Past its hold, a job waiting to be read again keeps what it knows.
     clock.now += HOUR
-    held.end(500, SUCCEEDED, held.begin(500))
-    assert held.usual(1) == 60
+    _read(held, 500, SUCCEEDED)
+    assert _usual(held, 1) == 60
