@@ -332,7 +332,7 @@ example because an IP access list rejects the SDK's requests. A
 permission error on a single resource does not switch transports. A
 one-time toast notifies you of the switch. To force a specific transport,
 pass `--transport sdk` or `--transport cli`. The fallback is developed
-against Databricks CLI 1.32; older versions may lack flags it uses.
+against Databricks CLI 1.33; older versions may lack flags it uses.
 Without a token, a sign-in that fails at start-up is reported and does
 not switch to the CLI.
 
